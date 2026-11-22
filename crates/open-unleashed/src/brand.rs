@@ -23,10 +23,10 @@ pub fn build_id() -> String {
 /// **PLATFORM GLUE** (not in the original): the window's icon — the title bar and the task switcher on Windows, the
 /// window list on Linux / X11 (macOS takes the app bundle's icon and ignores it). The picture is
 /// `packaging/brand/icon.svg`, rendered by `packaging/brand/render_icons.py`. `None` if it fails to decode.
-pub fn window_icon() -> Option<winit::window::Icon> {
+pub fn window_icon() -> Option<nfs_window::window::Icon> {
     let rgba = image::load_from_memory(include_bytes!("../../../packaging/brand/icon-256.png")).ok()?.into_rgba8();
     let (w, h) = rgba.dimensions();
-    winit::window::Icon::from_rgba(rgba.into_raw(), w, h).ok()
+    nfs_window::window::Icon::from_rgba(rgba.into_raw(), w, h).ok()
 }
 
 #[cfg(test)]

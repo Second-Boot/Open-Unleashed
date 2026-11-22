@@ -16,6 +16,11 @@ pub const STR_MORE: u32 = STRING_BASE + 7;
 pub const STR_FIRST: u32 = STRING_BASE + 8;
 /// ENH-LITE: the «лёгкий» (light preset) button's caption.
 pub const STR_LITE: u32 = STRING_BASE + 9;
+/// ENHANCEMENT ENH-AUTO: the menu's «авто» button, the notice of its result (the set chosen on the reference scene, applied and
+/// stored) and the one it raises where it cannot measure (a network session or the lobby)
+pub const STR_AUTO: u32 = STRING_BASE + 10;
+pub const STR_AUTO_NOTICE: u32 = STRING_BASE + 11;
+pub const STR_AUTO_NET: u32 = STRING_BASE + 12;
 /// Row `i`'s caption is `STR_NAME + i`, its help `STR_HELP + i`.
 pub const STR_NAME: u32 = STRING_BASE + 100;
 pub const STR_HELP: u32 = STRING_BASE + 200;
@@ -37,7 +42,7 @@ pub const STR_REASON: u32 = STRING_BASE + 3400;
 /// `DEPENDS` reason. [`ranges_disjoint`] checks at compile time that none overlaps another, so adding entries, levels, groups or
 /// dependencies cannot make two strings share an id unseen. (The ids themselves are unchanged: `the_string_ids_are_pinned`.)
 const ID_RANGES: &[(&str, u32, u32)] = &[
-    ("fixed", STR_TITLE, STR_LITE + 1),
+    ("fixed", STR_TITLE, STR_AUTO_NET + 1),
     ("name", STR_NAME, STR_NAME + nfs_renderer::MAX_ENHANCEMENTS as u32),
     ("help", STR_HELP, STR_HELP + nfs_renderer::MAX_ENHANCEMENTS as u32),
     ("level", STR_LEVEL, STR_LEVEL + (nfs_renderer::MAX_ENHANCEMENTS * MAX_ENHANCEMENT_LEVELS) as u32),
@@ -100,6 +105,8 @@ pub const CB_ORIGINAL: &str = "ENHORIGINAL";
 pub const CB_DEFAULTS: &str = "ENHDEFAULTS";
 /// ENH-LITE: the callback of the «лёгкий» button (the light preset, `Enhancements::lite`).
 pub const CB_LITE: &str = "ENHLITE";
+/// ENHANCEMENT ENH-AUTO: the menu's «авто» — measure this machine at once on the reference scene and take the chosen set
+pub const CB_AUTO: &str = "ENHAUTO";
 /// The callback prefix of the page button: `ENHPAGE<n>` shows page `n` (1-based) in the panel.
 pub const CB_PAGE: &str = "ENHPAGE";
 /// The layout file (and the name of page 0) of the sub-tab's panel.
@@ -203,6 +210,9 @@ pub fn with_extras(mut s: Strings) -> Strings {
     put(STR_ENTRY, "enhancements", "улучшения");
     put(STR_DEFAULTS, "defaults", "по умолчанию");
     put(STR_LITE, "light", "легкий"); // no "ё" in the front end's font (it drew as ","), so the button reads «легкий»
+    put(STR_AUTO, "auto", "авто");
+    put(STR_AUTO_NOTICE, "Graphics settings chosen for this computer.", "Настройки графики подобраны под этот компьютер.");
+    put(STR_AUTO_NET, "Graphics settings cannot be chosen during a network game.", "Подбор настроек графики недоступен в сетевой игре.");
     put(STR_MORE, "more...", "дальше...");
     put(STR_FIRST, "first page...", "сначала...");
     // ENHANCEMENT ENH-UPSCALER: the group headers, the virtual rows, the hints of inactive rows

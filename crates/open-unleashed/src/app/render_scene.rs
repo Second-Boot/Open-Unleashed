@@ -464,6 +464,8 @@ impl App {
         self.photo_hint();
         // PORT-DEVIATION D63: the race panel and the A/B key's (`0`) message, after the hint (a photo-mode still cuts the sprites off there)
         self.panel_overlay();
+        // 0x425810: the race pointer, the frame's last HUD draw
+        self.race_pointer_overlay();
         // `+0x100` for the next release, and sound 9 when the pointer crosses into a button
         // (0x41B3BA…0x41B3C6)
         let hover = hud_hover.flatten();
@@ -518,6 +520,15 @@ impl App {
         self.photo_scene_fx();
         self.main_sky_items(cam_slice, opts.sky_off);
         self.camera_diagnostics();
+        // **TEST GLUE** (not in the original; stills of a fixed place, e.g. a track character):
+        // `NFS_SHOT_EYE=<x,y,z>:<x,y,z>` puts the main view's eye and target at those world points
+        // (render only: the simulation never reads the camera put here; no shake)
+        if let Some((eye, target)) = shot_eye() {
+            self.camera.position = eye;
+            self.camera.target = target;
+            self.camera.up = Vec3::Y;
+            self.camfx.view = None;
+        }
         // the main view's frustum: the track walk's and the cars' (0x4430A0's test)
         let cull = self.main_cull_view();
         self.track_walk(alpha, &cull);
@@ -740,6 +751,8 @@ impl App {
             // ENHANCEMENT E32: the track's parts on their bounce-lit copies (or back on the originals)
             if let Some(r) = self.renderer.as_mut() {
                 w.gi_update(r, self.enh.level(nfs_renderer::E32));
+                // the vertex-frame characters (0x450380's morph on `gGameTick`, `nfs_game::world::people`)
+                w.animate_people(r, self.tick as u32);
             }
             // the breakable props' pieces (`RE/notes/suspension-collision.md` §9)
             w.break_props(self.tick as u32);
@@ -887,4 +900,15 @@ impl App {
         }
         self.scratch = sc;
     }
+}
+
+/// **TEST GLUE** `NFS_SHOT_EYE=<x,y,z>:<x,y,z>`: the eye and the target it names, `None` when unset or unparsable.
+fn shot_eye() -> Option<(Vec3, Vec3)> {
+    let spec = nfs_game::config::cfg().nfs_shot_eye.as_str()?;
+    let (e, t) = spec.split_once(':')?;
+    let v = |s: &str| -> Option<Vec3> {
+        let p: Vec<f32> = s.split(',').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
+        (p.len() == 3).then(|| Vec3::new(p[0], p[1], p[2]))
+    };
+    Some((v(e)?, v(t)?))
 }

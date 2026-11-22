@@ -487,7 +487,7 @@ impl App {
     /// dropdown could never offer a real choice.
     ///
     /// **PORT-DEVIATION D11 (PORT-DEVIATIONS.md)** [0x4BC710, 0x44E720, 0x44E780]: this lists the distinct sizes of the **current monitor's** own video
-    /// modes (`winit::monitor::MonitorHandle::video_modes`, the modes the OS itself reports as
+    /// modes (SDL's full-screen display modes, `MonitorHandle::video_modes`: the modes the OS itself reports as
     /// running the display at) — the modes this port can actually ask the window to become, not
     /// the original's Direct3D device-mode list, which depended on the graphics driver and has no
     /// equivalent here. The bit depth is the monitor mode's own (`VideoMode::bit_depth`); this
@@ -532,21 +532,45 @@ impl App {
 
     /// `SetMode(0x657A48, 0x657A4C, 0x657A50, 2)` at a race's set-up (0x41562E, 0x4B6CB9): the
     /// window takes the picked size (a mode never picked keeps the current one — 0x467FF5 falls
-    /// back to the current mode when the width is 0).
-    pub(crate) fn enter_race_mode(&mut self) {
+    /// back to the current mode when the width is 0). **PORT-DEVIATION D11**: a full-screen window
+    /// (D67) switches no display mode — the race's 3D image is drawn at the mode's height and
+    /// scaled to the screen (`Renderer::set_mode_frame`), the HUD at the screen's pixels.
+    pub(crate) fn enter_race_mode(&mut self, renderer: &mut Renderer) {
         let Some(((w, h), saved)) = self.fe.resolution_race.as_mut() else { return };
         let Some(window) = self.window.as_ref() else { return };
+        if window.is_fullscreen() {
+            renderer.set_mode_frame(Some((*w, *h)));
+            return;
+        }
+        renderer.set_mode_frame(None);
         if saved.is_none() {
             *saved = Some(window.inner_size());
         }
-        let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(*w, *h));
+        let _ = window.request_inner_size(nfs_window::dpi::PhysicalSize::new(*w, *h));
+    }
+
+    /// The race's mode again after the window went full screen or back mid-race (D67): full screen
+    /// takes the scaled 3D frame, a window the mode's size (the size it had before stays the one
+    /// [`Self::leave_race_mode`] returns to).
+    pub(crate) fn apply_race_mode(&mut self) {
+        if let Some(mut r) = self.renderer.take() {
+            self.enter_race_mode(&mut r);
+            self.renderer = Some(r);
+        }
     }
 
     /// The front end's own mode back (0x4D3440, 640x480x16 at every front-end entry): the window
-    /// returns to the size it had when the race took the picked mode.
+    /// returns to the size it had when the race took the picked mode; a full-screen race's scaled
+    /// 3D frame ends (D11).
     pub(crate) fn leave_race_mode(&mut self) {
         let Some((_, saved)) = self.fe.resolution_race.as_mut() else { return };
+        if let Some(r) = self.renderer.as_mut() {
+            r.set_mode_frame(None);
+        }
         if let (Some(size), Some(window)) = (saved.take(), self.window.as_ref()) {
+            if window.is_fullscreen() {
+                return;
+            }
             let _ = window.request_inner_size(size);
         }
     }

@@ -150,6 +150,8 @@ impl Core {
         let adapter_info = adapter.get_info();
         let gpu_class = crate::classify_gpu(adapter_info.device_type, adapter_info.backend, &adapter_info.name);
         tracing::info!(adapter = ?adapter_info.name, backend = ?adapter_info.backend, device_type = ?adapter_info.device_type, gpu_class = ?gpu_class, "gpu adapter");
+        // PLATFORM GLUE: the GL backend's texture targets follow the texture's shape (`gfx::array_layers`)
+        crate::gfx::GL_TARGETS.store(adapter_info.backend == wgpu::Backend::Gl, std::sync::atomic::Ordering::Relaxed);
         // PLATFORM GLUE: a software rasteriser (Mesa's llvmpipe, WARP) draws every pixel on the CPU: tens of milliseconds a frame at
         // 1920x1080 where the machine's own GPU takes a few. It is what the window gets when no hardware adapter can present to it
         // (an X server without DRI3 - Xvfb, some remote sessions -, a missing Vulkan driver), so the log says it in one line, with
@@ -174,7 +176,7 @@ impl Core {
             // feature to be reported); it changes nothing a draw does. ENHANCEMENT E41: `TEXTURE_COMPRESSION_BC` (Metal on Apple Silicon and
             // Intel Macs, Vulkan / Direct3D 12 on desktop GPUs report it) lets the HD pack's BC7 textures upload as they are; without it the
             // game decodes them on the CPU
-            required_features: if minimal_profile { wgpu::Features::empty() } else { (adapter.features() & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM | wgpu::Features::FLOAT32_FILTERABLE | wgpu::Features::CLEAR_TEXTURE)) | if adapter.get_info().backend == wgpu::Backend::Vulkan && crate::dbg::flags().fsr_passthrough { adapter.features() & wgpu::Features::PASSTHROUGH_SHADERS } else { wgpu::Features::empty() } | if crate::prof::request_timestamps() { adapter.features() & wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() } },
+            required_features: if minimal_profile { wgpu::Features::empty() } else { (adapter.features() & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM | wgpu::Features::FLOAT32_FILTERABLE | wgpu::Features::CLEAR_TEXTURE)) | if adapter.get_info().backend == wgpu::Backend::Vulkan && crate::dbg::flags().fsr_passthrough { adapter.features() & wgpu::Features::PASSTHROUGH_SHADERS } else { wgpu::Features::empty() } | if crate::prof::request_timestamps() { adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::VULKAN_GOOGLE_DISPLAY_TIMING) } else { wgpu::Features::empty() } },
             // ENHANCEMENT E37: FSR 3.1 also takes `TEXTURE_FORMAT_16BIT_NORM` (its Lanczos LUT is `R16Snorm`) and `FLOAT32_FILTERABLE`
             // (its `R32Float` / `Rg32Float` images are bound filterable) and `CLEAR_TEXTURE` (the history is cleared on a reset), asked for when the adapter has them: they change nothing a draw does.
             // Its SPD passes bind 8 storage images in one stage (wgpu's default is 4) and its
@@ -231,6 +233,7 @@ impl Core {
         let present_modes = caps.present_modes.clone();
         tracing::info!(present_modes = ?present_modes, "surface present modes");
         surface.configure(&device, &config);
+        crate::present::set_mode(config.present_mode, &present_modes);
         let ms_supported = {
             let col = adapter.get_texture_format_features(format).flags;
             let dep = adapter.get_texture_format_features(DEPTH_FORMAT).flags;
@@ -258,7 +261,8 @@ impl Core {
             tracing::info!(hdr = ok, supported = m, "E7 Rgba16Float target (multisample counts as a bit set)");
             (ok && !minimal_profile, if minimal_profile { 0 } else { m })
         };
-        Ok(DeviceSetup { _instance: instance, surface, adapter, device, queue, config, edr, present_modes, ms_supported, hdr_ok, ms_supported_hdr, gpu_class })
+        let surface_copy = caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
+        Ok(DeviceSetup { _instance: instance, surface, adapter, device, queue, config, edr, present_modes, ms_supported, hdr_ok, ms_supported_hdr, gpu_class, surface_copy })
     }
 }
 
@@ -277,6 +281,8 @@ pub(super) struct DeviceSetup {
     pub(super) hdr_ok: bool,
     pub(super) ms_supported_hdr: u32,
     pub(super) gpu_class: crate::GpuClass,
+    /// the window surface can be copied from (`COPY_SRC` among its usages): the lens flare's frame read-back
+    pub(super) surface_copy: bool,
 }
 
 #[cfg(test)]

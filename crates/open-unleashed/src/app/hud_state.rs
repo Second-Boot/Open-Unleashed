@@ -79,4 +79,75 @@ pub(crate) struct HudState {
     /// `HReplay`'s own state (`nfs_game::replay::BarState`): built once per session with the HUD
     /// (0x424F90 / 0x424FA6), kept by a restart and the automatic replay
     pub(crate) replay_bar: nfs_game::replay::BarState,
+    /// The race pointer's show state ([`RacePointer`], 0x425810)
+    pub(crate) race_pointer: RacePointer,
+}
+
+/// **The race pointer's globals** (the race HUD's last draw 0x425810): where the pointer was at the
+/// last frame (`[0x60CA80]` / `[0x60CA84]`), the game ticks it stays on after a move (`[0x60CA88]`,
+/// 0x80 = 2 s at 64 Hz) and `gGameTick` at the last frame's end (`[0x60CA8C]`, 0x42593F).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RacePointer {
+    pub(crate) at: Option<(f32, f32)>,
+    pub(crate) budget: i32,
+    pub(crate) stamp: u64,
+    /// PLATFORM GLUE: set by the setup, cleared by the race's first frame, which puts the window pointer into
+    /// the race HUD's space (the front end's is another, `App::race_pointer_overlay`)
+    pub(crate) place: bool,
+}
+
+impl RacePointer {
+    /// The HUD setup (0x425281…0x4252A8): the pointer's place now, no ticks left; the stamp
+    /// `[0x60CA8C]` is not touched there.
+    pub(crate) fn reset(&mut self, at: Option<(f32, f32)>) {
+        self.at = at;
+        self.budget = 0;
+        self.place = true;
+    }
+
+    /// One frame of 0x425810 at game tick `now` with the pointer at `at` (whole pixels compared, as
+    /// 0x5372A0(6) gives them); `true` when the pointer moved this frame. First the ticks since the
+    /// last frame come off the budget, only while it is not 0 and never below 0 (0x42583E…0x425864:
+    /// `budget += stamp − now`, `jns`); then a move (either coordinate differs, 0x425887…0x425891)
+    /// stores the place and sets the budget to 0x80 (0x425895…0x4258A0); the stamp is taken at the
+    /// end (0x42593F).
+    pub(crate) fn frame(&mut self, now: u64, at: Option<(f32, f32)>) -> bool {
+        if self.budget != 0 {
+            let b = self.budget as i64 + self.stamp as i64 - now as i64;
+            self.budget = b.clamp(0, i32::MAX as i64) as i32;
+        }
+        let whole = |p: Option<(f32, f32)>| p.map(|(x, y)| (x.floor() as i32, y.floor() as i32));
+        let moved = at.is_some() && whole(at) != whole(self.at);
+        if moved {
+            self.at = at;
+            self.budget = 0x80;
+        }
+        self.stamp = now;
+        moved
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RacePointer;
+
+    /// 0x425810's show rule: a move shows the pointer for 0x80 game ticks counted from the frames'
+    /// stamps, not below 0; a sub-pixel move is no move; the setup's place is not a move.
+    #[test]
+    fn the_race_pointer_stays_two_seconds_after_a_move() {
+        let mut p = RacePointer::default();
+        p.reset(Some((10.0, 10.0)));
+        assert!(!p.frame(100, Some((10.0, 10.0))));
+        assert_eq!(p.budget, 0);
+        assert!(!p.frame(101, Some((10.4, 10.9))));
+        assert!(p.frame(102, Some((11.0, 10.0))));
+        assert_eq!(p.budget, 0x80);
+        assert!(!p.frame(102 + 0x7F, Some((11.0, 10.0))));
+        assert_eq!(p.budget, 1);
+        assert!(!p.frame(102 + 0x90, Some((11.0, 10.0))));
+        assert_eq!(p.budget, 0);
+        // no pointer in the window: nothing moves
+        assert!(!p.frame(400, None));
+        assert_eq!(p.at, Some((11.0, 10.0)));
+    }
 }

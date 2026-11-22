@@ -13,6 +13,10 @@ impl App {
     /// One `NFS_FE_KEYS` token — what the start-up key script does for each of its comma-separated
     /// entries (moved out of `resume_inner` unchanged so `NFS_FE_SEQ_SCRIPT` can run the same).
     pub(crate) fn fe_scripted_key(&mut self, k: &str, event_loop: &LoopCtl) {
+        // a screen sent out by the token before is let go first (FE-OUTTRANS): the next token acts
+        // on the screen that comes in, as a player's would — the original drops every event while
+        // the top screen slides (0x4D2850)
+        self.fe_settle_outs();
         match k {
             // **TEST GLUE** `enh` — the enhancements' key `0` (ENHANCEMENT framework: every switch on <-> off), as the key handler runs it
             "enh" => self.enh_toggle_all(),
@@ -40,8 +44,14 @@ impl App {
             _ => {
                 if let Some(name) = k.strip_prefix("pad:") {
                     // **TEST GLUE** `pad:<key>` (D54) — a pad key of the front end's scheme through the same
-                    // `MenuKey` the real pad queue maps to (`up down left right a b y start view lb rb`), after the
-                    // screen has settled as a player would wait for it
+                    // `MenuKey` the real pad queue maps to (`up down left right a b y start view lb rb`, ISS8-LISTPAGE's
+                    // `lt rt` triggers and `rsup rsdown` right stick), after the screen has settled as a player would wait
+                    // for it. `pad:hold:<key>:<n>` (ISS8-REPEAT) is the key's press and then `n` of its hold repeats
+                    // (`MenuHold`'s, through `pad_repeat_ok` / `pad_repeat_key` as the frame loop runs them)
+                    let (name, repeats) = match name.strip_prefix("hold:").and_then(|r| r.rsplit_once(':')) {
+                        Some((k, n)) => (k, n.parse::<usize>().unwrap_or(0)),
+                        None => (name, 0),
+                    };
                     let key = match name {
                         "up" => Some(MenuKey::Up),
                         "down" => Some(MenuKey::Down),
@@ -54,13 +64,15 @@ impl App {
                         "view" => Some(MenuKey::Quit),
                         "lb" => Some(MenuKey::TabPrev),
                         "rb" => Some(MenuKey::TabNext),
+                        "lt" => Some(MenuKey::PageUp),
+                        "rt" => Some(MenuKey::PageDown),
+                        "rsup" => Some(MenuKey::ScrollUp),
+                        "rsdown" => Some(MenuKey::ScrollDown),
                         _ => None,
                     };
                     let settle = |app: &mut Self| {
                         for _ in 0..60 {
-                            if let Some(l) = app.fe.layout_preview.as_mut() {
-                                l.advance_transition(16);
-                            }
+                            app.fe_layers_tick(16);
                             if let Some(b) = app.fe.layout_bottom.as_mut() {
                                 b.advance_transition(16);
                             }
@@ -70,6 +82,14 @@ impl App {
                     if let Some(key) = key {
                         self.menu_key(key, event_loop);
                         settle(self);
+                        for _ in 0..repeats {
+                            if self.pad_repeat_ok(key) {
+                                self.pad_repeat_key(key, event_loop);
+                            }
+                        }
+                        if repeats > 0 {
+                            settle(self);
+                        }
                     }
                     let (hover, open) = self.fe.layout_preview.as_ref().map_or((None, None), |l| (l.hovered(), l.open_combo()));
                     if name == "list" {
@@ -291,6 +311,11 @@ impl App {
                     self.bind_player_buttons();
                 }
             }
+        }
+        // …and a screen this token sent out is let go before the trace says where the keys left the
+        // front end — except in a frame sequence, whose frames are there to show the out
+        if nfs_game::config::cfg().nfs_fe_seq.as_str().is_none() {
+            self.fe_settle_outs();
         }
         tracing::info!(key = k, screen = ?self.fe.layout_name, nav = self.fe.nav.describe(), dialog = self.fe.dialog.is_some(), "front end: NFS_FE_KEYS");
     }

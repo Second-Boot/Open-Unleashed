@@ -6,11 +6,13 @@
 
 - Rust 1.95 or newer (`rustup`);
 - CMake 3.16 or newer and a C compiler (Xcode command line tools, Visual Studio build tools or `build-essential`): the
-  controller library SDL3 (zlib licence) is built from the source the `sdl3-src` crate ships (through `sdl3-sys`) and
-  linked statically, joystick / gamepad / haptic parts only, so nothing has to be installed system-wide;
+  library SDL3 (zlib licence) — the window, keyboard, mouse and controllers — is built from the source the `sdl3-src`
+  crate ships (through `sdl3-sys`) and linked statically, so nothing has to be installed system-wide;
 - the game data as described in [game data](game-data.md);
 - Linux: the development packages `libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
-  libxcursor-dev libxrandr-dev libxi-dev libxinerama-dev libvulkan-dev pkg-config`.
+  libxcursor-dev libxrandr-dev libxi-dev libxinerama-dev libvulkan-dev libxext-dev libxfixes-dev libxrender-dev
+  libxss-dev libxtst-dev libegl-dev wayland-protocols pkg-config` (SDL's X11 and Wayland back ends; the libraries
+  themselves are loaded at run time).
 
 ## Run
 
@@ -66,7 +68,7 @@ and `THIRD-PARTY-LICENSES.txt` — never any file of the original game.
 | `NFS_NO_CARCOL=1` | no car-to-car collisions |
 | `NFS_ALL_CARS=1` | test glue: every car of the catalogue in the single-player car lists (quick race, the knockouts), as the original's all-cars cheat gives them; the career's lists are unchanged |
 | `NFS_ALL_TRACKS=1` | test glue: every track is open in the single-player track lists (quick race and the rest), as the network game lists them, whatever the career year |
-| `NFS_DEMO=1` | frame rate, GPU, graphics API and system in the window title; the window stays on top (for recordings) |
+| `NFS_DEMO=1` | frame rate, GPU, graphics API and system in the window title; the window stays on top (for recordings); a scripted run's window (`NFS_NO_FOCUS`), otherwise hidden, is shown, still without taking the focus |
 | `NFS_AUTOPILOT=1` with `--follow` | a windowed race drives itself (for recordings); `NFS_AUTOPILOT=ai` — the opponents' AI drives the player's car |
 | `NFS_AI_TRACE=<idx>` | a quarter-second trace of one AI car in the log |
 | `NFS_PHOTO_DIR=<folder>` | where photo mode saves its pictures (default `Pictures/PorscheUnleashed`) |
@@ -76,12 +78,17 @@ and `THIRD-PARTY-LICENSES.txt` — never any file of the original game.
 | `NFS_MIC=1` | voice chat from the microphone: in a network session the game sends your voice from the default input device to the other players, as the original did. Off by default (you still hear the others) |
 | `WGPU_BACKEND=vulkan`/`gl`/`dx12`/`metal` | the graphics API (by default Vulkan / Metal / Direct3D 12, OpenGL only without them) |
 | `NFS_GPU_PROFILE=1` | a per-pass GPU timing in the log, every 120 frames (diagnostics; slows the frame down). `NFS_GPU_PROFILE=minimal` asks for a plain GPU device with no optional features |
+| `NFS_ENH_AUTO=0` / `1` | the first run's enhancement set (no `enhancements.json`, no `NFS_ENH`) is chosen from this machine's frame times, measured while the first race loads (the loading screen says so): the original's frame, the full defaults, then the steps of the light preset and beyond, kept while the frame stays under the time of min(display refresh, 60) fps less 20 %. The set is what the `0` key turns on; the first run still shows the original's look. `0` never measures (the set of the GPU class stays), `1` measures in a scripted run too (test glue; scripted runs skip it otherwise). One `ENH-AUTO` line in the log gives the times, the budget and the choice |
+| `NFS_ENH_AUTO_BUDGET=<ms>` | test glue: the measurement's budget in ms a frame instead of the display's (a weak machine simulated on a strong one) |
+| `NFS_ENH_AUTO_SHOT=<path>` | test glue: the loading screen with the measurement's caption written as a still (with `NFS_ENH_AUTO=1` in a scripted run) |
 | `NFS_RACE_PANEL=<tick>:<action>[,...]` | test glue for the race panel: its actions at game ticks, e.g. `0:open,128:E1:+1,256:close`. Actions: `open`, `close`, `row+`, `row-`, `lvl+`, `lvl-`, `enh` (the enhancements key `0`), or `<row token>:<delta>` (a row's token is its key in `enhancements.json`). With `NFS_RACE_KEYS` the tokens `bq`, `lb`, `rb`, `comma`, `period`, `0` press the panel's keys in a `--screenshot` race |
-| `NFS_RACE_KEYS=<token>[;...]` | test glue: key presses in a `--screenshot` race, in the window's order (the race panel, photo mode, the pause menu, then the race's keys), each logged with the state after it. Keys: `esc`, `p`, `k`, `enter`, `up`, `down`, `tab`, `f11`, `f12`, `kp-`, `kp+`, `0`, `altp` (Alt+P), `bq`, `lb`, `rb`, `comma`, `period`; and `pause` (the pause menu up), `lights`, `replaysave`, `replayover`, `results` |
+| `NFS_FULLSCREEN_TEST=<tok>[,...]` | test glue for full screen: `start` creates a scripted window (`NFS_NO_FOCUS`, never full screen otherwise) full screen, a number flips full screen that many seconds after the first frame (Alt+Enter's own path), `WxH` is the race's mode as if picked in Options → Graphics; nothing is stored. With `NFS_DEMO=1` to see the window, e.g. `NFS_FULLSCREEN_TEST=2,6,1024x768` |
+| `NFS_RACE_KEYS=<token>[;...]` | test glue: key presses in a `--screenshot` race, in the window's order (the race panel, photo mode, the pause menu, then the race's keys), each logged with the state after it. Keys: `esc`, `p`, `k`, `enter`, `up`, `down`, `tab`, `f11`, `f12`, `kp-`, `kp+`, `0`, `altp` (Alt+P), `bq`, `lb`, `rb`, `comma`, `period`; and `pause` (the pause menu up), `lights`, `replaysave`, `replayover`, `results`; `ptr<x>/<y>` moves the pointer to that point of the 640 × 480 HUD |
 | `NFS_OFFSCREEN_FRAMES=1` | test glue: the windowed frame loop draws each frame into an image of the window's size instead of the window (a window nothing shows gives no drawable, and the loop then draws nothing), for timing real frames in a scripted run; the read-back adds to the frame time |
 | `NFS_FE_ANIM_LOG=<dir>[:<ms>[:<every ms>]]` | test glue: a windowed front-end run writes every frame's animation clocks against the wall clock (`<dir>/phases.csv`: the screen's 128 Hz ticks, the movies' frames, the turntable, the cursor, the transitions) and, with `NFS_OFFSCREEN_FRAMES=1`, the first frame after each `<every>` ms (default 250) as `<dir>/w<ms>.png`; the program ends after `<ms>` (default 10000). With `NFS_FPS_CAP` it compares the front end at two frame rates |
 | `NFS_WINDOW_SHOT=<prefix>@<t1>,<t2>,…` | test glue: a windowed race that drives itself (`--follow` without `--autotest`) writes the frame the window loop draws at the first frame of each listed game tick as `<prefix>.w<tick>.png` and ends after the last; with `NFS_OFFSCREEN_FRAMES=1` it is the frame's own image. The reference a scripted still of the same tick is compared with |
 | `NFS_SHOT_WINDOW=0` / `1` | test glue: a scripted still (`--screenshot`, `NFS_SHOT_TICKS`, photo-mode stills) of a run with an enhancement on is taken as the window shows that tick: the cars' animations are stepped every tick and the last 3 s before the still are drawn as window frames (the HUD's trays slid in, the wing up, motion blur and the renderer's eased state as in a window). `0` turns this off, `1` turns it on with `NFS_ENH=off` too |
+| `NFS_SHOT_EYE=<x,y,z>:<x,y,z>` | test glue: the main view's eye and target put at these world points (drawing only), e.g. for `NFS_SHOT_TICKS` stills of one place of the track |
 | `NFS_GUARD=0`/`1` | the start-up crash guard (see [install](install.md)): on by default in a normal release run, `0` turns it off, `1` forces it |
 
 ## `nfs5.ini`

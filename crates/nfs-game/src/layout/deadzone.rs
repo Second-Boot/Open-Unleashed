@@ -103,7 +103,11 @@ impl LayoutScreen {
     /// (positive) or inwards, through the setter's own clamp. Answers whether the bar is there.
     pub fn deadzone_pad_step(&mut self, index: usize, delta: i32) -> bool {
         if let Some((k, j)) = self.route(index) {
-            return self.groups.get_mut(&k).is_some_and(|g| g.deadzone_pad_step(j, delta));
+            let took = self.groups.get_mut(&k).is_some_and(|g| g.deadzone_pad_step(j, delta));
+            if took {
+                self.deadzone_pull(k);
+            }
+            return took;
         }
         let Some(e) = self.layout.elements.get(index) else { return false };
         if e.class != "NFS5.DEADZONE" {
@@ -121,7 +125,7 @@ impl LayoutScreen {
         self.set_dz_pad_max(!self.dz_pad_max);
     }
 
-    fn set_dz_pad_max(&mut self, v: bool) {
+    pub(super) fn set_dz_pad_max(&mut self, v: bool) {
         self.dz_pad_max = v;
         for g in self.groups.values_mut() {
             g.set_dz_pad_max(v);
@@ -144,12 +148,23 @@ impl LayoutScreen {
     /// The bar the pointer pressed on, and which handle — `FEDeadZone`'s slot 5, **0x51BB60**: it
     /// hit-tests (0x51BBA0), keeps the answer in `[this+0x140]`, takes focus (0x4C7D70) and sets
     /// the value straight away (0x51BD10). Answers whether it took the press.
+    ///
+    /// `deadzone.lay`'s bars sit in a panel (`Controllers.lay`'s `ID_deadzone_panel`), so the press is offered to
+    /// each open panel too, at the panel's own offset, the way [`Self::bar_at`] does for the indicator bars.
     pub fn deadzone_press(&mut self, px: f32, py: f32) -> bool {
-        let Some((i, region)) = self.deadzone_at(px, py) else { return false };
-        self.dz_grab = Some((i, region));
-        let e = self.layout.elements[i].clone();
-        self.deadzone_set(&e, region, px);
-        true
+        if let Some((i, region)) = self.deadzone_at(px, py) {
+            self.dz_grab = Some((i, region));
+            let e = self.layout.elements[i].clone();
+            self.deadzone_set(&e, region, px);
+            return true;
+        }
+        for (k, gx, gy) in self.dz_panels() {
+            if self.groups.get_mut(&k).is_some_and(|g| g.deadzone_press(px - gx, py - gy)) {
+                self.deadzone_pull(k);
+                return true;
+            }
+        }
+        false
     }
 
     /// Slot 8, **0x51BCD0** — two arms. While `[this+0x140]` holds a handle it drags it
@@ -162,11 +177,73 @@ impl LayoutScreen {
             return;
         }
         self.dz_hover = self.deadzone_at(px, py);
+        for (k, gx, gy) in self.dz_panels() {
+            let held = self.groups.get_mut(&k).is_some_and(|g| {
+                g.deadzone_drag(px - gx, py - gy);
+                g.deadzone_held()
+            });
+            if held {
+                self.deadzone_pull(k);
+            }
+        }
     }
 
     /// Slot 9, **0x51BCB0** — the release clears the focus and drops the grab.
     pub fn deadzone_release(&mut self) {
         self.dz_grab = None;
+        for g in self.groups.values_mut() {
+            g.deadzone_release();
+        }
+    }
+
+    /// Is a handle held here or in a panel this screen holds.
+    fn deadzone_held(&self) -> bool {
+        self.dz_grab.is_some() || self.groups.values().any(|g| g.deadzone_held())
+    }
+
+    /// The open panels, in key order, with their offsets: where a pointer event is handed on.
+    fn dz_panels(&self) -> Vec<(usize, f32, f32)> {
+        let mut keys: Vec<usize> = self.groups.keys().copied().filter(|k| !self.closed.contains(k)).collect();
+        keys.sort_unstable();
+        keys.into_iter()
+            .filter_map(|k| {
+                let (gx, gy) = self.position_of(self.layout.elements.get(k)?);
+                Some((k, gx, gy))
+            })
+            .collect()
+    }
+
+    /// The values are one set for the whole screen, as the original's sixteen accessors are made once for the game
+    /// (0x51E4C0): what a panel's bar changed becomes this screen's and every other panel's.
+    fn deadzone_pull(&mut self, k: usize) {
+        if let Some(v) = self.groups.get(&k).map(|g| g.deadzone.clone()) {
+            self.set_deadzone_all(v);
+        }
+    }
+
+    /// Every pad's sixteen values, `[min, max]` per axis, indexed by the analogue pad.
+    pub fn deadzone_all(&self) -> Vec<[[i32; 2]; 8]> {
+        self.deadzone.clone()
+    }
+
+    /// Put every pad's values here and in every panel this screen holds.
+    pub fn set_deadzone_all(&mut self, v: Vec<[[i32; 2]; 8]>) {
+        for g in self.groups.values_mut() {
+            g.set_deadzone_all(v.clone());
+        }
+        self.deadzone = v;
+    }
+
+    /// Does this screen or a panel in it carry `NFS5.DEADZONE` bars.
+    pub fn has_deadzone(&self) -> bool {
+        self.layout.elements.iter().any(|e| e.class == "NFS5.DEADZONE") || self.groups.values().any(|g| g.has_deadzone())
+    }
+
+    /// A panel loaded after the screen opened (a tab's first click) starts with the screen's pads and values.
+    pub(super) fn inherit_deadzone(&self, g: &mut Self) {
+        g.set_pads(self.pads.clone(), self.pad_sel);
+        g.set_deadzone_all(self.deadzone.clone());
+        g.set_dz_pad_max(self.dz_pad_max);
     }
 
     /// The `NFS5.GouraudIndicatorBar` under the pointer, if it is one the pointer may move —
@@ -300,6 +377,9 @@ impl LayoutScreen {
             self.deadzone.resize(pad + 1, DEADZONE_DEFAULT);
         }
         self.deadzone[pad] = v;
+        for g in self.groups.values_mut() {
+            g.set_deadzone_values(pad, v);
+        }
     }
 
     /// Hand the front end the analogue devices it can see, and which one is selected. Empty —

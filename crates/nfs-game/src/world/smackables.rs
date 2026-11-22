@@ -232,12 +232,20 @@ pub const MAX_SMACKABLES: usize = 125;
 /// (`suspension-collision.md` §9 "The track's smackables").
 pub fn track_smackable_articles(track: &TrackAssets) -> Vec<usize> {
     let Ok(arts) = track.crp.articles(&track.crp_data) else { return Vec::new() };
+    let tags = super::props::article_tags(track, &arts);
+    let library = super::people::library_templates(track, &arts);
     arts.iter()
         .enumerate()
         .filter_map(|(k, a)| {
             let g = track.crp.article_geometry(&track.crp_data, a).ok()?;
             let b = g.base.as_ref()?;
-            (g.transform.is_some() && !b.is_library() && b.flags & 0x40 == 0 && track.animdefs.lookup(b.tag_u32()).is_some_and(|d| d.collide_type == "kSmackable")).then_some(k)
+            (g.transform.is_some()
+                && !b.is_library()
+                && b.flags & 0x40 == 0
+                && track.animdefs.lookup(b.tag_u32()).is_some_and(|d| d.collide_type == "kSmackable")
+                // 0x47740B…0x47741A: the item's tag must name a library template (0x478640), else the item is skipped
+                && super::people::library_by_tag(&tags, &library, b.tag_u32()).is_some())
+            .then_some(k)
         })
         .collect()
 }

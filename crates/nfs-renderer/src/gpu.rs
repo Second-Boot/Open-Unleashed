@@ -3,7 +3,7 @@ use crate::{depth_bias_offset, Camera, FakeSortMode, LensProbe, LensRead, Materi
 use anyhow::{Context, Result};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
-use winit::window::Window;
+use nfs_window::Window;
 
 mod csm;
 mod shadowmap;
@@ -480,6 +480,8 @@ pub(crate) struct Core {
     config: wgpu::SurfaceConfiguration,
     /// the present modes the surface supports (ENHANCEMENT E6 picks among them)
     present_modes: Vec<wgpu::PresentMode>,
+    /// PORT-DEVIATION D63 (the race panel): the backend's reports of the frames the screen showed
+    presenter: crate::present::Presenter,
     depth_view: wgpu::TextureView,
     globals_buf: wgpu::Buffer,
     globals_bg: wgpu::BindGroup,
@@ -536,6 +538,8 @@ pub(crate) struct Core {
     ms_cache: std::collections::HashMap<(u32, u32, u32), (wgpu::TextureView, wgpu::TextureView)>,
     /// ENHANCEMENT E3: the scaled 3D image and the blit that lays it over the window-sized image
     scale_blit: Option<ScaleBlit>,
+    /// PORT-DEVIATION D11: the race's video mode in a full-screen window (`Renderer::set_mode_frame`)
+    mode_frame: Option<(u32, u32)>,
     /// ENHANCEMENT ENH-TEMPORAL: the temporal foundation (jitter, motion vectors, masks, the debug pass), made when
     /// `NFS_TEMPORAL_DEBUG` is set or a temporal upscaler is on ([`Self::temporal_want`]); `None` = off, master's frame
     temporal: Option<crate::temporal::Temporal>,

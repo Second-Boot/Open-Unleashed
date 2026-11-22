@@ -601,3 +601,19 @@ mod loop_tests {
         assert!(fors > 40, "found only {fors} loops");
     }
 }
+
+/// PLATFORM GLUE: the OpenGL backend has no separate view types: it fixes a 2-D texture's GL target when the texture is made,
+/// from its shape — one layer = `TEXTURE_2D`, a square one with a multiple of six layers = a cube map, else `TEXTURE_2D_ARRAY` —
+/// and a view of another dimension then binds the wrong target (wgpu-hal logs "heuristics assumed …" at every bind group and the
+/// shader reads nothing). Set at device creation when the adapter is the GL one.
+pub(crate) static GL_TARGETS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The layer count to allocate for a texture viewed as a 2-D array of `layers` layers, `width` × `height`: on the GL backend
+/// one spare layer where the shape would make it a plain 2-D texture or a cube map ([`GL_TARGETS`]); elsewhere `layers` itself.
+/// The spare layer is never drawn into or read.
+pub(crate) fn array_layers(layers: u32, width: u32, height: u32) -> u32 {
+    if !GL_TARGETS.load(std::sync::atomic::Ordering::Relaxed) {
+        return layers;
+    }
+    if layers == 1 || (width == height && layers.is_multiple_of(6)) { layers + 1 } else { layers }
+}

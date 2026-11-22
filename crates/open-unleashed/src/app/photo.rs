@@ -40,7 +40,7 @@ use crate::*;
 use nfs_game::photo::{S_ENTER, S_FAILED, S_FOV, S_KEYS_MOVE, S_KEYS_PAD, S_KEYS_SHOT, S_KEYS_ZOOM, S_SAVED, S_SIZE, S_TITLE};
 use nfs_renderer::{DOF_F_MAX, DOF_F_MIN, Dof, E7, E31};
 use std::collections::HashSet;
-use winit::keyboard::{KeyCode, PhysicalKey};
+use nfs_window::keyboard::{KeyCode, PhysicalKey};
 
 /// The still's sizes, as multiples of the window.
 pub(crate) const STILL_SCALES: [u32; 3] = [1, 2, 4];
@@ -424,12 +424,12 @@ impl App {
     }
 
     /// A keyboard event while photo mode is up (swallowed: `true`), or the key that enters it.
-    pub(crate) fn photo_key_event(&mut self, ev: &winit::event::KeyEvent) -> bool {
+    pub(crate) fn photo_key_event(&mut self, ev: &nfs_window::event::KeyEvent) -> bool {
         let PhysicalKey::Code(code) = ev.physical_key else { return false };
         self.photo_key_code(code, ev.state == ElementState::Pressed, ev.repeat)
     }
 
-    /// [`Self::photo_key_event`] after the winit decode (the scripted `NFS_RACE_KEYS` glue calls this one).
+    /// [`Self::photo_key_event`] after the key decode (the scripted `NFS_RACE_KEYS` glue calls this one).
     pub(crate) fn photo_key_code(&mut self, code: KeyCode, pressed: bool, repeat: bool) -> bool {
         if !self.photo.active {
             return pressed && !repeat && code == KeyCode::KeyK && self.photo_enter();
@@ -505,6 +505,14 @@ impl App {
                     Some(KeyCode::KeyP)
                 }
                 "esc" => Some(KeyCode::Escape),
+                // TEST GLUE: the pointer moved to that point of the race HUD (`ptr<x>/<y>`)
+                t if t.starts_with("ptr") => {
+                    match crate::app::glue::scripted::parse_pointer(t) {
+                        Some(p) => self.fe.cursor = Some(p),
+                        None => tracing::warn!(tok = t, "NFS_RACE_KEYS: bad pointer token"),
+                    }
+                    None
+                }
                 "enter" => Some(KeyCode::Enter),
                 "up" => Some(KeyCode::ArrowUp),
                 "down" => Some(KeyCode::ArrowDown),
@@ -584,13 +592,13 @@ impl App {
     }
 
     /// The mouse wheel while photo mode is up (`true` = taken).
-    pub(crate) fn photo_wheel(&mut self, delta: &winit::event::MouseScrollDelta) -> bool {
+    pub(crate) fn photo_wheel(&mut self, delta: &nfs_window::event::MouseScrollDelta) -> bool {
         if !self.photo.active {
             return false;
         }
         let ticks = match delta {
-            winit::event::MouseScrollDelta::LineDelta(_, y) => *y,
-            winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+            nfs_window::event::MouseScrollDelta::LineDelta(_, y) => *y,
+            nfs_window::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
         };
         if let Some(c) = self.photo.cam.as_mut() {
             c.wheel(ticks);

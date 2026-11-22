@@ -213,10 +213,14 @@ impl App {
     fn fe_frame_controls(&mut self) {
         // every axis binding's band is the front end's own `<Axis>.Min` / `<Axis>.Max`, not a
         // constant of this port's (`nfs-input/src/gamepad.rs`)
-        if let Some(l) = self.fe.layout_preview.as_ref() {
-            let bands = l.deadzone_values();
-            self.input.axis_bands = bands;
+        if let Some(v) = self.fe.layout_preview.as_ref().filter(|l| l.has_deadzone()).map(|l| l.deadzone_all()).filter(|v| !v.is_empty()) {
+            if v != self.fe.deadzone {
+                tracing::debug!(pad0 = ?v.first(), "dead-zone values changed on the screen");
+            }
+            self.fe.deadzone = v;
         }
+        let dz = &self.fe.deadzone;
+        self.input.axis_bands = dz.get(self.fe.pads_sel).or(dz.first()).copied().unwrap_or(nfs_game::layout::DEADZONE_DEFAULT);
         // **A binding row waiting for a control polls the pads** — slot 1, 0x51C4E0, every frame
         // while it has focus: 0x51F3B0 against the baseline taken when it got it, and on a find
         // the same commit as a key's (`Bindings::assign`) and focus goes (0x51C5DE).
@@ -252,16 +256,14 @@ impl App {
         let cam_list = self.fe.camera_list;
         let for_screen = for_screen.map(|pads| (pads, self.hud_preview_pieces()));
         self.fe_room_tick(dt_ms);
-        // 0x4D2570 advances **every** layer's screen (+0x80, 0x4D25EB, bottom first), not only
-        // the top one: a covered screen still finishes its fade — and the bar and the layers
+        // 0x4D2570: a screen whose out is over gives way to the one waiting for it, or its layer
+        // is popped; then **every** layer's screen advances (+0x80, 0x4D25EB, bottom first), not
+        // only the top one: a covered screen still finishes its fade — and the bar and the layers
         // above take the first layer's (0x4D63C0 / 0x4D6300), so a frozen one would hold them
-        for (_, u) in self.fe.layout_under.iter_mut() {
-            u.advance_transition(dt_ms);
-        }
+        self.fe_layers_tick(dt_ms);
         // while 0x4D2850 drops the moves the widgets keep their pointer (`fe_input_swallowed`)
         let swallowed = self.fe_input_swallowed();
         if let Some(l) = self.fe.layout_preview.as_mut() {
-            l.advance_transition(dt_ms);
             // hand the screen the pointer, so its widgets can pick their `hover` state (§4.39)
             if swallowed {
                 l.set_pointer(self.fe.cursor);

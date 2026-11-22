@@ -15,6 +15,7 @@ mod lights;
 mod anim;
 mod cull;
 mod hd_twins;
+mod people;
 pub use car_model::*;
 use enhance::*;
 pub use props::*;
@@ -24,6 +25,7 @@ pub use lights::*;
 pub use anim::*;
 pub use cull::*;
 pub use hd_twins::*;
+pub use people::*;
 
 /// The light a track item is drawn under: none of its own, so the shader's `min(A + D·d, 1)`
 /// leaves the texture × vertex colour product as it is ([`TrackWorld::visible_items`]).
@@ -197,6 +199,8 @@ pub struct TrackWorld {
     uv_plan: UvPlan,
     /// The `WAnimBundle` articles the port moves ([`Self::animate_articles`]).
     anim_articles: Vec<AnimArticle>,
+    /// The vertex-frame characters started at the load ([`Self::animate_people`]).
+    people: Vec<TrackPerson>,
     /// ENHANCEMENT E44: the track's lighthouse beams ([`LBeamSrc`]) and whether their sheets are hidden now.
     lbeams: Vec<LBeamSrc>,
     lbeam_hidden: bool,
@@ -903,8 +907,13 @@ impl TrackWorld {
         let scene_start = props.len();
         props.extend(scene_props(track, &geometry));
         let scene_indices: Vec<usize> = (scene_start..props.len()).collect();
+        // the vertex-frame characters (0x4772F0's non-smackable branch): started at the load, their
+        // pieces never torn down (`people.rs`), so they stay the article's own items in `track_lods`
+        let people_specs = track_people(track);
+        let person_articles: std::collections::HashSet<usize> = people_specs.iter().map(|p| p.article).collect();
         // a breakable's own article is drawn on its own so that its pieces can replace it
-        let breakable_articles: std::collections::HashSet<usize> = props.iter().filter_map(|p| p.breakable.as_ref().map(|b| b.article)).collect();
+        let breakable_articles: std::collections::HashSet<usize> =
+            props.iter().filter_map(|p| p.breakable.as_ref().map(|b| b.article)).filter(|k| !person_articles.contains(k)).collect();
         // the track's smackables (0x4772F0 over the instance bundle), after the mission scene's in
         // `[WTrack+0x34]` and at most 125 in all (0x4888B0, 0x488926): each is a car record whose
         // article is drawn apart, at its body's pose
@@ -943,7 +952,7 @@ impl TrackWorld {
         // ENHANCEMENT E26: `road_centres`, the wet road's mesh centres
         let (mut track_lods, road_centres) = Self::upload_track_lods(r, &geometry, &materials, &|k| breakable_articles.contains(&k) || smackable_articles.contains(&k), &mut material_for);
         let mut lists = ItemLists::default();
-        let broken = Self::breakables(r, track, &geometry, &props, &mut lists, &mut material_for);
+        let broken = Self::breakables(r, track, &geometry, &props, &person_articles, &mut lists, &mut material_for);
         let (moved, smack_anims) = Self::upload_track_smackables(r, track, &geometry, &track_smackables, &mut lists, &mut material_for);
         // The `sound_articles` object above ("Locomotive"/`tag=TRAN`) only feeds the ambient
         // sound here ([`AnimatedSound`]); its picture is drawn like every other `WAnimBundle` article
@@ -1009,6 +1018,10 @@ impl TrackWorld {
         let (article_nodes, article_seq) = build_article_nodes(&fitted, &cull_articles);
         let next_seq = article_seq.iter().filter(|&&q| q != u32::MAX).count() as u32;
         let anim_articles = Self::anim_articles(track, &cull_articles, &mut track_lods);
+        let people = Self::people(track, &geometry, &people_specs, &track_lods, &cull_articles);
+        if !people.is_empty() {
+            tracing::info!(people = people.len(), morphing = people.iter().map(|p| p.meshes.len()).sum::<usize>(), "track vertex-frame characters");
+        }
         let lbeams = find_lbeams(&geometry, &anim_articles, &sheet_crp, &track_lods);
         let gi = build_gi_state(track, &geometry, &track_lods, &anim_articles, &breakable_articles, &smackable_articles);
         let occluders = track_occluders(track);
@@ -1061,6 +1074,7 @@ impl TrackWorld {
             uv_animate,
             uv_plan: UvPlan::default(),
             anim_articles,
+            people,
             lbeams,
             lbeam_hidden: false,
             next_seq,
@@ -1565,12 +1579,14 @@ impl TrackWorld {
     /// caller (`App`) keeps the counter and calls this on the eighth, whichever pass it is.
     pub fn reregister_articles(&mut self) {
         self.reregister_instances();
-        for k in 0..self.anim_articles.len() {
-            let article = self.anim_articles[k].article;
+        for k in 0..self.anim_articles.len() + self.people.len() {
+            let a = self.anim_articles.len();
+            let article = if k < a { self.anim_articles[k].article } else { self.people[k - a].article };
             let Some(Some(c)) = self.cull_articles.get(article) else { continue };
             let (centre, radius) = (c.centre, c.radius);
-            if centre != self.anim_articles[k].registered {
-                self.anim_articles[k].registered = centre;
+            let registered = if k < a { &mut self.anim_articles[k].registered } else { &mut self.people[k - a].registered };
+            if centre != *registered {
+                *registered = centre;
                 let node = self.fitted.node_for_sphere(centre.x, centre.y, centre.z, radius);
                 if self.article_nodes.get(article).and_then(|n| n.first()).map(|n| n.id) != Some(node.id) {
                     let (cx, cz, r) = self.fitted.circle(node);
@@ -1859,7 +1875,7 @@ impl TrackWorld {
 
     /// The breakable props of the world (`BBOX`, the crate stacks): each world article whose prop
     /// has a `Breakable` is drawn on its own, and every piece of its definition gets its template
-    /// — the `BaseGroup` article's meshes (0x478640 by tag, else the record's entry 0: the prop's own
+    /// — the `BaseGroup` article's meshes (0x478640 by tag among the library templates, else the record's entry 0: the prop's own
     /// article for the first piece, the first piece's afterwards — 0x476471) and the track it plays:
     /// the `QuatGroup` article's `Anqt`, or the base article's when the `QuatGroup`'s `Anim` has
     /// vertex frames (its second word, 0x476525…0x476552).
@@ -1868,12 +1884,14 @@ impl TrackWorld {
         track: &TrackAssets,
         geometry: &nfs_assets::track::TrackGeometry,
         props: &[nfs_physics::props::Prop],
+        people: &std::collections::HashSet<usize>,
         lists: &mut ItemLists,
         material_for: &mut dyn FnMut(&mut Renderer, u16) -> MaterialId,
     ) -> Vec<BrokenProp> {
         let ItemLists { items, instance_culls: culls, item_cull } = lists;
         let Ok(arts) = track.crp.articles(&track.crp_data) else { return Vec::new() };
         let tags = article_tags(track, &arts);
+        let library = library_templates(track, &arts);
         let by_index: HashMap<usize, &nfs_assets::track::ArticleMeshes> = geometry.world.iter().chain(geometry.library.iter()).map(|a| (a.index, a)).collect();
         let mut uploaded: HashMap<usize, Vec<(MeshId, MaterialId)>> = HashMap::new();
         let mut upload = |r: &mut Renderer, material_for: &mut dyn FnMut(&mut Renderer, u16) -> MaterialId, k: usize| -> Vec<(MeshId, MaterialId)> {
@@ -1885,6 +1903,11 @@ impl TrackWorld {
         let mut out = Vec::new();
         for (pi, p) in props.iter().enumerate() {
             let Some(b) = p.breakable.as_ref() else { continue };
+            // a vertex-frame character's record has its lead from the load and keeps it
+            // (`people.rs`): a hit never starts pieces of its own
+            if people.contains(&b.article) {
+                continue;
+            }
             let Some(own) = geometry.world.iter().find(|a| a.index == b.article) else { continue };
             let Some(def) = track.animdefs.lookup(own.tag) else { continue };
             // an item of `WInstanceBundle` (its record `world+0x40 + 56·id`, 0x476A54): the walk
@@ -1905,11 +1928,11 @@ impl TrackWorld {
             let mut entry0 = own.index;
             let mut templates = Vec::new();
             for (k, (_, piece)) in def.pieces.iter().enumerate() {
-                let base = first_by_tag(&tags, group_tag(&piece.base_group)).unwrap_or(entry0);
+                let base = library_by_tag(&tags, &library, group_tag(&piece.base_group)).unwrap_or(entry0);
                 if k == 0 {
                     entry0 = base;
                 }
-                let quat = first_by_tag(&tags, group_tag(&piece.quat_group));
+                let quat = library_by_tag(&tags, &library, group_tag(&piece.quat_group));
                 let vertex_frames = quat.and_then(|q| tags[q].1).is_some_and(|w| w[1] > 0);
                 let source = if vertex_frames { Some(base) } else { quat };
                 let track_of = source.and_then(|k| by_index.get(&k)).and_then(|a| a.animation.clone());

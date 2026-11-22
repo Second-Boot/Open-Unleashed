@@ -10,7 +10,11 @@ other.
 ## Turning things on and off
 
 - **In the game:** Options → Graphics → **Enhancements** — one row per improvement, with a short explanation, and three
-  presets: **default**, **light** (for weaker GPUs) and **like the original**.
+  presets: **default**, **light** (for weaker GPUs) and **like the original**. The **auto** button picks a set for this
+  computer right away: the game loads a reference scene (Schwarzwald, a 911 GT2 on the grid) behind a loading screen that
+  says "Choosing graphics settings...", measures what it can draw there at the display's rate (60 fps at most), turns that
+  set on, saves it and comes back to the menu, in a few seconds. Not available in a network game. On the very first run
+  the same measurement happens by itself while the first race loads, and the set waits for the **0** key.
 - The **0** key switches everything between your settings and the original, live — handy for comparing. The panel's
   first row, **graphics** (enhanced / as in the original), shows which one is on and switches it too. The choice is
   remembered for the next start, and your settings are kept for the way back.
@@ -55,4 +59,4 @@ turns the pack on and off.
 ## Requirements
 
 The enhancements need a reasonably modern GPU with Metal (macOS), DirectX 12 or Vulkan. On integrated graphics start
-with the **light** preset. Everything off runs like the original version.
+with the **auto** button or the **light** preset. Everything off runs like the original version.

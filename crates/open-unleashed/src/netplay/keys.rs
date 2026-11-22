@@ -35,7 +35,7 @@ fn os_escape_down() -> bool {
 }
 
 /// Windows: `GetAsyncKeyState(VK_ESCAPE)`, the high bit = key currently down (user32, always linked
-/// by winit).
+/// by SDL).
 #[cfg(windows)]
 fn os_escape_down() -> bool {
     unsafe extern "system" {

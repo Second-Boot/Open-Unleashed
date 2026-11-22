@@ -88,12 +88,8 @@ impl App {
                 .unwrap_or(self.num_opponents),
             traffic: self.fe.menu.as_ref().map(|m| m.traffic).unwrap_or(0),
             ko_opponents: self.fe.menu.as_ref().map(|m| m.ko_opponents).unwrap_or(4),
-            // the sixteen dead-zone values as the screen has them, for pad 0
-            deadzone: self
-                .fe.layout_preview
-                .as_ref()
-                .map(|l| l.deadzone_values().map(|p| [p[0] as u32, p[1] as u32]))
-                .unwrap_or([[0, 127]; 8]),
+            // the sixteen dead-zone values of pad 0
+            deadzone: self.fe.deadzone.first().copied().unwrap_or(nfs_game::layout::DEADZONE_DEFAULT).map(|p| [p[0].max(0) as u32, p[1].max(0) as u32]),
             controls: self.saved_control_fields(),
             options: self.saved_option_indices(),
             // the peer-to-peer screen's list, in the profile's option block (`Comms.IPList`, 0x4B8D70)
@@ -168,6 +164,11 @@ impl App {
         let Some(s) = std::fs::read(c.profile.path(&c.save_dir)).ok().and_then(|d| nfs_formats::sav::SaveFile::parse(&d).ok()) else { return };
         let side = nfs_game::save::side_from_sav(&s);
         use nfs_game::save::clamp_index;
+        // the sixteen `FEControllerDeadZoneAccessor`s' Load: pad 0's values as saved (the other pads keep theirs)
+        self.fe.deadzone[0] = side.settings.deadzone.map(|p| [p[0].min(127) as i32, p[1].min(127) as i32]);
+        if let Some(l) = self.fe.layout_preview.as_mut() {
+            l.set_deadzone_all(self.fe.deadzone.clone());
+        }
         // `Comms.IPList`'s Load 0x4B8E00: the strings, then the selection through `SetSelection` 0x4BC240
         if let Some((items, sel)) = side.settings.ip_list.clone() {
             let sel = clamp_index(sel, items.len() as u32);

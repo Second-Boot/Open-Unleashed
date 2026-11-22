@@ -8,6 +8,7 @@ mod fe_lists;
 mod fe_colour;
 mod fe_choices;
 mod enhancements;
+mod enh_auto;
 mod camfx;
 mod profile;
 mod carsetup;
@@ -70,9 +71,10 @@ mod init;
 mod photo;
 mod race_panel;
 mod race_shot;
+mod fullscreen;
 
 /// The enhancements' A/B key, the physical `0` (`App::enh_key`; PORT-DEVIATION D63).
-pub(crate) const ENH_KEY: winit::keyboard::KeyCode = winit::keyboard::KeyCode::Digit0;
+pub(crate) const ENH_KEY: nfs_window::keyboard::KeyCode = nfs_window::keyboard::KeyCode::Digit0;
 pub(crate) use quickfix::*;
 pub(crate) use init::{AppInit, catalog_by_sim};
 pub(crate) use glue::scripted::*;
@@ -367,6 +369,8 @@ pub(crate) struct App {
     /// and renderer, and hand them back in `intro_done` for `resume_inner` to go on with.
     pub(crate) intro: Option<intro_run::IntroRun>,
     pub(crate) intro_done: Option<(Arc<Window>, Renderer)>,
+    /// PORT-DEVIATION D67: the start's full screen waits for the window's first focus (`fullscreen.rs` `start_when_focused`)
+    pub(crate) fullscreen_start_pending: bool,
     /// `FEMainScreen`'s idle re-roll (0x510210 → 0x4DC140): the minute is up, the song is stopped,
     /// the movie 0x4DD4A0 plays and the wait for the buttons follow before `MusicPlay("Menu*")`
     pub(crate) idle_movie_due: bool,
@@ -519,6 +523,12 @@ pub(crate) struct App {
     pub(crate) enh_mode: nfs_game::enhanced::Mode,
     /// ENH-SAVE: the player's set while the A/B key (`0`) shows another (`enhanced::ab_toggle`); the A/B is never stored.
     pub(crate) enh_stash: Option<nfs_renderer::Enhancements>,
+    /// ENHANCEMENT ENH-AUTO: the first run's set is still the GPU class's stand-in, to be replaced by the one measured while the first
+    /// race loads (`enh_auto.rs`); cleared by that measurement and by any change of the set
+    pub(crate) enh_auto_pending: bool,
+    /// ENHANCEMENT ENH-AUTO: the menu's «авто» is measuring on its reference scene (`enh_auto.rs` `enh_auto_reference`): the race
+    /// load builds that scene for the measurement alone — no sound, no force feedback, nothing recorded — and hands it back at once
+    pub(crate) enh_ref: Option<enh_auto::EnhAutoRef>,
     /// ENHANCEMENT ENH-UPSCALER: the options panel's lines changed with the set; rebuilt next frame (`enh_panel_refresh`)
     pub(crate) enh_panel_dirty: bool,
     /// ENHANCEMENT ENH-LIVETEX: E41 / E42 changed (or the set did): the next frames check that the track, the sky and every car have the HD
@@ -569,7 +579,7 @@ pub(crate) struct App {
     pub(crate) pace: Pacing,
     /// PORT-DEVIATION D63: the race panel and the A/B key's message (`app/race_panel.rs`); render-side, closed at every race start
     pub(crate) panel: race_panel::RacePanel,
-    /// the system pointer's visibility last handed to winit (`None` = never yet)
+    /// the system pointer's visibility last handed to the window (`None` = never yet)
     pub(crate) pointer_hidden: Option<bool>,
     /// `--debug-menu`: the port's own text menu, which draws no `Pointer.fsh`, may be on show
     pub(crate) debug_menu: bool,
@@ -659,7 +669,7 @@ pub(crate) struct Pacing {
     pub(crate) pace_battery: std::cell::Cell<Option<(Instant, bool)>>,
     /// **TEST GLUE** `NFS_FRAME_STATS=1`: this second's frame times (ms), logged as mean / p99 / max
     pub(crate) frame_times: Vec<f32>,
-    /// winit's last `Occluded` (the window is not on screen); see `idle.rs` `window_hidden`
+    /// the window's last `Occluded` (it is not on screen); see `idle.rs` `window_hidden`
     pub(crate) occluded: bool,
     /// **PLATFORM GLUE** (`controls.md` §4.152.1, `App::sync_system_pointer`): the window has the focus — the
     /// original's activation, `WM_ACTIVATEAPP` 0x4B0EE0 / `WM_ACTIVATE` 0x53B050; true from the window's creation
@@ -704,6 +714,10 @@ pub(crate) struct FrontEnd {
     /// the window. The front end is mouse-driven (`RE/notes/controls.md` §4.39); this is what
     /// feeds `LayoutScreen::set_cursor`.
     pub(crate) cursor: Option<(f32, f32)>,
+    /// PLATFORM GLUE: the window pointer's last place in the window's logical pixels (`None` outside the window),
+    /// whatever space [`FrontEnd::cursor`] holds — so a race can place the pointer in its own space before it moves
+    /// (`App::race_pointer_overlay`)
+    pub(crate) pointer_px: Option<(f32, f32)>,
     /// the front end's 3D room and the car standing in it (`RE/notes/frontend-3d.md`), each keyed
     /// by the model name so a screen change only reloads what actually changed
     pub(crate) room: Vec<(String, CarModel)>,
@@ -867,6 +881,10 @@ pub(crate) struct FrontEnd {
     pub(crate) nav: nfs_game::layout::nav::Nav,
     /// the screens of the layers under the top one, bottom first, kept loaded and covered
     pub(crate) layout_under: Vec<(String, nfs_game::layout::LayoutScreen)>,
+    /// the screen waiting on the bottom layer's `+4` while the one on show goes out, by its
+    /// attributes only (0x4E0F90 makes the object; 0x4D1BD0 reads its `room` / `musicfile` / …
+    /// at once, the widgets are built at the swap) — FE-OUTTRANS
+    pub(crate) base_pending: Option<(String, nfs_formats::lay::Element)>,
     /// the `NFS5.GouraudIndicatorBar` the pointer took — `FeGouraudIndicatorBar`'s slot 8 asks
     /// 0x4C7DD0 for focus before it drags, and the press is what grants it (§4.81)
     pub(crate) bar_grab: Option<String>,
@@ -937,11 +955,17 @@ pub(crate) struct FrontEnd {
     /// values the dead-zone accessors hold: their slot 2 (0x51BE70) swaps in that pad's own when
     /// the row changes (§4.17). The list is the analogue devices alone, so the row is the pad.
     pub(crate) pads_sel: usize,
+    /// The sixteen `<Axis>.Min` / `.Max` values per analogue pad: the original's `FEControllerDeadZoneAccessor`s are
+    /// made once for the game (0x51E4C0) and keep one value per pad (slot 2, 0x51BE70), so they outlive any screen.
+    /// A screen with `NFS5.DEADZONE` bars gets them when it opens and hands back what its bars changed
+    /// ([`App::fe_frame_controls`]); the profile saves pad 0's (`savegame.md` §472) and the race reads the selected
+    /// pad's bands.
+    pub(crate) deadzone: Vec<[[i32; 2]; 8]>,
     /// `Graphics.Resolutions`' row (COVERAGE §14.6.3): the original lists
     /// every Direct3D device mode, `"%d x %d x %d"` (0x4BC710, width/height/depth from
     /// `0x44E720(i, &out)` over `0x44E780(i)`'s modes) — this port has no such enumeration and no
     /// exclusive-fullscreen concept, so [`App::resolution_list`] lists the **current monitor's**
-    /// distinct video-mode sizes instead (`winit::monitor::MonitorHandle::video_modes`), a
+    /// distinct video-mode sizes instead (SDL's full-screen display modes, `MonitorHandle::video_modes`), a
     /// PORT-DEVIATION D11 (PORT-DEVIATIONS.md) [0x4BC710, 0x44E720, 0x44E780] of "the modes this machine can actually run in" rather than the original's
     /// own device-mode list, which this port cannot reproduce.
     pub(crate) resolution_sel: usize,
@@ -952,7 +976,7 @@ pub(crate) struct FrontEnd {
     pub(crate) owned_slots: Vec<usize>,
     /// the mode the pick was made for once one was made, and the front end's window size to give back
     /// after the race (see [`App::apply_resolution`])
-    pub(crate) resolution_race: Option<((u32, u32), Option<winit::dpi::PhysicalSize<u32>>)>,
+    pub(crate) resolution_race: Option<((u32, u32), Option<nfs_window::dpi::PhysicalSize<u32>>)>,
     /// the widget the pointer was over, for `FEControl::onMouseEnter`'s sound (0x4C7B90)
     pub(crate) last_hover: Option<usize>,
     /// the pop-up that is up or fading, and what its answer is for (§4.147)
@@ -1294,9 +1318,11 @@ mod after_race_tests {
         let mut n = build(AfterRace { game_type: 6, ..Default::default() });
         assert_eq!(n.current(), Some("dealership"));
         assert!(n.back_enabled());
-        assert_eq!(n.back(0), Shown::Screen("garage".into()));
-        assert_eq!(n.back(0), Shown::Screen("tournament".into()));
-        assert_eq!(n.back(0), Shown::Screen("gamesetup".into()));
+        for prev in ["garage", "tournament", "gamesetup"] {
+            // the screen goes out and the tick swaps the one before in
+            assert_eq!(n.back(0).back_to.as_deref(), Some(prev));
+            assert_eq!(n.settle(), Shown::Screen(prev.into()));
+        }
         assert!(!n.back_enabled());
         let n = build(AfterRace { game_type: 9, promotion: true, ..Default::default() });
         assert_eq!(n.current(), Some("levelvictory"));
@@ -1474,4 +1500,10 @@ pub(crate) enum MenuKey {
     Quit,
     TabPrev,
     TabNext,
+    // the pad's paging in a list or an open drop-down (PORT-DEVIATION D54, ISS8-LISTPAGE): the triggers' page up / down and
+    // the right stick's row scroll (no keyboard key sends them: the original's lists take no key, `controls.md` §4.171.8)
+    PageUp,
+    PageDown,
+    ScrollUp,
+    ScrollDown,
 }

@@ -49,6 +49,12 @@ impl Core {
                 Cmd::TemporalCut => self.temporal_cut(),
                 Cmd::PrewarmPipelines => self.prewarm_pipelines(),
                 Cmd::ExactPipelines(on) => self.pipes.exact = on,
+                Cmd::ModeFrame(size) => {
+                    if self.mode_frame != size {
+                        tracing::info!(mode = ?size, "race mode in a full-screen window: the 3D image at the mode's height (D11)");
+                    }
+                    self.mode_frame = size;
+                }
                 Cmd::Enhancements(e) => {
                     // ENHANCEMENT ENH-UPSCALER: the stored set has both backends' levels; the GPU side works with the chosen one's
                     let e = if self.diag.enh_forced_off { crate::Enhancements::ORIGINAL } else { e.effective() };

@@ -381,6 +381,9 @@ pub struct LayoutScreen {
     /// `[0x690794]` and `[0x690790]`: the shape the clock belongs to and the millisecond it was
     /// first requested, restamped when the request changes (0x4E1CCD…0x4E1CE9)
     cursor_shape_at: std::cell::Cell<(usize, u32)>,
+    /// Set while the front end composes several screens into one frame ([`Self::hold_cursor`]): the pointer is then drawn
+    /// once, last, by [`Self::pointer_sprite`], not at the end of each screen's own list.
+    cursor_held: std::cell::Cell<bool>,
     /// the stamp the two arms of 0x4E1D3E keep for each other: the button state and the
     /// millisecond it last changed
     cursor_btn_at: std::cell::Cell<(bool, u32)>,
@@ -1238,6 +1241,7 @@ impl LayoutScreen {
                         g.set_overlay(true);
                         Self::load_children(r, paths, &mut g, 1);
                         g.hud_preview = self.hud_preview.clone();
+                        self.inherit_deadzone(&mut g);
                         self.groups.insert(i, Box::new(g));
                     }
                     Err(e) => {
@@ -1263,6 +1267,7 @@ impl LayoutScreen {
                 g.set_overlay(true);
                 Self::load_children(r, paths, &mut g, 1);
                 g.hud_preview = self.hud_preview.clone();
+                self.inherit_deadzone(&mut g);
                 self.groups.insert(i, Box::new(g));
                 // the new group read the pointer's absolute pair for itself; hand it over again
                 let at = self.cursor;
@@ -1361,7 +1366,24 @@ impl LayoutScreen {
         screen.place_cursor(at);
     }
 
+    /// The screen attributes (section 0: `screen`, `room`, `callbacklist`, `musicfile`, …) of the
+    /// layout `name`, without building it. 0x4E0F90 makes the screen object when 0x4D5DF0 puts it
+    /// on a layer's `+4`, and 0x4D1BD0 reads these from it at once (slots 0x84…0x94); the widgets
+    /// are built only at the swap (slot 0x74, 0x4E0920 → 0x4E0840 → 0x5284A0).
+    pub fn screen_attrs(paths: &GamePaths, name: &str) -> Option<nfs_formats::lay::Element> {
+        let text = Self::layout_text(paths, name).ok()?;
+        Layout::parse(&text).screen().cloned()
+    }
+
     fn load_one(r: &mut Renderer, paths: &GamePaths, name: &str, controls: Arc<ControlLibrary>, fe_strings: Arc<Strings>) -> anyhow::Result<Self> {
+        let text = Self::layout_text(paths, name)?;
+        let layout = Layout::parse(&text);
+        Self::build_one(r, paths, name, layout, controls, fe_strings)
+    }
+
+    /// The text of the layout file `name` as the loader reads it (0x4E1200), with the port's own
+    /// additions spliced in when they are enabled.
+    fn layout_text(paths: &GamePaths, name: &str) -> anyhow::Result<String> {
         let dir = paths.fe_data().join("Layouts");
         // 0x4E1281…0x4E12EF: the loader searches the name for `.lay` and appends it only when it
         // is not already there. Both spellings ship — `filename=audio` and `filename=gearratio.lay`.
@@ -1390,8 +1412,10 @@ impl LayoutScreen {
                 text.push_str(&entry);
             }
         }
-        let layout = Layout::parse(&text);
+        Ok(text)
+    }
 
+    fn build_one(r: &mut Renderer, paths: &GamePaths, name: &str, layout: Layout, controls: Arc<ControlLibrary>, fe_strings: Arc<Strings>) -> anyhow::Result<Self> {
         let white = r.upload_texture(&TextureData::single(1, 1, vec![255, 255, 255, 255]));
         let art = paths.fe_data().join("Art");
         let mut wanted = Self::wanted_art(&layout, &controls);
@@ -1404,7 +1428,7 @@ impl LayoutScreen {
         tracing::info!(name, elements = layout.elements.len(), art = shapes.len(), fonts = fonts.len(), skipped = unrendered.len(), "layout loaded");
         let classes: Vec<WidgetClass> = layout.elements.iter().map(|e| WidgetClass::from_class(&e.class)).collect();
         let hoverable: Vec<bool> = layout.elements.iter().map(|e| controls.get(&e.class).is_some_and(|c| c.has_state("hover"))).collect();
-        let screen = Self { layout, background: None, shapes, fonts, white, cursor_ms: 0, cursor_shape_at: std::cell::Cell::new((usize::MAX, 0)), cursor_btn_at: std::cell::Cell::new((false, 0)), cursor_btn: false, car_spin: 0.0, car_parts: HashMap::new(), car_roof: Default::default(), covered: false, combo_hover: std::cell::Cell::new(None), overlay_mask: std::cell::Cell::new(None), unrendered, logos: HashMap::new(), checks: HashMap::new(), knobs: HashMap::new(), closed: std::collections::HashSet::new(), groups: HashMap::new(), bars: HashMap::new(), lists: HashMap::new(), swatches: HashMap::new(), car_views: HashMap::new(), track_maps: HashMap::new(), movies: HashMap::new(), ko_strip: HashMap::new(), badges: HashMap::new(),
+        let screen = Self { layout, background: None, shapes, fonts, white, cursor_ms: 0, cursor_shape_at: std::cell::Cell::new((usize::MAX, 0)), cursor_held: std::cell::Cell::new(false), cursor_btn_at: std::cell::Cell::new((false, 0)), cursor_btn: false, car_spin: 0.0, car_parts: HashMap::new(), car_roof: Default::default(), covered: false, combo_hover: std::cell::Cell::new(None), overlay_mask: std::cell::Cell::new(None), unrendered, logos: HashMap::new(), checks: HashMap::new(), knobs: HashMap::new(), closed: std::collections::HashSet::new(), groups: HashMap::new(), bars: HashMap::new(), lists: HashMap::new(), swatches: HashMap::new(), car_views: HashMap::new(), track_maps: HashMap::new(), movies: HashMap::new(), ko_strip: HashMap::new(), badges: HashMap::new(),
             // `NFS_FE_CLOCK` preloads the screen clock in milliseconds, so a still can be taken
             // part way through an animation the front end would otherwise only show in motion
             clock_ms: crate::config::cfg().nfs_fe_clock.as_str().and_then(|v| v.parse().ok()).unwrap_or(0), glint, colb, arcs, parts_glyphs,
@@ -2608,12 +2632,47 @@ impl LayoutScreen {
 
     /// The cursor itself, drawn over everything. Nothing else in the screen may come after it.
     fn cursor_sprite(&self, out: &mut Vec<Sprite>, aspect: f32, hovered: Option<usize>) {
+        if self.cursor_held.get() {
+            return;
+        }
+        self.pointer_sprite(out, aspect, self.cursor_shape(hovered));
+    }
+
+    /// The front end draws **one** pointer a frame: the widgets of every screen drawn ask for a shape (0x4E1E50 keeps the
+    /// highest request of the frame; 0x4C0990 asks per zone of the car) and 0x4E1C90 draws it at 0x4D32EF, the last thing
+    /// of the frame 0x4D2F30 — after every layer, the bottom bar (0x4D3166), the dialogs (0x512310 at 0x4D32B9) and the
+    /// room's slot 0xA8 (0x4D32CA). While held, this screen leaves its pointer to that one draw (otherwise the
+    /// unhovered bottom bar draws its arrow over the garage car's glove and the quit dialog covers the pointer).
+    /// Held too: every panel the screen embeds (`embedded` draws a panel's whole list, its pointer included) and the
+    /// background screen.
+    pub fn hold_cursor(&self, on: bool) {
+        self.cursor_held.set(on);
+        for g in self.groups.values() {
+            g.hold_cursor(on);
+        }
+        if let Some(b) = self.background.as_ref() {
+            b.hold_cursor(on);
+        }
+    }
+
+    /// This screen's request for the frame's pointer shape (0x4E1E50), with those of the open panels it embeds (their
+    /// widgets ask too), `None` for a background screen.
+    pub fn cursor_request(&self) -> Option<usize> {
+        if self.cursor_ms == u32::MAX {
+            return None;
+        }
+        let own = if self.end_of_era.is_some() { self.cursor_shape(None) } else { self.cursor_shape(self.hovered()) };
+        let panels = self.groups.iter().filter(|(k, _)| !self.closed.contains(k)).filter_map(|(_, g)| g.cursor_request());
+        Some(panels.fold(own, usize::max))
+    }
+
+    /// The pointer in `shape` at this screen's pointer position — 0x4E1C90.
+    pub fn pointer_sprite(&self, out: &mut Vec<Sprite>, aspect: f32, shape: usize) {
         // `u32::MAX` marks a screen that is somebody's background; only the screen in front draws
         if self.cursor_ms == u32::MAX {
             return;
         }
         let Some((cx, cy)) = self.pointer.unwrap_or(self.cursor) else { return };
-        let shape = self.cursor_shape(hovered);
         let Some(&(first, last)) = CURSOR_SHAPES.get(shape) else { return };
         // the two stamps of 0x4E1C90, restamped here because this is the only place that knows
         // which shape won the frame's request and what the button is doing

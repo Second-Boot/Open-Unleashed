@@ -63,10 +63,9 @@ use nfs_physics::{
 use nfs_renderer::{Camera, Renderer, Scene, Sprite, TextureData, TextureId};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::window::{Window, WindowId};
+use nfs_window::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
+use nfs_window::window::{Window, WindowId};
+use nfs_window::{ActiveEventLoop, ApplicationHandler, EventLoop, EventLoopOptions};
 
 fn main() {
     diag::init();
@@ -471,23 +470,10 @@ fn run() -> Result<()> {
         // SAFETY: single-threaded start-up, before any screen is loaded
         unsafe { std::env::set_var("NFS_FE_CURSOR", "-1000,-1000") };
     }
-    // Windows / Linux: no activation policy exists; the scripted window is created with
-    // `with_active(false)` (see `resumed`), which is the nearest no-focus behaviour winit offers.
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-    let mut builder = EventLoop::builder();
-    #[cfg(target_os = "macos")]
-    if scripted {
-        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-        builder.with_activation_policy(ActivationPolicy::Accessory).with_activate_ignoring_other_apps(false);
-    }
-    // (`--resim` headless: no event loop either - winit needs a display server to open one)
-    let event_loop = if headless {
-        None
-    } else {
-        let event_loop = builder.build()?;
-        event_loop.set_control_flow(ControlFlow::Poll);
-        Some(event_loop)
-    };
+    // The window's SDL video subsystem: a scripted run is a background process (macOS: an accessory, never activated) and
+    // its window is created hidden and never activated (`resume_inner`). `--resim` headless: no video at all (the
+    // server has no display to open one on)
+    let event_loop = if headless { None } else { Some(EventLoop::new(EventLoopOptions { background: scripted }).map_err(|e| anyhow::anyhow!("SDL video: {e}"))?) };
     // `--fe` boots into the original front end instead of the text menu, on the quick-race screen
     // or on the layout named after it (`--fe carcompare`)
     let fe_start = cli.fe.clone();
@@ -529,7 +515,7 @@ fn run() -> Result<()> {
     let enh_stash = (enh_mode == nfs_game::enhanced::Mode::Normal && nfs_game::enhanced::stored_view() && !guard::safe() && enh.any_on()).then_some(enh);
     if enh_stash.is_some() {
         enh = nfs_renderer::Enhancements::ORIGINAL;
-        tracing::info!("the original-look view kept from the last run (ENH-VIEW)");
+        tracing::info!("the original-look view kept from the last run");
     }
     nfs_game::enhanced::set_panel_state(enh_stash.unwrap_or(enh)); // ENHANCEMENT ENH-UPSCALER: the options panel's rows follow the player's set
     tracing::info!(enhancements = %enh.describe(), hard_original = (enh_mode == nfs_game::enhanced::Mode::HardOriginal), "enhanced game");

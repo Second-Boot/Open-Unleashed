@@ -15,11 +15,11 @@ use nfs_renderer::{Camera, DrawItem, MaterialDesc, MeshData, Renderer, Scene, Te
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
-use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowId};
+use nfs_window::ApplicationHandler;
+use nfs_window::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
+use nfs_window::{ActiveEventLoop, EventLoop, EventLoopOptions};
+use nfs_window::keyboard::{KeyCode, PhysicalKey};
+use nfs_window::window::{Window, WindowId};
 
 fn summarise(t: &TrackAssets) -> Result<()> {
     println!("track {}", t.name);
@@ -189,7 +189,7 @@ impl ApplicationHandler for Viewer {
         if self.window.is_some() {
             return;
         }
-        let attrs = Window::default_attributes().with_title(format!("track-viewer — {}", self.track.name)).with_inner_size(winit::dpi::LogicalSize::new(1280, 800));
+        let attrs = Window::default_attributes().with_title(format!("track-viewer — {}", self.track.name)).with_inner_size(nfs_window::dpi::LogicalSize::new(1280, 800));
         let window = Arc::new(event_loop.create_window(attrs).expect("window"));
         self.renderer = Some(Renderer::new(window.clone()).expect("renderer"));
         self.window = Some(window);
@@ -277,8 +277,7 @@ fn main() -> Result<()> {
         (v.len() == 3).then(|| Vec3::new(v[0], v[1], v[2]))
     };
     let screenshot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1).cloned()).map(|p| (p, vec_arg("--eye"), vec_arg("--at")));
-    let event_loop = EventLoop::new()?;
-    event_loop.set_control_flow(ControlFlow::Poll);
+    let event_loop = EventLoop::new(EventLoopOptions::default())?;
     let mut viewer = Viewer {
         track,
         screenshot,

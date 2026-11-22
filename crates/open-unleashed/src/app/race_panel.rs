@@ -2,7 +2,8 @@
 //! neither. Render-side and UI only: nothing here is read by the simulation, a replay or the network.
 //!
 //! * **The panel** (`` ` `` opens and closes it in a race, a replay or photo mode): a compact box on the left edge with the frame
-//!   statistics and a graph of the last frames' times at the top and the switches of the enhanced game below (`nfs_renderer::ENHANCEMENT_REGISTRY`), `[` / `]` select a row and
+//!   statistics (the frames drawn, the frames the screen showed where the backend tells, the present mode and the monitor's refresh rate:
+//!   `nfs_renderer::present_stats`) and a graph of the last frames' times at the top and the switches of the enhanced game below (`nfs_renderer::ENHANCEMENT_REGISTRY`), `[` / `]` select a row and
 //!   `,` / `.` step its level through [`App::enh_step`] - the very path of the tab: the renderer takes it at once and
 //!   `enhancements.json` keeps it. Closed at every race start, its state is never saved.
 //! * **The message** (`0`, `App::enh_key`; it was F12 until F12 went to the original's `I_HORIZON`): for two seconds, in host time, near the top centre: whether the enhancements are on or off after the press.
@@ -21,7 +22,7 @@ use crate::*;
 use nfs_game::enhanced;
 use nfs_renderer::{ENHANCEMENT_REGISTRY as REGISTRY, EnhancementSwitch};
 use std::collections::VecDeque;
-use winit::keyboard::KeyCode;
+use nfs_window::keyboard::KeyCode;
 
 /// How long the enhancements key's message stays up.
 const TOAST: Duration = Duration::from_secs(2);
@@ -52,7 +53,14 @@ pub(crate) struct PanelRow {
 /// The numbers at the top of the panel, renewed four times a second.
 #[derive(Debug, Clone, Default)]
 struct Numbers {
+    /// the frames the game drew in the last second
     fps: Option<f32>,
+    /// the frames the screen showed in the last second, where the backend tells (`nfs_renderer::present_stats`)
+    shown_fps: Option<f32>,
+    /// the present mode in effect
+    present_mode: Option<&'static str>,
+    /// the refresh rate of the monitor the window is on
+    refresh_hz: Option<f32>,
     avg_ms: Option<f32>,
     worst_ms: Option<f32>,
     low1: Option<f32>,
@@ -221,6 +229,15 @@ fn ms(v: Option<f32>) -> String {
     v.map_or("-".to_string(), |v| format!("{v:.1}"))
 }
 
+/// A refresh rate: whole hertz, or two decimals when it is not whole (59.94).
+fn hz(v: Option<f32>, unit: &str) -> String {
+    match v {
+        None => "-".to_string(),
+        Some(v) if (v - v.round()).abs() >= 0.05 => format!("{v:.2} {unit}"),
+        Some(v) => format!("{v:.0} {unit}"),
+    }
+}
+
 fn count(n: u64) -> String {
     if n >= 1_000_000 {
         format!("{:.2}M", n as f64 / 1.0e6)
@@ -272,12 +289,12 @@ impl App {
     }
 
     /// A keyboard event of the window, before the game's bindings and before photo mode: `true` = the panel took it.
-    pub(crate) fn panel_key_event(&mut self, ev: &winit::event::KeyEvent) -> bool {
-        let winit::keyboard::PhysicalKey::Code(code) = ev.physical_key else { return false };
+    pub(crate) fn panel_key_event(&mut self, ev: &nfs_window::event::KeyEvent) -> bool {
+        let nfs_window::keyboard::PhysicalKey::Code(code) = ev.physical_key else { return false };
         self.panel_key_code(code, ev.state == ElementState::Pressed, ev.repeat)
     }
 
-    /// [`Self::panel_key_event`] after the winit decode (the scripted `NFS_RACE_KEYS` glue calls this one).
+    /// [`Self::panel_key_event`] after the key decode (the scripted `NFS_RACE_KEYS` glue calls this one).
     pub(crate) fn panel_key_code(&mut self, code: KeyCode, pressed: bool, repeat: bool) -> bool {
         let usable = self.panel_available() && !self.replay_save.up;
         match route(code, pressed, repeat, usable, self.panel.open) {
@@ -373,7 +390,10 @@ impl App {
         let second: Vec<f32> = p.marks.iter().filter(|(t, _)| now.duration_since(*t) <= Duration::from_secs(1)).map(|(_, d)| *d).collect();
         let mut n = Numbers::default();
         if second.len() >= 2 {
-            n.fps = Some(second.len() as f32);
+            // frames over the time they took (a plain count of the second reads one high or low as its edge falls: 121 at 120 Hz), the
+            // way the frames shown are counted (`nfs_renderer::present_stats`)
+            let span: f32 = second.iter().sum();
+            n.fps = Some(if span > 0.0 { second.len() as f32 / span } else { second.len() as f32 });
             n.avg_ms = Some(second.iter().sum::<f32>() / second.len() as f32 * 1000.0);
             n.worst_ms = Some(second.iter().cloned().fold(0.0, f32::max) * 1000.0);
         }
@@ -397,6 +417,10 @@ impl App {
             _ => {}
         }
         n.tps = self.panel.tps;
+        let present = nfs_renderer::present_stats();
+        n.shown_fps = present.shown_fps;
+        n.present_mode = present.mode.map(nfs_renderer::present_mode_name);
+        n.refresh_hz = self.window.as_ref().and_then(|w| w.current_monitor()).and_then(|m| m.refresh_rate_millihertz()).map(|mhz| mhz as f32 / 1000.0).filter(|hz| *hz >= 1.0);
         let live = nfs_renderer::live_stats();
         n.draws = live.draws;
         n.tris = live.tris;
@@ -405,7 +429,7 @@ impl App {
         top.sort_by(|a, b| b.1.total_cmp(&a.1));
         top.truncate(3);
         n.gpu_top = top;
-        tracing::debug!(fps = ?n.fps, avg_ms = ?n.avg_ms, worst_ms = ?n.worst_ms, low1 = ?n.low1, tps = ?n.tps, gpu_ms = ?n.gpu_total, draws = n.draws, tris = n.tris, top = ?n.gpu_top, "race panel numbers");
+        tracing::debug!(fps = ?n.fps, shown_fps = ?n.shown_fps, shown_from = ?present.source, dropped = present.dropped, reports = ?present.reports, mode = ?n.present_mode, refresh_hz = ?n.refresh_hz, avg_ms = ?n.avg_ms, worst_ms = ?n.worst_ms, low1 = ?n.low1, tps = ?n.tps, gpu_ms = ?n.gpu_total, draws = n.draws, tris = n.tris, top = ?n.gpu_top, "race panel numbers");
         self.panel.shown = n;
     }
 
@@ -476,8 +500,10 @@ impl App {
         let s = |en: &str, ru: &str| self.panel_str(en, ru);
         // the statistics
         let mut stats: Vec<(String, [f32; 4])> = Vec::new();
-        stats.push((format!("{} {}   {} {} / {} ms", s("FPS", "FPS"), n.fps.map_or("-".into(), |v| format!("{v:.0}")), s("frame", "кадр"), ms(n.avg_ms), ms(n.worst_ms)), WHITE));
-        stats.push((format!("{} {} fps   {} {}", s("1% low", "1% худшие"), n.low1.map_or("-".into(), |v| format!("{v:.0}")), s("tick/s", "тик/с"), n.tps.map_or("-".into(), |v| format!("{v:.1}"))), WHITE));
+        let whole = |v: Option<f32>| v.map_or("-".to_string(), |v| format!("{v:.0}"));
+        // the frames drawn and the frames the screen showed (`-` where the backend cannot tell), the present mode, the monitor's rate
+        stats.push((format!("FPS {} {} / {} {}   {}   {}", whole(n.fps), s("drawn", "нарисовано"), whole(n.shown_fps), s("shown", "показано"), n.present_mode.unwrap_or("-"), hz(n.refresh_hz, &s("Hz", "Гц"))), WHITE));
+        stats.push((format!("{} {} / {} ms   {} {}   {} {}", s("frame", "кадр"), ms(n.avg_ms), ms(n.worst_ms), s("1% low", "1% худшие"), whole(n.low1), s("tick/s", "тик/с"), n.tps.map_or("-".into(), |v| format!("{v:.1}"))), WHITE));
         let gpu = n.gpu_total.map_or("-".to_string(), |v| format!("{v:.2}"));
         stats.push((format!("GPU {gpu} ms   {} {}   {} {}", s("draws", "вызовов"), if nfs_renderer::timestamps_supported() || n.draws > 0 { n.draws.to_string() } else { "-".into() }, s("tris", "треуг."), if n.tris > 0 { count(n.tris) } else { "-".into() }), WHITE));
         for (label, v) in &n.gpu_top {
@@ -665,6 +691,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The monitor's rate: whole hertz, two decimals for a fractional one, `-` when SDL does not say.
+    #[test]
+    fn refresh_rates_are_written_as_hertz() {
+        assert_eq!(hz(Some(60.0), "Hz"), "60 Hz");
+        assert_eq!(hz(Some(120.001), "Hz"), "120 Hz");
+        assert_eq!(hz(Some(59.94), "Hz"), "59.94 Hz");
+        assert_eq!(hz(None, "Hz"), "-");
+    }
 
     /// The panel's rows are the registry's, each with a caption and a level caption in both languages.
     #[test]

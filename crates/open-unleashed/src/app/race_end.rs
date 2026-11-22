@@ -506,6 +506,7 @@ impl App {
             self.open_layout(FE_ENTRY);
             self.fe_select_name();
             self.fe_loading_frame(nfs_game::layout::loading::LAST_STEP);
+            self.fe_music_restart();
             return;
         }
         // the two rebuilds of 0x4FBC10 on the way back: `LoadInfo`'s (0x4DED10, from the reload at
@@ -562,6 +563,17 @@ impl App {
             self.open_layout(top);
         }
         self.fe_loading_frame(nfs_game::layout::loading::LAST_STEP);
+        self.fe_music_restart();
+    }
+
+    /// The last step of every entry to the front end, right before its event loop: the remembered screen music is
+    /// emptied (`sprintf([this+0x10C], "")`, 0x4D5273…0x4D527F) and 0x4D1BD0 runs again (0x4D5289), so the screen's
+    /// pattern never compares equal and its song starts (`MusicStop(1500)` + `MusicPlay`) — after a race that is what
+    /// brings the menu music back, which the loading screen's last frame (0x4DDA00(9), `MusicStop(1)`) has just stopped;
+    /// at start-up it swaps the first song for another after the 1.5 s fade. Then the loop 0x4D2DE0 (0x4D5290).
+    pub(crate) fn fe_music_restart(&mut self) {
+        self.fe.music_current.clear();
+        self.fe_apply_music();
     }
 
     /// **0x505570** — the `Tournament.*` accessors put back, run on every entry to the front end

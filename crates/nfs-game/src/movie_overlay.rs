@@ -1,7 +1,9 @@
 //! `NFS5.MOVIECIRCLE`'s procedural overlay, **0x4CDF40** (`RE/notes/controls.md` §4.33 and the
 //! credits paragraph after the cheat codes): six glinty lines, three `circles.fsh` flashes and four
 //! "NEED FOR SPEED" runs over the widget's box, built once by 0x4CDC80 and run every draw off the
-//! millisecond clock and the C runtime's `rand`.
+//! front end's **128 Hz tick clock** (`TIMER_getTicks` 0x53C2E0, `[0x6B7C7C]`: the flashes 0x520740, the lines 0x51FAA0, the
+//! runs 0x520890 / 0x5208E0, the credits roll 0x4CE0F0) and the C runtime's `rand`. Every `now` here is in those ticks.
+//! (Milliseconds passed here would run everything 1000/128 = 7.8× too fast.)
 //!
 //! PORT-DEVIATION D21: the original seeds `rand` from the time (`srand(time)` at 0x418100) and shares it
 //! with the whole program, so no two runs agree; this one has a generator of its own with a fixed
@@ -166,9 +168,9 @@ pub struct MovieOverlay {
     pub at: i64,
 }
 
-/// The step the port runs the overlay at. PORT-DEVIATION D21: the original runs it once a drawn frame
-/// off the real clock; a fixed 16 ms step keeps a still reproducible.
-pub const STEP_MS: i64 = 16;
+/// The step the port runs the overlay at, in ticks. PORT-DEVIATION D21: the original runs it once a drawn frame
+/// off the tick clock; a fixed one-tick step (7.8 ms) keeps a still reproducible.
+pub const STEP: i64 = 1;
 
 impl MovieOverlay {
     /// 0x4CDC80: three lines with `horizontal` set, three with it clear, three flashes, four runs.
@@ -195,10 +197,10 @@ impl MovieOverlay {
         Self { rand, lines: Vec::new(), flashes: Vec::new(), runs, at: now }
     }
 
-    /// Run the objects forward to `now` in `STEP_MS` steps.
+    /// Run the objects forward to `now` (ticks) in `STEP` steps.
     pub fn advance(&mut self, now: i64) {
-        while self.at + STEP_MS <= now {
-            self.at += STEP_MS;
+        while self.at + STEP <= now {
+            self.at += STEP;
             self.step(self.at);
         }
     }
@@ -319,12 +321,12 @@ impl CreditsRoll {
         Self { id: CREDITS_FIRST, offset: 0, at: now, last: now }
     }
 
-    /// Run the roll to `now` in `STEP_MS` steps: past 4 ms since the last move the offset moves by
+    /// Run the roll to `now` (ticks) in `STEP` steps: past 4 ticks since the last move the offset moves by
     /// `speed` (0x4CE118…0x4CE139), and once it passes the first line's height `lh(id)` that line
     /// is taken off and the next one leads — either way (0x4CE21D…0x4CE251).
     pub fn advance(&mut self, now: i64, speed: i32, lh: impl Fn(i32) -> i32) {
-        while self.at + STEP_MS <= now {
-            self.at += STEP_MS;
+        while self.at + STEP <= now {
+            self.at += STEP;
             if self.at - self.last > 4 {
                 self.last = self.at;
                 self.offset += speed;
@@ -349,11 +351,11 @@ mod tests {
     #[test]
     fn the_roll_steps_a_line_at_a_time_and_wraps() {
         let mut r = CreditsRoll::new(0);
-        // every line 12 high, one pixel a step: 13 steps pass the first line
-        r.advance(13 * STEP_MS, 1, |_| 12);
+        // every line 12 high, one pixel a move, a move every 5 ticks (past 4): 13 moves pass the first line
+        r.advance(13 * 5 * STEP, 1, |_| 12);
         assert_eq!((r.id, r.offset), (6001, 1));
         let mut back = CreditsRoll::new(0);
-        back.advance(5 * STEP_MS, -3, |_| 12);
+        back.advance(5 * 5 * STEP, -3, |_| 12);
         // −15 passes the line above 6000, which wraps to 6467
         assert_eq!((back.id, back.offset), (6466, -3));
     }

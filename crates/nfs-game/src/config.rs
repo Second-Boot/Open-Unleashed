@@ -143,6 +143,8 @@ switches! {
     nfs_shot_scale = "NFS_SHOT_SCALE",
     nfs_shot_seq = "NFS_SHOT_SEQ",
     nfs_shot_size = "NFS_SHOT_SIZE",
+    // TEST GLUE: the main view's eye and target put at fixed world points for a still (`app/render_scene.rs`)
+    nfs_shot_eye = "NFS_SHOT_EYE",
     nfs_temporal_dt = "NFS_TEMPORAL_DT",
     nfs_temporal_seq = "NFS_TEMPORAL_SEQ",
     nfs_temporal_ticks = "NFS_TEMPORAL_TICKS",
@@ -151,6 +153,8 @@ switches! {
     nfs_race_keys = "NFS_RACE_KEYS",
     // TEST GLUE (PORT-DEVIATION D63, the race panel): the panel's actions at game ticks (`app/race_panel.rs`)
     nfs_race_panel = "NFS_RACE_PANEL",
+    // TEST GLUE (PORT-DEVIATION D67 / D11): a scripted window's full-screen toggles at given seconds and a race mode (`app/fullscreen.rs`)
+    nfs_fullscreen_test = "NFS_FULLSCREEN_TEST",
     // TEST GLUE (PORT-DEVIATION D63): a windowed run draws each frame into an image instead of the surface (`app/frame.rs`)
     nfs_offscreen_frames = "NFS_OFFSCREEN_FRAMES",
     // TEST GLUE: a windowed front end's per-frame animation phases and wall-time stills (`app/frame.rs` `fe_anim_log`)
@@ -181,6 +185,9 @@ switches! {
     nfs_cheat_bits = "NFS_CHEAT_BITS",
     nfs_cops = "NFS_COPS",
     nfs_display_live = "NFS_DISPLAY_LIVE",
+    nfs_enh_auto = "NFS_ENH_AUTO",
+    nfs_enh_auto_budget = "NFS_ENH_AUTO_BUDGET",
+    nfs_enh_auto_shot = "NFS_ENH_AUTO_SHOT",
     nfs_enh_live = "NFS_ENH_LIVE",
     nfs_fe_keys_after = "NFS_FE_KEYS_AFTER",
     nfs_fe_loading = "NFS_FE_LOADING",

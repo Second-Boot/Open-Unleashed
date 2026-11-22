@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
-use winit::window::Window;
+use nfs_window::window::Window;
 
 /// The two movies in the order 0x4DD600 plays them: `"%searts-av.mad"` (0x5D99BC) and, in
 /// 0x4DD4A0, `"%sinPC-av.mad"` (0x5D998C), over the movie directory `[0x65B32C]`. A missing one is
@@ -47,6 +47,9 @@ pub struct IntroRun {
     /// 0x4DC140's tail: after the movie the call waits until no mouse button is down (and the key
     /// ring is empty) — the front end's idle re-roll; the start-up's 0x4DD600 has no such wait
     wait_release: bool,
+    /// **PLATFORM GLUE** (D67): a start that asked for full screen shows black until the window has entered it (or 5 s),
+    /// so the first movie is not frozen by the system's full-screen transition
+    pub hold: Option<Instant>,
 }
 
 impl IntroRun {
@@ -58,7 +61,7 @@ impl IntroRun {
             tracing::warn!("start-up movies: the decoder's tables could not be read (madtables.bin / nfs5.exe)");
         }
         window.request_redraw();
-        Self { window, renderer, files, tables, movie: None, blank: 0, tex: None, keys: VecDeque::new(), buttons: [false; 4], t0: Instant::now(), wait_release: false }
+        Self { window, renderer, files, tables, movie: None, blank: 0, tex: None, keys: VecDeque::new(), buttons: [false; 4], t0: Instant::now(), wait_release: false, hold: None }
     }
 
     /// **0x4DC140** — `FEMainScreen`'s idle re-roll (0x510210): 0x4DD4A0's `inPC-av.mad` alone (a
@@ -102,6 +105,20 @@ impl IntroRun {
 
     /// One redraw. `true` once both movies are over.
     pub fn frame(&mut self, audio: Option<&nfs_audio::AudioOutput>, camera: &Camera) -> bool {
+        if let Some(since) = self.hold {
+            if self.window.is_fullscreen() || since.elapsed().as_secs_f32() > 5.0 {
+                tracing::info!(waited_ms = since.elapsed().as_millis() as u64, fullscreen = self.window.is_fullscreen(), "start-up movies: full screen wait over (D67)");
+                self.hold = None;
+                self.t0 = Instant::now();
+            } else {
+                let scene = Scene { clear_color: [0.0, 0.0, 0.0, 1.0], ..Scene::default() };
+                if let Err(e) = self.renderer.render(&scene, camera) {
+                    tracing::error!(error = %e, "start-up movie render failed");
+                }
+                self.window.request_redraw();
+                return false;
+            }
+        }
         if self.movie.is_none() && self.blank == 0 {
             let Some(path) = self.files.pop_front() else {
                 // 0x4DC140 (0x4DC146…0x4DC16E): the loop runs while any of the mouse's four buttons is down

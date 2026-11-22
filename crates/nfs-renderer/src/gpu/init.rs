@@ -6,7 +6,7 @@ use super::*;
 
 impl Core {
     pub fn new(window: Arc<Window>) -> Result<Self> {
-        let DeviceSetup { _instance, surface, adapter, device, queue, config, edr, present_modes, ms_supported, hdr_ok, ms_supported_hdr, gpu_class } = Self::create_device(window)?;
+        let DeviceSetup { _instance, surface, adapter, device, queue, config, edr, present_modes, ms_supported, hdr_ok, ms_supported_hdr, gpu_class, surface_copy } = Self::create_device(window)?;
         let format = config.format;
         let depth_view = Self::make_depth(&device, &config);
 
@@ -59,7 +59,7 @@ impl Core {
         // `Scene::refl` is 0 then)
         let refl_dummy = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("refl dummy"),
-            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 6 },
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: gfx::array_layers(6, 1, 1) },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -109,6 +109,7 @@ impl Core {
         });
         let SceneSamplers { samplers, point_samplers, level0_samplers, point_level0_samplers, compute_supported, aniso_supported, aniso_samplers, sprite_sampler } = Self::create_samplers(&device, &adapter);
         let SpriteSetup { sprite_layout, sprite_pipeline, sprite_flat_pipeline, sprite_depth_pipelines, belt, sprite_buf } = Self::create_sprite_setup(&device, format);
+        let presenter = crate::present::Presenter::new(&device);
         let mut r = Self {
             surface,
             device,
@@ -164,7 +165,7 @@ impl Core {
             },
             dummies: state::Dummies { _proj_default: proj_default, proj_default_view, refl_view: refl_dummy_view, _refl: refl_dummy, soft_view: soft_dummy_view, _soft: soft_dummy, probe: probe_dummy },
             layouts: state::Layouts { globals: globals_layout, material: material_layout, sky: sky_layout, sprite: sprite_layout, mesh: pipeline_layout },
-            lens: state::Lens { enabled: false, pending: Vec::new(), done: Vec::new(), staged: Vec::new(), free: Vec::new() },
+            lens: state::Lens { enabled: false, surface_copy, pending: Vec::new(), done: Vec::new(), staged: Vec::new(), free: Vec::new() },
             diag: state::Diag {
                 gpu_time: crate::prof::WallTimer::new(crate::dbg::flags().gpu_time),
                 bench_target: None,
@@ -191,6 +192,7 @@ impl Core {
             gpu_class,
             gamma_pass: None,
             enhancements: crate::Enhancements::ORIGINAL,
+            presenter,
             present_modes,
             ms_supported,
             hdr_ok,
@@ -206,6 +208,7 @@ impl Core {
             item_var: Vec::new(),
             ms_cache: std::collections::HashMap::new(),
             scale_blit: None,
+            mode_frame: None,
             up: Upscaling::default(),
             cur_lod_shift: 0.0,
             smaa: None,
@@ -469,9 +472,11 @@ impl Core {
             c.color_space = wgpu::SurfaceColorSpace::ExtendedSrgbLinear;
             c.usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
             self.surface.configure(&self.device, &c);
+            crate::present::set_mode(c.present_mode, &self.present_modes);
             return;
         }
         self.surface.configure(&self.device, &self.config);
+        crate::present::set_mode(self.config.present_mode, &self.present_modes);
     }
 
     /// ENHANCEMENT E33: E33 on (level 1) and the display can do it: switch the surface to the EDR configuration, or back.

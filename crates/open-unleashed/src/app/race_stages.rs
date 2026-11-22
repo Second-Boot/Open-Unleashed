@@ -36,6 +36,10 @@ type OpponentRow = (nfs_formats::fedata::CarCatalogEntry, [u8; 3], String, Optio
 impl App {
     /// Stage "audio" — steps 6 → 7 of the load: the output, the engine, the ambience, the banks, the speech and the race music.
     pub(super) fn race_stage_audio(&mut self, playing: bool, world: &mut TrackWorld) {
+        // ENHANCEMENT ENH-AUTO: the menu's reference scene is silent (no race audio, no race music; the menu's music plays on)
+        if self.enh_ref.is_some() {
+            return;
+        }
         if self.snd.audio.is_none() {
             self.snd.audio = nfs_audio::AudioOutput::new()
                 .map_err(|e| tracing::warn!(error = %e, "audio disabled"))
@@ -123,8 +127,8 @@ impl App {
                 sp.flush(a);
             }
             self.snd.countdown_said = 0;
-            // the front end is over: `[this+0x10C]` emptied (0x4D5273), `MusicStop(1500)`
-            // (0x4D5295) and `[0x65B928]` cleared (0x4D559A) — the next entry starts afresh
+            // the front end is over: `MusicStop(1500)` (0x4D5295) and `[0x65B928]` cleared (0x4D559A); the
+            // remembered pattern is dropped here too, which the next entry does anyway (0x4D5273, `fe_music_restart`)
             self.fe.music_current.clear();
             self.fe.list_current.clear();
             if self.glue.autotest.is_none() && self.glue.screenshot.is_none() {

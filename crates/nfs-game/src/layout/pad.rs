@@ -102,12 +102,32 @@ pub enum PadDir {
     Right,
 }
 
-/// The target to move to from `from` in direction `dir`: of those whose centre lies past `from`'s in
-/// that direction, the one with the least `distance along + 2 × distance across` (so a control in
-/// line wins over a nearer one off to the side); with none that way, the pad **wraps** to the far
-/// side — the target farthest the opposite way, in line first. `None` only when there is no other
-/// target.
+/// The target to move to from `from` in direction `dir` ([`pad_pick_held`] with the wrap).
 pub fn pad_pick(targets: &[PadTarget], from: usize, dir: PadDir) -> Option<usize> {
+    pad_pick_held(targets, from, dir, false)
+}
+
+/// How much of the shorter of two boxes' heights must lie level with the other for Left / Right to count them as one row.
+const ROW_OVERLAP: f32 = 1.0 / 3.0;
+
+/// The target to move to from `from` in direction `dir`.
+///
+/// **Up / Down**: of the targets whose centre lies past `from`'s in that direction, the one with the least
+/// `distance along + 2 × distance across` (so a control in line wins over a nearer one off to the side).
+///
+/// **Left / Right** (ISS8-COLJUMP): the control beside it first — of the targets past it that way whose box lies **level**
+/// with `from`'s (their heights overlap by at least a third of the shorter one), the same least `along + 2 × across`; else
+/// the nearest by height of those in **another column** (their box wholly past `from`'s edge that way: least
+/// `across + along_gap / 2`); else **wrap** to the far end of its own row (the level target farthest the other way); only a
+/// control level with nothing at all falls back to the Up / Down rule as before. A target whose box overlaps `from`'s across
+/// and not level with it — a row above or below in `from`'s own column — so loses to the other column and to the row's wrap:
+/// a staircase of controls (`QuickRace.lay`'s two columns, each row stepped 51 px right of the one above) goes across to the
+/// other column at the same height, where the plain rule walked up (or down) the stairs of its own column first.
+///
+/// With none that way the pad **wraps** to the far side — the target farthest the opposite way, in line first. `held` (a held
+/// key's repeat, ISS8-REPEAT) never wraps and, sideways, takes only the first two (level, another column): it stops at the
+/// edge. `None` when there is nowhere to go.
+pub fn pad_pick_held(targets: &[PadTarget], from: usize, dir: PadDir, held: bool) -> Option<usize> {
     let cur = targets.get(from)?;
     let (cx, cy) = cur.centre();
     // (along, across) of a target's centre in the direction's frame; along > 0 is "that way"
@@ -122,24 +142,52 @@ pub fn pad_pick(targets: &[PadTarget], from: usize, dir: PadDir) -> Option<usize
         }
     };
     let others = || targets.iter().enumerate().filter(|(i, _)| *i != from);
+    let best = |it: &mut dyn Iterator<Item = (usize, f32)>| it.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i);
     // a hair of slack so two stacked rows of one column (equal centres on the cross axis) count as "that way"
-    if let Some((i, _)) = others()
-        .filter_map(|(i, t)| {
-            let (along, across) = frame(t);
-            (along > 1.0).then_some((i, along + 2.0 * across))
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-    {
+    let ahead = || others().filter(|(_, t)| frame(t).0 > 1.0);
+    let sideways = matches!(dir, PadDir::Left | PadDir::Right);
+    let level = |t: &PadTarget| {
+        let overlap = (cur.y + cur.h).min(t.y + t.h) - cur.y.max(t.y);
+        overlap > 0.0 && overlap >= ROW_OVERLAP * cur.h.min(t.h)
+    };
+    let in_line = |(i, t): (usize, &PadTarget)| {
+        let (along, across) = frame(t);
+        (i, along + 2.0 * across)
+    };
+    if sideways {
+        if let Some(i) = best(&mut ahead().filter(|(_, t)| level(t)).map(in_line)) {
+            return Some(i);
+        }
+        // the gap between the boxes' facing edges; >= 0 when the target's box lies wholly past `from`'s; and the column's
+        // neighbour must be near in height (its centre within two of `from`'s heights and half its own): a box far above or
+        // below is Up's / Down's
+        let gap = |t: &PadTarget| if dir == PadDir::Right { t.x - (cur.x + cur.w) } else { cur.x - (t.x + t.w) };
+        let near = |t: &PadTarget| frame(t).1 <= 2.0 * cur.h + 0.5 * t.h;
+        if let Some(i) = best(&mut ahead().filter(|(_, t)| gap(t) >= 0.0 && near(t)).map(|(i, t)| (i, frame(t).1 + 0.5 * gap(t)))) {
+            return Some(i);
+        }
+    } else if let Some(i) = best(&mut ahead().map(in_line)) {
         return Some(i);
     }
+    if held {
+        return None;
+    }
     // nothing that way: the far side, the one most behind, closest in line
-    others()
-        .map(|(i, t)| {
-            let (along, across) = frame(t);
-            (i, 2.0 * across + along)
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(i, _)| i)
+    let wrap = |(i, t): (usize, &PadTarget)| {
+        let (along, across) = frame(t);
+        (i, 2.0 * across + along)
+    };
+    if sideways {
+        // Left / Right: the far end of `from`'s own row first; with no row at all, the plain rule as before ISS8-COLJUMP
+        // (a lone control in its column goes where it went: up or down the column's neighbours that way, else the wrap)
+        if let Some(i) = best(&mut others().filter(|(_, t)| level(t)).map(wrap)) {
+            return Some(i);
+        }
+        if let Some(i) = best(&mut ahead().map(in_line)) {
+            return Some(i);
+        }
+    }
+    best(&mut others().map(wrap))
 }
 
 /// The place the pad first stands on a screen it has not stood on yet: the first target in reading order (top row first,
@@ -155,10 +203,10 @@ pub fn pad_start(targets: &[PadTarget]) -> Option<usize> {
 
 /// The pick from `from` among the targets `rest` (the ones outside its own list / strip): `from` leads the set so
 /// [`pad_pick`] measures from it.
-pub fn pad_pick_outside(from: &PadTarget, rest: &[PadTarget], dir: PadDir) -> Option<PadTarget> {
+pub fn pad_pick_outside(from: &PadTarget, rest: &[PadTarget], dir: PadDir, held: bool) -> Option<PadTarget> {
     let mut v = vec![from.clone()];
     v.extend(rest.iter().cloned());
-    pad_pick(&v, 0, dir).map(|i| v[i].clone())
+    pad_pick_held(&v, 0, dir, held).map(|i| v[i].clone())
 }
 
 /// What a direction key does from the target `from` (an index into `targets`), by [`pad_step`].
@@ -177,8 +225,9 @@ pub enum PadStep {
 /// The step of a direction key from `targets[from]`: a tab walks its strip along the strip's own line — the graphic
 /// tabs side by side with Left / Right, the staircase of text tabs with Up / Down — and any other key leaves the strip,
 /// past its (overlapping) boxes; inside a list or an open drop-down Up / Down walk the rows and run out into a scroll;
-/// everything else is [`pad_pick`]. `strips` = the screen's [`TabStrip`]s (only read for a tab).
-pub fn pad_step(targets: &[PadTarget], strips: &[TabStrip], from: usize, dir: PadDir) -> PadStep {
+/// everything else is [`pad_pick_held`]. `strips` = the screen's [`TabStrip`]s (only read for a tab); `held` = a held key's
+/// repeat (ISS8-REPEAT): no wrap at the screen's edge.
+pub fn pad_step(targets: &[PadTarget], strips: &[TabStrip], from: usize, dir: PadDir, held: bool) -> PadStep {
     let cur = &targets[from];
     let vertical = matches!(dir, PadDir::Up | PadDir::Down);
     let strip: Option<&Vec<usize>> = (cur.kind == PadKind::Tab).then(|| strips.iter().find(|s| s.tabs.contains(&cur.index)).map(|s| &s.tabs)).flatten();
@@ -197,7 +246,7 @@ pub fn pad_step(targets: &[PadTarget], strips: &[TabStrip], from: usize, dir: Pa
             return PadStep::To(t.clone());
         }
         let rest: Vec<PadTarget> = targets.iter().filter(|t| !tabs.contains(&t.index)).cloned().collect();
-        return pad_pick_outside(cur, &rest, dir).map_or(PadStep::Stay, PadStep::To);
+        return pad_pick_outside(cur, &rest, dir, held).map_or(PadStep::Stay, PadStep::To);
     }
     if matches!(cur.kind, PadKind::ComboRow | PadKind::ListRow) && vertical {
         // the rows of this list, top to bottom
@@ -217,27 +266,40 @@ pub fn pad_step(targets: &[PadTarget], strips: &[TabStrip], from: usize, dir: Pa
         PadStep::Stay
     } else if cur.kind == PadKind::ListRow {
         let rest: Vec<PadTarget> = targets.iter().filter(|t| t.index != cur.index).cloned().collect();
-        pad_pick_outside(cur, &rest, dir).map_or(PadStep::Stay, PadStep::To)
+        pad_pick_outside(cur, &rest, dir, held).map_or(PadStep::Stay, PadStep::To)
     } else {
         // a list's rows count once for the pick: the row level with the pad's centre is what matters
-        pad_pick(targets, from, dir).map_or(PadStep::Stay, |i| PadStep::To(targets[i].clone()))
+        pad_pick_held(targets, from, dir, held).map_or(PadStep::Stay, |i| PadStep::To(targets[i].clone()))
     }
 }
 
-/// Did the scroll of a [`PadStep::ScrollRows`] bring a new row in? `after` = the list's rows now (empty when it scrolled
-/// past the last one: the caller then scrolls back).
-pub fn pad_rows_moved(before: (Option<usize>, Option<usize>), after: &[PadTarget]) -> bool {
-    !after.is_empty() && (after.first().map(|t| t.row), after.last().map(|t| t.row)) != before
+/// The row steps of a pad's page in a list showing `shown` rows (ISS8-LISTPAGE): one less than the rows in sight, at least
+/// one — the bottom row comes to the top. The port's own rule: the original's lists take no key (`controls.md` §4.171.8).
+pub fn pad_page_rows(shown: usize) -> usize {
+    shown.saturating_sub(1).max(1)
+}
+
+/// Did the scroll of a [`PadStep::ScrollRows`] by `step` bring a new row in — past the last row shown before (`step` > 0) or
+/// before the first (`step` < 0)? `after` = the list's rows now. When it did not, the caller scrolls back: the scroll ran
+/// past the end (the scrollbar's range runs one over, so a list whose rows all fit took one more Down as a gap at its
+/// bottom, the last row standing alone in its top place — fixed with ISS8-REPEAT, where a held Down met it every time).
+pub fn pad_rows_moved(before: (Option<usize>, Option<usize>), after: &[PadTarget], step: i32) -> bool {
+    let (Some(first), Some(last)) = before else { return !after.is_empty() };
+    match (after.first(), after.last()) {
+        (Some(a), Some(b)) => (step > 0 && b.row > last) || (step < 0 && a.row < first),
+        _ => false,
+    }
 }
 
 /// The step after a [`PadStep::ScrollRows`]: the row that came in (`moved`); a list's end (not a drop-down's) goes on to
-/// the next control that way, outside the list; a drop-down's end stays.
-pub fn pad_after_scroll(targets: &[PadTarget], from: &PadTarget, dir: PadDir, moved: bool, after: &[PadTarget]) -> Option<PadTarget> {
+/// the next control that way, outside the list — unless `held` (a held key's repeat, a page, the right stick's scroll:
+/// ISS8-REPEAT / ISS8-LISTPAGE), which stops at the end; a drop-down's end stays.
+pub fn pad_after_scroll(targets: &[PadTarget], from: &PadTarget, dir: PadDir, moved: bool, after: &[PadTarget], held: bool) -> Option<PadTarget> {
     if moved {
         if dir == PadDir::Down { after.last().cloned() } else { after.first().cloned() }
-    } else if from.kind == PadKind::ListRow {
+    } else if from.kind == PadKind::ListRow && !held {
         let rest: Vec<PadTarget> = targets.iter().filter(|t| t.index != from.index).cloned().collect();
-        pad_pick_outside(from, &rest, dir)
+        pad_pick_outside(from, &rest, dir, false)
     } else {
         None
     }
@@ -495,30 +557,30 @@ mod tests {
     fn a_tab_walks_its_strip_along_its_line() {
         let row = vec![kt(0, PadKind::Tab, 0.0, 0.0, 0), kt(1, PadKind::Tab, 100.0, 0.0, 0), kt(2, PadKind::Tab, 200.0, 0.0, 0), t(3, 100.0, 60.0)];
         let strips = vec![TabStrip { tabs: vec![0, 1, 2], current: Some(0), depth: 0 }];
-        assert_eq!(pad_step(&row, &strips, 1, PadDir::Right), PadStep::To(row[2].clone()));
-        assert_eq!(pad_step(&row, &strips, 1, PadDir::Left), PadStep::To(row[0].clone()));
+        assert_eq!(pad_step(&row, &strips, 1, PadDir::Right, false), PadStep::To(row[2].clone()));
+        assert_eq!(pad_step(&row, &strips, 1, PadDir::Left, false), PadStep::To(row[0].clone()));
         // the strip's end holds along the line: it leaves to the pick outside, which wraps back to the one other target
-        assert_eq!(pad_step(&row, &strips, 2, PadDir::Right), PadStep::To(row[3].clone()));
-        assert_eq!(pad_step(&row, &strips, 1, PadDir::Down), PadStep::To(row[3].clone()));
+        assert_eq!(pad_step(&row, &strips, 2, PadDir::Right, false), PadStep::To(row[3].clone()));
+        assert_eq!(pad_step(&row, &strips, 1, PadDir::Down, false), PadStep::To(row[3].clone()));
         let stairs = vec![kt(0, PadKind::Tab, 0.0, 0.0, 0), kt(1, PadKind::Tab, 0.0, 30.0, 0), kt(2, PadKind::Tab, 0.0, 60.0, 0)];
         let strips = vec![TabStrip { tabs: vec![0, 1, 2], current: None, depth: 0 }];
-        assert_eq!(pad_step(&stairs, &strips, 0, PadDir::Down), PadStep::To(stairs[1].clone()));
-        assert_eq!(pad_step(&stairs, &strips, 2, PadDir::Up), PadStep::To(stairs[1].clone()));
+        assert_eq!(pad_step(&stairs, &strips, 0, PadDir::Down, false), PadStep::To(stairs[1].clone()));
+        assert_eq!(pad_step(&stairs, &strips, 2, PadDir::Up, false), PadStep::To(stairs[1].clone()));
         // Left / Right leave the staircase: nothing else there
-        assert_eq!(pad_step(&stairs, &strips, 1, PadDir::Right), PadStep::Stay);
+        assert_eq!(pad_step(&stairs, &strips, 1, PadDir::Right, false), PadStep::Stay);
     }
 
     /// rows of a list: Down walks, the end asks for a scroll; a drop-down row ignores Left / Right
     #[test]
     fn list_rows_walk_then_scroll() {
         let v = vec![kt(5, PadKind::ListRow, 0.0, 0.0, 3), kt(5, PadKind::ListRow, 0.0, 20.0, 4), t(9, 0.0, 100.0)];
-        assert_eq!(pad_step(&v, &[], 0, PadDir::Down), PadStep::To(v[1].clone()));
-        assert_eq!(pad_step(&v, &[], 1, PadDir::Down), PadStep::ScrollRows { step: 1, first: 3, before: (Some(3), Some(4)) });
-        assert_eq!(pad_step(&v, &[], 0, PadDir::Up), PadStep::ScrollRows { step: -1, first: 3, before: (Some(3), Some(4)) });
+        assert_eq!(pad_step(&v, &[], 0, PadDir::Down, false), PadStep::To(v[1].clone()));
+        assert_eq!(pad_step(&v, &[], 1, PadDir::Down, false), PadStep::ScrollRows { step: 1, first: 3, before: (Some(3), Some(4)) });
+        assert_eq!(pad_step(&v, &[], 0, PadDir::Up, false), PadStep::ScrollRows { step: -1, first: 3, before: (Some(3), Some(4)) });
         // a list row leaves sideways to the controls outside the list
-        assert_eq!(pad_step(&v, &[], 0, PadDir::Left), PadStep::To(v[2].clone()));
+        assert_eq!(pad_step(&v, &[], 0, PadDir::Left, false), PadStep::To(v[2].clone()));
         let d = vec![kt(5, PadKind::ComboRow, 0.0, 0.0, 0), kt(5, PadKind::ComboRow, 0.0, 20.0, 1)];
-        assert_eq!(pad_step(&d, &[], 0, PadDir::Right), PadStep::Stay);
+        assert_eq!(pad_step(&d, &[], 0, PadDir::Right, false), PadStep::Stay);
     }
 
     /// after a scroll: a new row comes in, else the list's end goes on outside the list, a drop-down's end stays
@@ -527,13 +589,85 @@ mod tests {
         let v = vec![kt(5, PadKind::ListRow, 0.0, 0.0, 3), kt(5, PadKind::ListRow, 0.0, 20.0, 4), t(9, 0.0, 100.0)];
         let after = vec![kt(5, PadKind::ListRow, 0.0, 0.0, 4), kt(5, PadKind::ListRow, 0.0, 20.0, 5)];
         let before = (Some(3), Some(4));
-        assert!(pad_rows_moved(before, &after));
-        assert!(!pad_rows_moved(before, &v[..2]));
-        assert!(!pad_rows_moved(before, &[]));
-        assert_eq!(pad_after_scroll(&v, &v[1], PadDir::Down, true, &after), Some(after[1].clone()));
-        assert_eq!(pad_after_scroll(&v, &v[0], PadDir::Up, true, &after), Some(after[0].clone()));
-        assert_eq!(pad_after_scroll(&v, &v[1], PadDir::Down, false, &v[..2]), Some(v[2].clone()));
+        assert!(pad_rows_moved(before, &after, 1));
+        assert!(!pad_rows_moved(before, &after, -1));
+        assert!(!pad_rows_moved(before, &v[..2], 1));
+        assert!(!pad_rows_moved(before, &[], 1));
+        // a list whose rows all fit, scrolled one past its end: the last row alone at the top is no new row
+        let gap = vec![kt(5, PadKind::ListRow, 0.0, 0.0, 4)];
+        assert!(!pad_rows_moved(before, &gap, 1));
+        // and an Up that brought the row above in
+        let up = vec![kt(5, PadKind::ListRow, 0.0, 0.0, 2), kt(5, PadKind::ListRow, 0.0, 20.0, 3)];
+        assert!(pad_rows_moved(before, &up, -1));
+        assert_eq!(pad_after_scroll(&v, &v[1], PadDir::Down, true, &after, false), Some(after[1].clone()));
+        assert_eq!(pad_after_scroll(&v, &v[0], PadDir::Up, true, &after, false), Some(after[0].clone()));
+        assert_eq!(pad_after_scroll(&v, &v[1], PadDir::Down, false, &v[..2], false), Some(v[2].clone()));
         let d = vec![kt(5, PadKind::ComboRow, 0.0, 0.0, 0)];
-        assert_eq!(pad_after_scroll(&d, &d[0], PadDir::Down, false, &d), None);
+        assert_eq!(pad_after_scroll(&d, &d[0], PadDir::Down, false, &d, false), None);
+    }
+
+    fn bx(index: usize, x: f32, y: f32, w: f32) -> PadTarget {
+        PadTarget { index, kind: PadKind::Combo, x, y, w, h: 18.0, click: (x + w * 0.5, y + 9.0), row: 0 }
+    }
+
+    /// ISS8-COLJUMP: `QuickRace.lay`'s two staircase columns (each row 24 px lower and 51 px right of the one above, the
+    /// boxes as `pad_targets` lists them): Left / Right go to the control at the same height in the other column from any
+    /// row; Up / Down stay in the column as before
+    #[test]
+    fn left_and_right_cross_a_staircase_at_the_same_height() {
+        let v = vec![
+            bx(7, 152.0, 47.0, 162.0),
+            bx(1, 101.0, 71.0, 162.0),
+            bx(8, 50.0, 95.0, 162.0),
+            bx(9, 9.0, 119.0, 152.0),
+            bx(3, 326.0, 47.0, 162.0),
+            bx(4, 377.0, 71.0, 162.0),
+            bx(5, 428.0, 95.0, 162.0),
+            bx(6, 479.0, 119.0, 152.0),
+        ];
+        for row in 0..4 {
+            assert_eq!(pad_pick(&v, 4 + row, PadDir::Left), Some(row), "Left from right row {row}");
+            assert_eq!(pad_pick(&v, row, PadDir::Right), Some(4 + row), "Right from left row {row}");
+        }
+        // the far column's edge wraps to the row's other end, not up / down the stairs
+        for row in 0..4 {
+            assert_eq!(pad_pick(&v, row, PadDir::Left), Some(4 + row), "Left wraps from left row {row}");
+            assert_eq!(pad_pick(&v, 4 + row, PadDir::Right), Some(row), "Right wraps from right row {row}");
+            assert_eq!(pad_pick_held(&v, row, PadDir::Left, true), None);
+        }
+        assert_eq!(pad_pick(&v, 7, PadDir::Up), Some(6));
+        assert_eq!(pad_pick(&v, 4, PadDir::Down), Some(5));
+        assert_eq!(pad_pick(&v, 3, PadDir::Up), Some(2));
+    }
+
+    /// ISS8-COLJUMP: with nothing level, Left / Right take the nearest by height of the controls wholly in another column,
+    /// not a nearer one of their own column off to the side
+    #[test]
+    fn with_nothing_level_the_other_column_wins_by_height() {
+        // the current one at (300, 100); its own column's neighbour up-left overlaps it across; the other column's two lie
+        // wholly left, one 30 px lower, one 60 px higher
+        let v = vec![bx(0, 300.0, 100.0, 160.0), bx(1, 250.0, 70.0, 160.0), bx(2, 0.0, 130.0, 160.0), bx(3, 0.0, 40.0, 160.0)];
+        assert_eq!(pad_pick(&v, 0, PadDir::Left), Some(2));
+    }
+
+    /// ISS8-LISTPAGE: a page is the rows in sight less one, at least one
+    #[test]
+    fn a_page_is_the_rows_in_sight_less_one() {
+        assert_eq!(pad_page_rows(10), 9);
+        assert_eq!(pad_page_rows(2), 1);
+        assert_eq!(pad_page_rows(1), 1);
+        assert_eq!(pad_page_rows(0), 1);
+    }
+
+    /// ISS8-REPEAT: a held key stops at the screen's edge and at a list's end instead of wrapping / leaving
+    #[test]
+    fn a_held_key_neither_wraps_nor_leaves_a_list() {
+        let v = vec![t(0, 0.0, 0.0), t(1, 0.0, 40.0), t(2, 0.0, 80.0)];
+        assert_eq!(pad_pick_held(&v, 2, PadDir::Down, true), None);
+        assert_eq!(pad_pick_held(&v, 1, PadDir::Down, true), Some(2));
+        assert_eq!(pad_step(&v, &[], 2, PadDir::Down, true), PadStep::Stay);
+        let l = vec![kt(5, PadKind::ListRow, 0.0, 0.0, 3), kt(5, PadKind::ListRow, 0.0, 20.0, 4), t(9, 0.0, 100.0)];
+        assert_eq!(pad_after_scroll(&l, &l[1], PadDir::Down, false, &l[..2], true), None);
+        assert_eq!(pad_after_scroll(&l, &l[1], PadDir::Down, false, &l[..2], false), Some(l[2].clone()));
     }
 }

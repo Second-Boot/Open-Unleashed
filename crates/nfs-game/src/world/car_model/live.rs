@@ -105,10 +105,10 @@ impl CarModel {
             Ok(fresh) => {
                 let parts = fresh.part_meshes();
                 self.adopt(r, fresh.live, Some(&parts), None, need_hd, need_round);
-                tracing::info!(model = %src.recipe_model(), hd = need_hd, round = need_round, load_ms, ms = started.elapsed().as_millis() as u64, "car twins built live (ENHANCEMENT ENH-LIVETEX)");
+                tracing::info!(model = %src.recipe_model(), hd = need_hd, round = need_round, load_ms, ms = started.elapsed().as_millis() as u64, "car twins built live");
             }
             Err(err) => {
-                tracing::warn!(model = %src.recipe_model(), error = %err, "car twins could not be built live (ENHANCEMENT ENH-LIVETEX)");
+                tracing::warn!(model = %src.recipe_model(), error = %err, "car twins could not be built live");
                 // not tried again for these levels
                 if need_hd {
                     self.live.hd_tried = want41;

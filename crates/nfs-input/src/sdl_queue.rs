@@ -1,57 +1,40 @@
-//! PLATFORM GLUE (macOS): SDL's event pump runs outside winit's event handler.
+//! PLATFORM GLUE: the pads' SDL events, parked until the frame reads them.
 //!
-//! `SDL_PollEvent` -> `SDL_UpdateJoysticks` -> the HIDAPI joystick detect -> `SDL_hid_enumerate` ->
-//! `process_pending_events` (SDL `hidapi/mac/hid.c`) runs `CFRunLoopRunInMode(kCFRunLoopDefaultMode,
-//! 0.001, ...)` on the **main** run loop until it is drained. That happens whenever the IOKit
-//! notification port reports any HID device arriving or leaving (`HIDAPI_UpdateDiscovery`; any HID
-//! device of the machine counts, a joystick is not needed). winit queues the Cocoa events that
-//! arrive while its handler runs as `CFRunLoopPerformBlock` blocks in the default mode
-//! (`observer.rs` `queue_closure`); a block pending at that moment runs inside SDL's nested loop,
-//! *inside* `window_event(RedrawRequested)`, and winit's re-entrancy guard panics ("tried to handle
-//! event while another event is currently being handled"). Seen once in ~8 returns from a race to
-//! the front end (the resize / focus events of the mode change are the pending blocks).
+//! SDL has one event queue for the window and the pads. The application's event loop (`nfs-window`) pumps it once per
+//! pass and hands every event that is not the window's to `Gamepads::feed` ([`push`]); `Gamepads::poll` consumes them at
+//! the frame, as it always read the pads, so the pad's keys, the 32 Hz latch and the values read per tick are
+//! unchanged. A program without that loop (the tools, the tests) has `Gamepads::poll` pump SDL itself ([`pump`]).
 //!
-//! Moving the call into `about_to_wait` would not help: that is a winit handler too. The pump has
-//! to run where winit's handler is not borrowed: a run-loop observer of our own, installed by
-//! [`install`], calls `SDL_PollEvent` once per run-loop pass (before the sources, and after
-//! waking) and parks the events in a queue; `Gamepads::poll` then consumes the queue at the same
-//! place as before (the frame), so the pad's keys, the 32 Hz latch and the values read per tick are
-//! unchanged — SDL's state is refreshed by the pump of the same pass, one pass earlier at most.
-//! Windows and Linux keep the inline `SDL_PollEvent`.
+//! *(Until the window moved to SDL the pump ran in a macOS run-loop observer of its own: SDL's HIDAPI detect runs the
+//! main run loop (`CFRunLoopRunInMode` in `hidapi/mac/hid.c`), and inside winit's handler that ran winit's queued Cocoa
+//! blocks re-entrantly, which winit's guard turned into a panic. SDL's own pump has no such guard and the game's
+//! handlers run after it returns, so the observer is gone.)*
 
-use core_foundation_sys::base::{CFAllocatorRef, kCFAllocatorDefault};
-use core_foundation_sys::runloop::{
-    CFRunLoopActivity, CFRunLoopAddObserver, CFRunLoopGetMain, CFRunLoopObserverContext, CFRunLoopObserverCreate, CFRunLoopObserverRef,
-    kCFRunLoopAfterWaiting, kCFRunLoopBeforeSources, kCFRunLoopCommonModes,
-};
 use sdl3_sys::events::{SDL_EVENT_GAMEPAD_AXIS_MOTION, SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_Event, SDL_EventType, SDL_PollEvent};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 thread_local! {
-    /// the events the observer drained, in SDL's order; consumed by `Gamepads::poll`
+    /// the events handed over, in SDL's order; consumed by `Gamepads::poll`
     static QUEUE: RefCell<VecDeque<SDL_Event>> = const { RefCell::new(VecDeque::new()) };
-    /// the observer fires again for the run-loop passes nested inside the pump (HIDAPI's own
-    /// `CFRunLoopRunInMode`): no pump inside the pump
-    static PUMPING: Cell<bool> = const { Cell::new(false) };
-    static INSTALLED: Cell<bool> = const { Cell::new(false) };
+    /// the application's loop feeds the queue ([`set_fed`]): `Gamepads::poll` then never pumps SDL itself (that would
+    /// take the window's events)
+    static FED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// TEST GLUE: make every pump run `SDL_hid_enumerate` first, the call a HID device change makes
-/// (`HIDAPI_UpdateDeviceList`), so the front-end return can be reproduced without plugging anything
-/// (set by `examples/sdl_reentry_repro.rs`; the `NFS_SDL_FORCE_ENUM` env read was removed 2026-11-19, REFACTOR-0119).
-pub static FORCE_ENUMERATE: AtomicBool = AtomicBool::new(false);
+/// The application's event loop hands SDL's events over from now on (call on the main thread).
+pub(crate) fn set_fed() {
+    FED.with(|f| f.set(true));
+}
 
-/// Whether [`install`] ran on this thread (then `Gamepads::poll` reads the queue).
-pub(crate) fn installed() -> bool {
-    INSTALLED.with(Cell::get)
+/// Whether the application's loop feeds the queue.
+pub(crate) fn fed() -> bool {
+    FED.with(Cell::get)
 }
 
 /// Most events the queue keeps while no frame drains it (PLATFORM GLUE). A pad sends about 1000 axis
 /// events a second, and 4096 is about four seconds of them: far more than a frame gap (~17 ms at
-/// 60 Hz) or a stall of the run loop, so a live queue is never trimmed. Beyond it the oldest axis
+/// 60 Hz) or a stall of the loop, so a live queue is never trimmed. Beyond it the oldest axis
 /// motion is dropped (see [`cap_queue`]); at 128 bytes an event the cap bounds the axis backlog to
 /// about 512 KB, where an unbounded queue grew for as long as the intro movies or a hidden window ran.
 pub(crate) const QUEUE_CAP: usize = 4096;
@@ -90,60 +73,28 @@ fn cap_queue<T>(q: &mut VecDeque<T>, cap: usize, is_axis: impl Fn(&T) -> bool) -
     dropped
 }
 
-/// Drain SDL's event queue into ours. Called by the observer, and by `Gamepads::poll` itself when
-/// no observer is installed (the inline path).
+/// One event from the application's loop.
+pub(crate) fn push(ev: SDL_Event) {
+    QUEUE.with(|q| {
+        let mut q = q.borrow_mut();
+        q.push_back(ev);
+        cap_queue(&mut q, QUEUE_CAP, is_axis_motion);
+    });
+}
+
+/// Drain SDL's event queue into ours (a program without the application's loop).
 pub(crate) fn pump() {
-    if PUMPING.with(|p| p.replace(true)) {
-        return;
-    }
-    if FORCE_ENUMERATE.load(Ordering::Relaxed) {
-        // SAFETY: plain enumeration; the list is freed at once
-        unsafe { sdl3_sys::hidapi::SDL_hid_free_enumeration(sdl3_sys::hidapi::SDL_hid_enumerate(0, 0)) };
-    }
     let mut ev = SDL_Event::default();
-    // SAFETY: SDL_PollEvent fills `ev`
-    // the borrow is taken per push, not across SDL_PollEvent (SDL may run nested loops in it)
+    // SAFETY: SDL_PollEvent fills `ev`; the borrow is taken per push, not across SDL_PollEvent
     while unsafe { SDL_PollEvent(&mut ev) } {
         QUEUE.with(|q| q.borrow_mut().push_back(ev));
     }
     QUEUE.with(|q| cap_queue(&mut q.borrow_mut(), QUEUE_CAP, is_axis_motion));
-    PUMPING.with(|p| p.set(false));
 }
 
 /// The next parked event.
 pub(crate) fn next() -> Option<SDL_Event> {
     QUEUE.with(|q| q.borrow_mut().pop_front())
-}
-
-extern "C" fn observer(_o: CFRunLoopObserverRef, _activity: CFRunLoopActivity, _info: *mut c_void) {
-    pump();
-}
-
-/// Install the observer on the main run loop (call on the main thread, after SDL is initialised).
-/// Returns `false` when it could not be created (the inline pump stays).
-pub fn install() -> bool {
-    if installed() {
-        return true;
-    }
-    let ctx = CFRunLoopObserverContext { version: 0, info: std::ptr::null_mut(), retain: None, release: None, copyDescription: None };
-    // SAFETY: documented CoreFoundation calls; the observer lives as long as the process (the run loop
-    // retains it), the callout touches only thread-locals and SDL on the main thread
-    unsafe {
-        let obs = CFRunLoopObserverCreate(
-            kCFAllocatorDefault as CFAllocatorRef,
-            kCFRunLoopBeforeSources | kCFRunLoopAfterWaiting,
-            1,
-            0,
-            observer,
-            &ctx as *const _ as *mut _,
-        );
-        if obs.is_null() {
-            return false;
-        }
-        CFRunLoopAddObserver(CFRunLoopGetMain(), obs, kCFRunLoopCommonModes);
-    }
-    INSTALLED.with(|i| i.set(true));
-    true
 }
 
 #[cfg(test)]

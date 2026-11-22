@@ -86,8 +86,10 @@ impl Switch {
 /// The captions of a plain on/off switch: levels `[off, on]`.
 pub const ON_OFF: &[[&str; 2]] = &[["off", "выкл"], ["on", "вкл"]];
 
+mod auto;
 mod levels;
 mod registry;
+pub use auto::*;
 pub use levels::*;
 pub use registry::REGISTRY;
 
@@ -722,3 +724,5 @@ impl Enhancements {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod auto_tests;

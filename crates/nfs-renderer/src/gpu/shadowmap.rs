@@ -92,7 +92,7 @@ impl DepthArray {
     pub(super) fn new(device: &wgpu::Device, label: &str, size: u32, layers: u32) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
-            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
+            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: gfx::array_layers(layers, size, size) },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -110,7 +110,17 @@ impl DepthArray {
 
     /// The 1 x 1 placeholder's texture and array view, bound until the light's map exists.
     pub(super) fn placeholder(device: &wgpu::Device, label: &str) -> wgpu::TextureView {
-        Self::placeholder_texture(device, label).create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: gfx::array_layers(1, 1, 1) },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })
     }
 
     /// The same for a plain 2-D depth binding (E15's `t_spot`, a one-layer map read through its layer view).

@@ -12,6 +12,13 @@ impl Core {
         if self.lens.enabled == on {
             return;
         }
+        // PLATFORM GLUE: a surface that cannot be a copy source (the OpenGL backend's) is never configured with one — the
+        // request is a validation error, which turns every enhancement off for the run (`resources.rs`). The flare's
+        // read-back then has nothing to read: no block is stored and the flare stays down, said once in the log.
+        if on && !self.lens.surface_copy {
+            tracing::warn!("the window surface cannot be copied from on this backend: the lens flare's frame read-back is off, so no lens flare");
+            return;
+        }
         self.lens.enabled = on;
         self.config.usage = if on { wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::RENDER_ATTACHMENT };
         self.configure_surface();
@@ -212,6 +219,19 @@ impl Core {
     /// only the CPU is timed).
     pub fn bench_begin(&mut self) -> bool {
         crate::prof::marks_begin(&self.device, &self.queue)
+    }
+
+    /// ENHANCEMENT ENH-AUTO: the first run's measurement — the frame's GPU time from the submits' timestamps only (no stage marks)
+    /// on (`false`: the device has no timestamp queries, the caller times the wall clock) or off. The bench frames
+    /// ([`Self::bench_frame`] ...) are what it times; [`Self::bench_end`] drops their target at the end.
+    pub fn auto_marks(&mut self, on: bool) -> bool {
+        crate::prof::set_segments_only(on);
+        if on {
+            crate::prof::marks_begin(&self.device, &self.queue)
+        } else {
+            crate::prof::marks_end();
+            false
+        }
     }
 
     /// TEST GLUE (`--perf-bench`): the bench is over (the marks off, its target dropped).

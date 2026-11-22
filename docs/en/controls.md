@@ -14,21 +14,27 @@ is used where the system and the pad support it. The keyboard keeps working besi
 pad still answers its default key, unless that key is bound to another action.
 
 In the front end a standard pad drives the screens without a mouse: the d-pad or left stick moves to the nearest control in that direction
-(inside an open drop-down or a list it moves the rows), and the cursor follows the selection.
+(inside an open drop-down or a list it moves the rows), and the cursor follows the selection. Left / right go to the control beside the
+current one at the same height — on a screen with two columns, the other column's control in the same row — and from the outer edge of a
+row they wrap to its other end. Holding a direction repeats the move (after a short delay); a held key stops at the screen's edge and at
+the end of a list instead of wrapping round or leaving the list (press again to go on).
 
 | Pad | Front end |
 |---|---|
-| d-pad / left stick | move to the next control; in a drop-down or a list, the rows; on a slider or a bar (volume, force feedback, gamma, the dead-zone handles, the chronicle's year) Left / Right change the value (hold to repeat) |
+| d-pad / left stick | move to the next control; in a drop-down or a list, the rows; on a slider or a bar (volume, force feedback, gamma, the dead-zone handles, the chronicle's year) Left / Right change the value; hold to repeat |
+| LT / RT | in an open drop-down or a list: a page up / down (the rows in sight, less one), held to repeat |
+| right stick up / down | in an open drop-down or a list: scroll the rows fast (one row a step, quick repeat while held) |
 | A | press the control (open a drop-down, pick its row, change the car or the track, switch a tab, answer a dialog's button); on a dead-zone bar, switch between its inner and outer handle; in the colour editor, "ok" |
 | B | back (as the keyboard's B); closes an open drop-down; answers a dialog "no"; in the colour editor, "cancel" |
 | Y | the bottom bar's options |
 | Start | the bottom bar's race button, where the screen can start a race |
 | View / Back | exit (asks first) |
-| LB / RB | the previous / next tab; in the colour editor, darker / brighter |
+| LB / RB | the previous / next tab; in the colour editor, darker / brighter; in an open drop-down, and in a list on a screen without tabs, a page up / down like LT / RT |
 
 In the colour editor the d-pad moves the picked point over the wheel (Left / Right the hue, Up / Down the saturation).
 
-The arrow keys work the same way. Typing a name still needs the keyboard.
+The arrow keys work the same way (they repeat at the system's key repeat). The keyboard has no page keys in the menus: the
+original's lists take no key at all. Typing a name still needs the keyboard.
 
 While a standard pad is connected, small icons of its buttons appear beside the actions it can trigger: the bottom bar's Back (B), Race (Start), Options (Y) and exit (View), the pause menu and its question, the result pages and the replay-save dialog. The icon set follows the pad: letters A B X Y for Xbox pads and the like, the shapes cross / circle / triangle / square for PlayStation pads, the letters of the labels SDL reports for Nintendo pads. The icons show the pad that sent the latest input and vanish when the last pad is unplugged; the keys themselves are unchanged.
 
@@ -107,6 +113,16 @@ in the pause menu or a replay. The race or the replay stands still while it is u
 
 Pictures are saved as PNG to `PorscheUnleashed` in the user's Pictures folder: `~/Pictures` on macOS, the Pictures folder Explorer shows on Windows (also when it was moved or OneDrive keeps it), `XDG_PICTURES_DIR` (else `~/Pictures`) on Linux. `NFS_PHOTO_DIR` names another folder.
 
+## Window and full screen
+
+The game starts in full screen: a borderless window over the whole display at the desktop's own resolution (the display's
+mode is never switched). **Alt+Enter** switches between full screen and a window, in the menus, in a race and during the
+movies; on macOS the system's own full-screen control does the same (the green button, **Cmd+Ctrl+F**). The choice is
+remembered for the next start (`display.json` in the saves folder, beside `enhancements.json`).
+
+The race resolution picked in Options → Graphics: in a window the race window takes that size, as before; in full screen it
+is the size the 3D scene is drawn at, scaled to the screen (the HUD and the menus stay at the screen's own sharpness).
+
 ## Menus
 
 Arrows move between rows and change values, **Enter** confirms, **Esc** goes back. The mouse works as in the
@@ -114,8 +130,10 @@ original.
 
 ### Race panel
 
-In a race (also in a replay and in photo mode) **`** (the key left of 1) opens a small panel on the left edge of the window: the frame rate and
-frame times with a graph of the last frames (one bar a frame, the newest on the right, marks at 60 and 30 fps, the top at 50 ms: green met 60 fps, orange 30 fps, red neither), the GPU time and the busiest passes, the draw calls and triangles, the render and window size, the graphics card, the game tick and
+In a race (also in a replay and in photo mode) **`** (the key left of 1) opens a small panel on the left edge of the window: the frames the game
+drew and the frames the screen showed in the last second (`-` where the graphics API cannot tell: it can on macOS and with Vulkan drivers that
+have `VK_GOOGLE_display_timing`; a hidden window shows 0), the present mode in effect (`fifo`, `mailbox`, `immediate`, `fifo-relaxed`) and the monitor's
+refresh rate, the frame times with a graph of the last frames (one bar a frame, the newest on the right, marks at 60 and 30 fps, the top at 50 ms: green met 60 fps, orange 30 fps, red neither), the GPU time and the busiest passes, the draw calls and triangles, the render and window size, the graphics card, the game tick and
 its rate (64 a second), the speed, lap, track and car, and below them the rows of the enhancements tab. The race goes on while it is open and
 the driving keys keep working. The panel is closed at the start of every race and is not available in the menus.
 

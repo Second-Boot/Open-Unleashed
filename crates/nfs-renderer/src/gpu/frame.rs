@@ -69,6 +69,7 @@ fn item_pipelines(mat: &GpuMaterial, item: &crate::DrawItem, mirror: bool, layer
 
 impl Core {
     pub fn render(&mut self, scene: &Scene, camera: &Camera) -> Result<()> {
+        self.presenter.before_acquire(&self.surface);
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
@@ -78,6 +79,8 @@ impl Core {
             }
             // a timeout or an occluded window: skip the frame (wgpu 30)
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                // PORT-DEVIATION D63: the race panel counts it as a frame the screen did not show
+                crate::present::not_presented();
                 // ENHANCEMENT E33 diagnostic: a locked / asleep screen gives no surface; with `NFS_EDR_PROBE` set the
                 // EDR chain still runs into an image of its own so the probe can measure it
                 #[cfg(target_os = "macos")]
@@ -104,14 +107,21 @@ impl Core {
         #[cfg(target_os = "macos")]
         if self.edr.on {
             self.render_edr(scene, camera, &view, (w, h), aspect, &depth);
-            self.queue.present(frame);
+            self.present(frame);
             self.collect_lens();
             return Ok(());
         }
         self.encode_with_gamma(scene, camera, FrameOut { view: &view, tex: &frame.texture, depth: &depth, can_copy, width: w, height: h, aspect });
-        self.queue.present(frame);
+        self.present(frame);
         self.collect_lens();
         Ok(())
+    }
+
+    /// `Queue::present`, with the race panel's presentation reports around it (PORT-DEVIATION D63: nothing while it is closed).
+    fn present(&mut self, frame: wgpu::SurfaceTexture) {
+        self.presenter.before_present(&self.surface);
+        self.queue.present(frame);
+        self.presenter.after_present();
     }
 
     /// Submit what the frame recorded so far ([`FrameCmds`]) in one `Queue::submit` (up to three a frame: ahead of the main view,

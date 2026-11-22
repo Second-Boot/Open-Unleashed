@@ -11,10 +11,10 @@ use nfs_assets::{car::CarAssets, mesh::article_meshes, GamePaths};
 use nfs_renderer::{Camera, DrawItem, MaterialDesc, MeshData, Renderer, Scene};
 use std::sync::Arc;
 use std::time::Instant;
-use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::window::{Window, WindowId};
+use nfs_window::ApplicationHandler;
+use nfs_window::event::WindowEvent;
+use nfs_window::{ActiveEventLoop, EventLoop, EventLoopOptions};
+use nfs_window::window::{Window, WindowId};
 
 struct Viewer {
     car: CarAssets,
@@ -85,7 +85,7 @@ impl ApplicationHandler for Viewer {
         if self.window.is_some() {
             return;
         }
-        let window = Arc::new(event_loop.create_window(Window::default_attributes().with_title(format!("car-viewer — {}", self.car.model)).with_inner_size(winit::dpi::LogicalSize::new(1024, 768))).expect("window"));
+        let window = Arc::new(event_loop.create_window(Window::default_attributes().with_title(format!("car-viewer — {}", self.car.model)).with_inner_size(nfs_window::dpi::LogicalSize::new(1024, 768))).expect("window"));
         self.renderer = Some(Renderer::new(window.clone()).expect("renderer"));
         self.window = Some(window);
         self.build_scene();
@@ -147,8 +147,7 @@ fn main() -> Result<()> {
     }
     let lod = args.iter().position(|a| a == "--lod").and_then(|i| args.get(i + 1)?.parse().ok());
     let screenshot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1).cloned());
-    let event_loop = EventLoop::new()?;
-    event_loop.set_control_flow(ControlFlow::Poll);
+    let event_loop = EventLoop::new(EventLoopOptions::default())?;
     let mut v = Viewer { car, lod, screenshot, window: None, renderer: None, scene: Scene::default(), camera: Camera::default(), t0: Instant::now() };
     event_loop.run_app(&mut v)?;
     Ok(())

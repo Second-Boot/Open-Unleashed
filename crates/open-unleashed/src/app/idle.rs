@@ -93,10 +93,10 @@ impl App {
         b
     }
 
-    /// ENHANCEMENT E22: the refresh rate of the monitor the window is on (winit's
+    /// ENHANCEMENT E22: the refresh rate of the monitor the window is on (SDL's display mode,
     /// `refresh_rate_millihertz`), 60 when the platform does not say. Re-read every two seconds so
     /// a window dragged to another display follows.
-    fn display_refresh_hz(&self) -> f64 {
+    pub(crate) fn display_refresh_hz(&self) -> f64 {
         if let Some((at, hz)) = self.pace.pace_refresh.get()
             && at.elapsed() < Duration::from_secs(2)
         {
@@ -152,7 +152,7 @@ impl App {
         }
     }
 
-    /// Whether the window is not on screen: winit's `Occluded(true)` (covered by other windows
+    /// Whether the window is not on screen: the window's `Occluded(true)` (SDL's occluded event) (covered by other windows
     /// entirely, another Space, a hidden app) or minimised. A window that is only unfocused, or
     /// partly covered, is visible and not counted.
     pub(crate) fn window_hidden(&self) -> bool {

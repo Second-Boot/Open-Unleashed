@@ -702,9 +702,12 @@ impl LayoutScreen {
             // `ID_LAPSSELECTOR`'s own `круги` row (`nolabel=0`) is the first to exercise the
             // ordinary one, disabled by `App::bind_laps_selector` on a point-to-point track.
             // (history: `game-history.md` §22.5)
+            // the value's pen: `x + width − 12` (0x4C61DE…0x4C61E3) and **`y + 2`** — both arms add 2 to the top before the
+            // call (`add ebp, 2` at 0x4C61C5 / 0x4C6202, stored as the `y` 0x4DA350 reads at 0x4C6237), as the glass arm
+            // above does. (At the widget's top it would sit 2 px high.)
             if self.attr_num(e, "nolabel") != Some(2.0) {
                 let shown = if state == "disabled" { strings.get(299).unwrap_or_default() } else { v.as_str() };
-                self.text(out, aspect, f, shown, x + w - 12.0, y, 0.0, 2, black);
+                self.text(out, aspect, f, shown, x + w - 12.0, y + 2.0, 0.0, 2, black);
             }
         }
         ComboTail::Full
@@ -1037,11 +1040,11 @@ impl LayoutScreen {
         // copies to `[+0x164]` (0x4C8B60 `"label"`, 0x4E7310, 0x4BDCC4…0x4BDCEA), in
         // `0x4D87F0(0xA0FFFFFF, fade)` (0x4BE0B6): so the caption drifts across the pictures, cut
         // to their opaque texels. Not drawn by the port before. PORT-DEVIATION D21, as the circle's
-        // runs: a generator of their own (seed 1) and 16 ms steps.
+        // runs: a generator of their own (seed 1) and one-tick steps.
         let text = e.string_id().filter(|n| *n != 0).and_then(|n| strings.get(n)).unwrap_or_default().to_string();
         if !text.is_empty() {
             let b = crate::movie_overlay::Box4 { left: 200, top: 0, right: 400, bottom: 200 };
-            let now = self.clock_ms as i64;
+            let now = self.ticks() as i64;
             let draws = {
                 let mut map = self.movie_overlays.borrow_mut();
                 let o = map.entry(i).or_insert_with(|| crate::movie_overlay::MovieOverlay::runs_only(b, 5, 0, 1));
@@ -1715,7 +1718,7 @@ impl LayoutScreen {
             if credits {
                 let ((px, py), (pw, ph)) = (e.position(), e.size());
                 let b = crate::movie_overlay::Box4 { left: px as i32, top: py as i32, right: (px + pw) as i32, bottom: (py + ph) as i32 };
-                self.draw_credits_roll(b, self.clock_ms as i64, talpha, aspect, out);
+                self.draw_credits_roll(b, self.ticks() as i64, talpha, aspect, out);
             }
             super::fe_depth::apply(&mut out[start..], m.inside);
         }
@@ -1762,7 +1765,7 @@ impl LayoutScreen {
         use crate::movie_overlay::{Box4, Draw, MovieOverlay, RUN_TEXT};
         let ((px, py), (pw, ph)) = (e.position(), e.size());
         let b = Box4 { left: px as i32, top: py as i32, right: (px + pw) as i32, bottom: (py + ph) as i32 };
-        let now = self.clock_ms as i64;
+        let now = self.ticks() as i64;
         let mut map = self.movie_overlays.borrow_mut();
         let o = map.entry(i).or_insert_with(|| MovieOverlay::new(b, 0, 1));
         o.advance(now);

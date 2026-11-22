@@ -10,12 +10,11 @@
 pub mod bindings;
 pub mod ff;
 pub mod gamepad;
-#[cfg(target_os = "macos")]
-pub mod runloop_pump;
+mod sdl_queue;
 
 use std::collections::HashSet;
-use winit::event::{ElementState, KeyEvent};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use nfs_window::event::{ElementState, KeyEvent};
+use nfs_window::keyboard::{KeyCode, PhysicalKey};
 
 /// The original's in-race controls, each read through its binding (option ids 0x14E…0x21D,
 /// `[0x5E9130 + id·4]`) by the input packer 0x412E70 (`RE/notes/controls.md`, audit 2026-09-26).
@@ -272,11 +271,30 @@ pub enum MenuNav {
     Prev,
     /// the right shoulder: the next tab (D54)
     Next,
+    /// the left trigger past half its travel: a page up in a list or an open drop-down (ISS8-LISTPAGE, D54)
+    PageUp,
+    /// the right trigger past half its travel: a page down (ISS8-LISTPAGE, D54)
+    PageDown,
+    /// the right stick pushed up past 0.6 of its travel (as the left stick's directions): the fast row scroll of a list or an open drop-down
+    /// (ISS8-LISTPAGE, D54); held, it repeats at [`MenuHold::FAST_EVERY`]
+    ScrollUp,
+    /// the right stick pushed down: the fast row scroll the other way
+    ScrollDown,
 }
 
-/// The hold-repeat of a pad's direction and shoulder keys in the front end (PAD-SLIDERS, PORT-DEVIATION D54): the key held
-/// since `press` repeats after [`MenuHold::DELAY`], then every [`MenuHold::EVERY`]. Only the keys that can *adjust* a
-/// value repeat (the four directions and the shoulders); one key is held at a time (the last pressed).
+impl MenuNav {
+    /// A key whose hold repeats ([`MenuHold`]): the four directions, the shoulders, the triggers' pages and the right
+    /// stick's scroll. The face buttons, Start and View never repeat.
+    pub fn repeats(self) -> bool {
+        use MenuNav::*;
+        matches!(self, Up | Down | Left | Right | Prev | Next | PageUp | PageDown | ScrollUp | ScrollDown)
+    }
+}
+
+/// The hold-repeat of a pad's direction and shoulder keys in the front end (PAD-SLIDERS, ISS8-REPEAT, PORT-DEVIATION D54): the
+/// key held since `press` repeats after [`MenuHold::DELAY`], then every [`MenuHold::EVERY`] — the right stick's scroll keys
+/// after [`MenuHold::FAST_DELAY`], then every [`MenuHold::FAST_EVERY`]. Only the keys of [`MenuNav::repeats`] repeat; one
+/// key is held at a time (the last pressed). What a repeat may do is the front end's to decide (`pad_repeat_ok`).
 #[derive(Debug, Default, Clone)]
 pub struct MenuHold {
     held: Option<(MenuNav, std::time::Instant)>,
@@ -287,10 +305,19 @@ impl MenuHold {
     pub const DELAY: std::time::Duration = std::time::Duration::from_millis(400);
     /// the interval between repeats
     pub const EVERY: std::time::Duration = std::time::Duration::from_millis(80);
+    /// the right stick's scroll: the wait before its first repeat
+    pub const FAST_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
+    /// the right stick's scroll: the interval between its repeats
+    pub const FAST_EVERY: std::time::Duration = std::time::Duration::from_millis(40);
+
+    fn every(key: MenuNav) -> std::time::Duration {
+        if matches!(key, MenuNav::ScrollUp | MenuNav::ScrollDown) { Self::FAST_EVERY } else { Self::EVERY }
+    }
 
     /// `key` went down at `now`.
     pub fn press(&mut self, key: MenuNav, now: std::time::Instant) {
-        self.held = matches!(key, MenuNav::Up | MenuNav::Down | MenuNav::Left | MenuNav::Right | MenuNav::Prev | MenuNav::Next).then_some((key, now + Self::DELAY));
+        let delay = if matches!(key, MenuNav::ScrollUp | MenuNav::ScrollDown) { Self::FAST_DELAY } else { Self::DELAY };
+        self.held = key.repeats().then_some((key, now + delay));
     }
 
     /// `key` came up.
@@ -304,12 +331,13 @@ impl MenuHold {
     pub fn due(&mut self, now: std::time::Instant) -> Vec<MenuNav> {
         let mut out = Vec::new();
         if let Some((k, next)) = self.held.as_mut() {
+            let every = Self::every(*k);
             while *next <= now && out.len() < 8 {
                 out.push(*k);
-                *next += Self::EVERY;
+                *next += every;
             }
             if *next <= now {
-                *next = now + Self::EVERY;
+                *next = now + every;
             }
         }
         out
@@ -361,7 +389,7 @@ impl InputState {
         let PhysicalKey::Code(code) = ev.physical_key else { return };
         self.key_changed(code, ev.state);
     }
-    /// A physical key going down or up (`key_event` minus the winit event, which tests cannot build).
+    /// A physical key going down or up (`key_event` minus the window event).
     pub fn key_changed(&mut self, code: KeyCode, state: ElementState) {
         if let Some(sc) = scancode(code) {
             match state {
@@ -632,6 +660,26 @@ mod tests {
         assert!(h.due(t0 + Duration::from_secs(5)).is_empty());
         h.press(MenuNav::Select, t0);
         assert!(h.due(t0 + Duration::from_secs(5)).is_empty());
+    }
+
+    /// ISS8-REPEAT / ISS8-LISTPAGE: the triggers' pages repeat at the sliders' rate, the right stick's scroll faster; the last
+    /// key pressed is the one held
+    #[test]
+    fn the_pages_repeat_at_the_slider_rate_and_the_scroll_faster() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut h = MenuHold::default();
+        h.press(MenuNav::PageDown, t0);
+        assert!(h.due(t0 + Duration::from_millis(399)).is_empty());
+        assert_eq!(h.due(t0 + Duration::from_millis(480)), vec![MenuNav::PageDown, MenuNav::PageDown]);
+        h.press(MenuNav::ScrollDown, t0 + Duration::from_millis(500));
+        assert!(h.due(t0 + Duration::from_millis(649)).is_empty());
+        // 650, 690, 730
+        assert_eq!(h.due(t0 + Duration::from_millis(730)), vec![MenuNav::ScrollDown; 3]);
+        h.release(MenuNav::ScrollDown);
+        assert!(h.due(t0 + Duration::from_secs(5)).is_empty());
+        assert!(MenuNav::Up.repeats() && MenuNav::ScrollUp.repeats() && MenuNav::PageUp.repeats());
+        assert!(!MenuNav::Select.repeats() && !MenuNav::Back.repeats() && !MenuNav::Start.repeats() && !MenuNav::View.repeats());
     }
 
     /// FOCUS-INPUT: a focus change forgets the held keys, actions and pending presses.

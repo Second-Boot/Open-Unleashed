@@ -10,6 +10,7 @@ members = [
     "crates/nfs-renderer",
     "crates/nfs-audio",
     "crates/nfs-input",
+    "crates/nfs-window",
     "crates/nfs-net",
     "crates/nfs-game",
     "crates/open-unleashed",
@@ -36,6 +37,7 @@ nfs-physics = { path = "crates/nfs-physics" }
 nfs-renderer = { path = "crates/nfs-renderer" }
 nfs-audio = { path = "crates/nfs-audio" }
 nfs-input = { path = "crates/nfs-input" }
+nfs-window = { path = "crates/nfs-window" }
 nfs-net = { path = "crates/nfs-net" }
 nfs-game = { path = "crates/nfs-game" }
 
@@ -47,14 +49,13 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 serde = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-winit = "0.30"
 wgpu = "30"
 pollster = "1"
-# controllers: SDL3 built from the source `sdl3-src` ships and linked statically (zlib); only the joystick /
-# gamepad / haptic side (with HIDAPI, power and sensors, which the gamepad code uses) — no audio, video, GPU,
-# render, camera, dialog or tray, so no window and no focus change.
-# Raw sdl3-sys (no `sdl3` wrapper): the input layer needs a dozen calls
-sdl3-sys = { version = "0.7", features = ["build-from-source-static", "debug-impls", "sdl-unix-console-build", "no-sdl-audio", "no-sdl-video", "no-sdl-gpu", "no-sdl-render", "no-sdl-camera", "no-sdl-dialog", "no-sdl-tray"] }
+# the window, its event loop, keyboard / mouse / text input (`nfs-window`) and the controllers (`nfs-input`): SDL3 built
+# from the source `sdl3-src` ships and linked statically (zlib); the video subsystem and the joystick / gamepad / haptic
+# side (with HIDAPI, power and sensors, which the gamepad code uses) — no audio, GPU, render, camera, dialog or tray.
+# Raw sdl3-sys (no `sdl3` wrapper): the window layer and the input layer need a few dozen calls
+sdl3-sys = { version = "0.7", features = ["build-from-source-static", "debug-impls", "sdl-video", "no-sdl-audio", "no-sdl-gpu", "no-sdl-render", "no-sdl-camera", "no-sdl-dialog", "no-sdl-tray"] }
 cpal = "0.18"
 libm = "0.2"
 

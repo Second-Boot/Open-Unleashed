@@ -23,9 +23,12 @@ impl App {
     /// changes the room: the covered screen's room stays lit behind the overlay (the running
     /// original shows the garage's walls, floor and car behind `settings`' oval, COVERAGE 14.93),
     /// where the port used to swap in the top screen's `ID_NONE` (`FEEmpty3DRoom`, "just the car").
+    ///
+    /// The **pending** screen's when one waits on that layer's `+4` (FE-OUTTRANS): the old room
+    /// goes out alongside the screen going out, and the one made when it is down is the next
+    /// screen's (0x4D2816 reads the same pending-else-current screen).
     pub(crate) fn fe_screen_room(&self) -> Option<&'static nfs_game::room::Room> {
-        let l = self.fe_base_layout()?;
-        nfs_game::room::room(l.layout.screen().and_then(|s| s.get("room")).unwrap_or(""))
+        nfs_game::room::room(&self.fe_base_attr("room").unwrap_or_default())
     }
 
     /// The **bottom layer's** screen — the first element of the layer vector `[fe+0xD8]`
@@ -528,8 +531,16 @@ impl App {
         self.camera.up = Vec3::Y;
         self.fe_load_lamp_sprites();
         // the light block's fade (0x4E84DE): 0x4E0D90(1) on the room — the larger of the room's
-        // own progress and the screen on show's (0x4D6300)
-        let screen_p = self.fe.layout_preview.as_ref().map_or(0, |l| l.transition().progress());
+        // own progress and 0x4D6300's, which is the **first (bottom) layer's** screen (`[[[fe+0xD8]]]`, the same
+        // vector head 0x4D2570 reads for the background): a layer opening over the garage (`settings`) leaves the
+        // room lit (measured on the running original)
+        let screen_p = self
+            .fe
+            .layout_under
+            .first()
+            .map(|(_, u)| u)
+            .or(self.fe.layout_preview.as_ref())
+            .map_or(0, |l| l.transition().progress());
         let room_p = self.fe.room_obj.map_or(0, |(_, t)| t.progress());
         let fade = screen_p.max(room_p) as f32 / nfs_game::layout::TRANS_FULL as f32;
         // **The room moves toward the camera when a door is zoomed into**, not with the screen:
@@ -1172,11 +1183,18 @@ impl App {
                 // (0x4D2570 0x4D27B0…0x4D27D8 reads slot 0x84 of `[[[fe+0xD8]]]`; 0x4D1BD0 swaps it
                 // only when that name differs), so an overlay keeps the covered screen's
                 let base = self.fe.layout_under.first().map_or(l, |(_, u)| u);
+                base.background_take_front_transition(front);
                 v.extend(base.background_sprites(aspect, &self.fe.strings, &|a| self.accessor_value(a)));
                 v.extend(self.fe_career_tabs(aspect));
                 // the first layer's screen (0x4D30F8…0x4D3114), then the bottom bar (slot 0x3C,
                 // 0x4D3166, the bar made at 0x4D39D3), then the layers 1… (0x4D323E skips index
                 // 0, 0x4D3250) — so a layer raised over the first covers the bar
+                // the pointer is drawn once, last (0x4E1C90 at 0x4D32EF): every screen of the frame holds its own back
+                let drawn: Vec<&nfs_game::layout::LayoutScreen> =
+                    self.fe.layout_under.iter().map(|(_, u)| u).chain(std::iter::once(l)).chain(self.fe.layout_bottom.iter()).collect();
+                for u in &drawn {
+                    u.hold_cursor(true);
+                }
                 let screen = |v: &mut Vec<Sprite>, u: &nfs_game::layout::LayoutScreen, sel: Option<usize>| {
                     v.extend(u.sprites_own(aspect, &self.fe.strings, sel, &|a| self.accessor_value(a)));
                 };
@@ -1204,6 +1222,15 @@ impl App {
                 }
                 // PORT-DEVIATION D64: the pad's keys beside the bottom bar's buttons while a standard pad is connected
                 v.extend(self.fe_pad_glyphs(aspect));
+                // last of the frame, over the layers, the bar and the dialog: one pointer in the highest shape any screen
+                // asked for (0x4E1E50 → 0x4E1C90 at 0x4D32EF), at the front screen's pointer
+                let shape = drawn.iter().filter_map(|u| u.cursor_request()).max();
+                for u in &drawn {
+                    u.hold_cursor(false);
+                }
+                if let Some(shape) = shape {
+                    l.pointer_sprite(&mut v, aspect, shape);
+                }
                 // the port's own key-hint line, a diagnostic the original has no counterpart
                 // to: drawn only under `NFS_FE_HINTS` (decided 2026-09-27 — until
                 // then it was always on, and the credits roll drew over it in the oval)

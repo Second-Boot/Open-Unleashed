@@ -193,6 +193,7 @@ impl App {
                     }
                     ScriptedHudKey::Pad(k, true) => self.input.press(k),
                     ScriptedHudKey::Pad(k, false) => self.input.release(k),
+                    ScriptedHudKey::Pointer(x, y) => self.fe.cursor = Some((x, y)),
                 }
             }
         }

@@ -73,7 +73,9 @@ impl App {
             return;
         }
         let (lw, lh) = self.hud_logical_on(r);
-        let sprites = self.fe.race_loading.as_ref().map(|l| l.sprites(lw as f32, lh as f32)).unwrap_or_default();
+        let mut sprites = self.fe.race_loading.as_ref().map(|l| l.sprites(lw as f32, lh as f32)).unwrap_or_default();
+        // ENHANCEMENT ENH-AUTO: the menu's reference scene loads under the measurement's caption (`enh_auto.rs`)
+        self.enh_ref_caption(lw as f32, lh as f32, &mut sprites);
         let scene = Scene { sprites, clear_color: [0.0, 0.0, 0.0, 1.0], ..Scene::default() };
         if let Err(e) = r.render(&scene, &self.camera) {
             tracing::error!(error = %e, "race loading screen render failed");

@@ -132,6 +132,16 @@ impl LayoutScreen {
         {
             return t.clone();
         }
+        // `NFS5.CAMERASELECT`'s tick **0x4BF410** writes its `mylabel` every frame: `sprintf("%d", Camera.<accessornum + 1> + 1)`
+        // (0x4BF453…0x4BF46C, the accessor `[this+0x144]` its bind 0x4BF2EA…0x4BF392 picked) into the part's text
+        // (0x4BF4CD…0x4BF534) — the **number of the picture in that slot**, not the slot's own number (not the
+        // block's `text`, the slot 1…4, which would never show the order).
+        if e.class == "NFS5.CAMERASELECT" && p.kind() == PartKind::Text {
+            let slot = self.attr_num(e, "accessornum").unwrap_or(0.0).max(0.0) as usize;
+            if let Some(v) = self.camera_list.get(slot) {
+                return (v + 1).to_string();
+            }
+        }
         match self.part_attr(e, p, "text") {
             Some(v) => splice(v),
             None => "Hello, World!".to_string(),
@@ -528,6 +538,8 @@ impl LayoutScreen {
                         _ => continue,
                     }
                 }
+                // `NFS5.CAMERASELECT`'s label is the tick's number (0x4BF410, `part_text`), not the block's `text`
+                nfs_formats::ctr::PartKind::Text if e.class == "NFS5.CAMERASELECT" => self.part_text(e, p, 0),
                 nfs_formats::ctr::PartKind::Text => match self.part_ref(e, p, "text").filter(|t| !t.is_empty()) {
                     Some(t) => t,
                     None => continue,

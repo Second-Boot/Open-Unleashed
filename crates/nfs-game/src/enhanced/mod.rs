@@ -64,6 +64,7 @@ mod tests {
     #[test]
     fn the_string_ids_are_pinned() {
         assert_eq!([STR_TITLE, STR_RESET, STR_NONE_YET, STR_HINT, STR_ENTRY, STR_DEFAULTS, STR_MORE, STR_FIRST, STR_LITE], [900_001, 900_002, 900_003, 900_004, 900_005, 900_006, 900_007, 900_008, 900_009]);
+        assert_eq!([STR_AUTO, STR_AUTO_NOTICE, STR_AUTO_NET], [900_010, 900_011, 900_012]);
         assert_eq!((STR_NAME + 3, STR_HELP + 43), (900_103, 900_243));
         assert_eq!(level_ids(0), &[900_300, 900_301, 900_302, 900_303]);
         assert_eq!(level_ids(2), &[900_316, 900_317, 900_318, 900_319, 900_320, 900_321]);

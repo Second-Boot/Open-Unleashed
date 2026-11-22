@@ -146,6 +146,11 @@ pub(crate) struct Hud {
     pub(crate) congrats: CongratsTex,
     /// `HMissionSummary`'s portraits: `factorypeople.fsh`, 54×64, one per narrator (0x428A19)
     pub(crate) portraits: [Option<TextureId>; 6],
+    /// The race pointer `[0x60CA7C]`: the HUD setup 0x424460 makes it at 0x425268 as
+    /// `HGraphicVisual` 0x422DF0("Pointer", entry 0, at (0, 0), 32 × 32 `[0x5B2BE8]`/`[0x5B2BEC]`,
+    /// buffered `+0xF4` = 0, not centred `+0x108` = 0) from `DashHud/Pointer.fsh` — its one entry,
+    /// a 32 × 32 arrow with the tip in the top-left corner. Drawn by [`Hud::race_pointer`].
+    pub(crate) pointer: Option<TextureId>,
 }
 
 /// What `HPosition` adds to a row in a network race (FEGAME_TYPE 3): the badge tint and, for a

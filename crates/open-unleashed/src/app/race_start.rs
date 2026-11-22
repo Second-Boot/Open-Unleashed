@@ -762,7 +762,10 @@ impl App {
         window: Option<Arc<Window>>,
         event_loop: &LoopCtl,
     ) {
-        self.enter_race_mode();
+        // ENHANCEMENT ENH-AUTO: the menu's reference scene is drawn at the menu's window size (`enh_auto.rs`)
+        if self.enh_ref.is_none() {
+            self.enter_race_mode(&mut renderer);
+        }
         // PORT-DEVIATION D63: the race panel starts closed
         self.panel_close();
         // the launch dump 0x4B4DA0 (0x4B5179): `[0x657CA0]` = the `Audio.MusicLevel` accessor
@@ -984,7 +987,8 @@ impl App {
         self.track.ensure_textures().expect("track textures");
         let mut world = TrackWorld::upload(&mut renderer, &self.track).expect("track");
         // ENHANCEMENT E32: the bounce light read (or baked once per track) while the loading screen is up
-        world.gi_prepare(&mut renderer, self.enh.level(nfs_renderer::E32));
+        // (not for the menu's ENH-AUTO reference scene: its measurement never draws E32, `enh_auto.rs`)
+        world.gi_prepare(&mut renderer, if self.enh_ref.is_some() { 0 } else { self.enh.level(nfs_renderer::E32) });
         // …and are on the GPU now: the CPU copies (a track's whole mip chains) go
         self.track.release_textures();
         // 0x469065: step 3 inside the track load 0x468FB0, right after `RdrKeys` (0x44FAE0) — the track's
@@ -1079,6 +1083,8 @@ impl App {
         let mph = self.choice_index(choice::DISPLAY_SPEED_UNITS).is_some_and(|(i, _)| i != 0);
         self.hud = Hud::load(&mut renderer, &self.paths, self.dials, night, mph);
         self.hud_state.wrong_way_blink = (0, 0, true);
+        // the race pointer's place now and no ticks left (0x425281…0x4252A8)
+        self.hud_state.race_pointer.reset(self.fe.cursor);
         if let (Some(h), Some(t)) = (
             self.hud.as_mut(),
             SliceTable::from_crp(&self.track.crp, &self.track.crp_data).ok(),
@@ -1274,7 +1280,10 @@ impl App {
             tr.place_at_race_init(t, &world.collision, &init, self.tick);
         }
         self.vehicle = Some(vehicle);
-        self.ff_arm();
+        // (the menu's ENH-AUTO reference scene never runs a tick: no force feedback, `enh_auto.rs`)
+        if self.enh_ref.is_none() {
+            self.ff_arm();
+        }
         // `Car_init` 0x410C74: the lamp byte `car+0xD87` starts at 3 (the headlights) on a night
         // track, else 0; the headlights' ramp starts clear (`HeadRamp`)
         self.lamp_bits = if self.track.is_night() { 3 } else { 0 };
@@ -1445,6 +1454,12 @@ impl App {
         self.renderer = Some(renderer);
         self.window = window;
         self.rebuild_scene();
+        // ENHANCEMENT ENH-AUTO: the first run's enhancement set measured on this scene, the loading screen still up (`enh_auto.rs`)
+        self.enh_auto_measure();
+        // ENHANCEMENT ENH-AUTO: the menu's reference scene ends with its measurement (`enh_auto_reference` tears it down)
+        if self.enh_ref.is_some() {
+            return;
+        }
         // the session loop's barriers and the race frame's `0xC5` round (`net_race_go`)
         self.net_race_go();
         // …and the exchange's own race-frame step (`net_exchange_begin`: the seats are human cars, the state dump)

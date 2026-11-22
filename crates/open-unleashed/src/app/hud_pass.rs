@@ -1021,6 +1021,40 @@ impl App {
         }
     }
 
+    /// **The race pointer** — the race frame's last HUD draw 0x425810, called by the frame 0x4689C0
+    /// (0x468AAA) after the whole HUD draw 0x425950 (0x468A97, the dialogs included) in a draw pass
+    /// of its own (0x467230 … 0x4672A0), so it lies over everything, the pause menu's labels too.
+    /// It does not read `[0x60CA00]` (the F5 HUD toggle) and runs in every race, a command-line
+    /// one too. The pointer `[0x60CA7C]` ([`Hud::race_pointer`]) is drawn at 0x5372A0(6) when a
+    /// replay plays (`REPLAY [0x657424] == 2`, 0x4258AA), the HUD's dialog queue `[0x60C9C4]` is
+    /// not empty (0x4258B3…0x4258CB: the pause menu, its quit question, the result pages, `HInfo`,
+    /// the replay-save dialog — [`App::hud_dialog_up`]), the pointer moved this frame (0x4258CD), or
+    /// ticks are left of the 2 s after the last move (0x4258D1; `RacePointer::frame`). The
+    /// system pointer stays hidden (`controls.md` §4.152.1).
+    pub(super) fn race_pointer_overlay(&mut self) {
+        // PLATFORM GLUE: the pointer the front end left in its own letterboxed space, at the race's first
+        // frame put where the window has it in the HUD's pixels (`events.rs` maps every later move so), as
+        // the setup's own read of 0x5372A0(6) (0x425286…0x4252A2) — not a move
+        if std::mem::take(&mut self.hud_state.race_pointer.place)
+            && let Some((px, py)) = self.fe.pointer_px
+        {
+            let (ox, oy) = Hud::origin();
+            self.fe.cursor = Some((px - ox, py - oy));
+            self.hud_state.race_pointer.at = self.fe.cursor;
+        }
+        let moved = self.hud_state.race_pointer.frame(self.tick, self.fe.cursor);
+        // PORT-DEVIATION D46: none over the photo mode (its free camera, its own hint)
+        if self.photo.active {
+            return;
+        }
+        let show = self.playback_running() || self.hud_dialog_up() || moved || self.hud_state.race_pointer.budget != 0;
+        let Some(at) = self.hud_state.race_pointer.at.filter(|_| show) else { return };
+        let aspect = self.hud_aspect();
+        if let Some(h) = &self.hud {
+            h.race_pointer(&mut self.scene.sprites, aspect, at);
+        }
+    }
+
     /// `HInfo`'s in-race box (0x4282F0; `net_race_notice`), while not paused.
     pub(super) fn net_notice_overlay(&mut self) {
         if self.paused {
@@ -1057,7 +1091,7 @@ impl App {
     }
 
     /// **The port's HiDPI mapping** (a platform stand-in, not a game rule; 2026-10-01):
-    /// the render target `(physical W, physical H, scale)` — the window's framebuffer and winit's
+    /// the render target `(physical W, physical H, scale)` — the window's framebuffer and SDL's display
     /// scale factor, or a still's `NFS_SHOT_SIZE` / `NFS_SHOT_SCALE` ([`shot_geometry`]). The
     /// original's rules (0x41E480 anchoring, 0x41FB40, native-pixel sizes and fonts, the centred
     /// loading picture) run on the **logical** resolution `physical / scale` ([`App::hud_logical`]);

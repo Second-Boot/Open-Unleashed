@@ -412,70 +412,62 @@ impl App {
     }
 
     /// **0x4D2100(`name`, `offset`, `record`)** — the manager's open (`nfs_game::layout::nav`):
-    /// `offset > 0` a new layer, `< 0` (two layers or more) the top one closed and the one under
-    /// it takes the screen, else the top layer's screen replaced; `record` puts the name on that
-    /// layer's history. Then sound 0 (0x4D23D0) and the screen itself (`open_layout`, which runs
-    /// 0x4D1BD0 and the bottom bar).
+    /// `offset > 0` a new layer, `< 0` (two layers or more) the top one's screen sent out and the
+    /// open on the layer under it, else the open on the top layer; `record` puts the name on that
+    /// layer's history. Then sound 0 (0x4D23D0) and 0x4D1BD0 ([`Self::fe_manager_refresh`]).
+    ///
+    /// An open on a layer that has a screen does not show the new one: 0x4D5DF0 parks it on the
+    /// layer's `+4` and sends the screen on show out (slot 0x7C); the front end's tick swaps them
+    /// once the out is over ([`Self::fe_layers_tick`], 0x4D2570). A layer with a swap already
+    /// pending ignores the open (0x4D5DFB). Only a new, empty layer shows its screen at once.
     pub(crate) fn fe_open(&mut self, name: &str, offset: i32, record: bool) {
-        let layers = self.fe.nav.layers.len();
-        let shown = self.fe.nav.open(name, offset, record);
-        tracing::debug!(name, offset, record, nav = self.fe.nav.describe(), "front end: 0x4D2100");
+        let step = self.fe.nav.open(name, offset, record);
+        tracing::debug!(name, offset, record, ignored = step.ignored, nav = self.fe.nav.describe(), "front end: 0x4D2100");
         self.fe_sound(0);
-        match self.fe.nav.layers.len().cmp(&layers) {
-            // the screen on show stays, under the new layer
-            std::cmp::Ordering::Greater => self.fe_push_under(),
-            // the top layer closed; the one under it takes the destination, so its screen goes
-            std::cmp::Ordering::Less => {
-                if let Some((_, old)) = self.fe.layout_under.pop() {
-                    self.fe_screen_gone(&old);
-                }
-            }
-            std::cmp::Ordering::Equal => {}
+        // the screen on show stays, under the new layer (0x4D1E70 covers it)
+        if step.pushed {
+            self.fe_push_under();
         }
-        if let nfs_game::layout::nav::Shown::Screen(n) = shown {
+        self.fe_base_pending_sync();
+        for i in step.out {
+            self.fe_layer_out(i);
+        }
+        if let Some(n) = step.now {
             self.open_layout(&n);
         }
+        self.fe_manager_refresh();
     }
 
-    /// **0x4D23F0(`arg`)** — the manager's back: −1 empties the top layer's history and closes
-    /// it (sound 4); anything else is 0x4D5FB0 on the top layer — drop the last name and show the
-    /// one before (sound 1), or, with none before it, close the layer (sound 4); an empty history
-    /// does nothing. A closed layer uncovers the one under it, whose screen the original never
-    /// freed — the port keeps it loaded too (`fe_push_under` / `fe_pop_under`). The last layer
-    /// closing ends the front end; the port has no main loop around
-    /// it to go back to, so it leaves the program as its old back did at the bottom of its stack.
+    /// **0x4D23F0(`arg`)** — the manager's back: −1 empties the top layer's history and sends its
+    /// screen out (sound 4); anything else is 0x4D5FB0 on the top layer — drop the last name and
+    /// park the one before on `+4` (sound 1), or, with none before it, leave the layer to close
+    /// (sound 4) — and the screen on show goes out either way; an empty history does nothing.
+    /// The swap, or the pop of the emptied layer that uncovers the one under it (whose screen the
+    /// original never freed — the port keeps it loaded, `fe_push_under` / `fe_pop_under`), is the
+    /// tick's once the out is over ([`Self::fe_layers_tick`]). The last layer closing ends the
+    /// front end; the port has no main loop around it to go back to, so it leaves at once.
     pub(crate) fn fe_back(&mut self, arg: i32, event_loop: &LoopCtl) {
-        use nfs_game::layout::nav::Shown;
-        let layers = self.fe.nav.layers.len();
-        let shown = self.fe.nav.back(arg);
+        let step = self.fe.nav.back(arg);
         tracing::debug!(arg, nav = self.fe.nav.describe(), "front end: 0x4D23F0");
-        match shown {
-            Shown::Nothing => {}
-            Shown::Ended => {
-                // the last layer closes: its screen gets `NOTINUSE` (0x4D5610), which stores the
-                // Display options when that screen is the Options one (N02)
-                if self.fe.layout_preview.as_ref().is_some_and(|l| Self::fe_list_of(l) == "ID_OPTIONSSCREEN") {
-                    self.hud_cfg_apply();
-                }
-                self.fe_sound(4);
-                event_loop.exit();
-            }
-            Shown::Screen(n) => {
-                let closed = layers - self.fe.nav.layers.len();
-                self.fe_sound(if arg == -1 || closed > 0 { 4 } else { 1 });
-                if closed == 0 {
-                    self.open_layout(&n);
-                } else {
-                    // the closed layers' screens go; the one under them is shown again
-                    for _ in 1..closed {
-                        if let Some((_, old)) = self.fe.layout_under.pop() {
-                            self.fe_screen_gone(&old);
-                        }
-                    }
-                    self.fe_pop_under();
-                }
-            }
+        if step.nothing {
+            return;
         }
+        if step.ended {
+            // the last layer closes: its screen gets `NOTINUSE` (0x4D5610), which stores the
+            // Display options when that screen is the Options one (N02)
+            if self.fe.layout_preview.as_ref().is_some_and(|l| Self::fe_list_of(l) == "ID_OPTIONSSCREEN") {
+                self.hud_cfg_apply();
+            }
+            self.fe_sound(4);
+            event_loop.exit();
+            return;
+        }
+        self.fe_sound(if arg == -1 || step.back_to.is_none() { 4 } else { 1 });
+        self.fe_base_pending_sync();
+        for i in step.out {
+            self.fe_layer_out(i);
+        }
+        self.fe_manager_refresh();
     }
 
     /// The screen's callback list's **slot 0xB4** — what `GOBACK` (0x50E5A0),

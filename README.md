@@ -14,7 +14,7 @@ It runs natively on macOS (Apple Silicon and Intel), Windows and Linux — no Wi
 executable — and plays like the original: physics, opponents and traffic, the Evolution career, Factory Driver,
 the original menus, and network races, including races against the original game.
 
-An independent implementation written from scratch in Rust (winit + wgpu) that reproduces the original's behaviour.
+An independent implementation written from scratch in Rust (SDL3 + wgpu) that reproduces the original's behaviour.
 
 > **You need your own copy of the game.** No file of the original game is in this repository or in its releases.
 > The project is not affiliated with Electronic Arts, Eden Games or Porsche AG; "Need for Speed" and "Porsche" are

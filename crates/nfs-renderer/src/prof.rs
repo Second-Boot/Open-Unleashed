@@ -117,6 +117,7 @@ static LAST: Mutex<LiveStats> = Mutex::new(LiveStats { draws: 0, tris: 0, gpu_to
 /// Turn the panel's live statistics on or off.
 pub fn live_set(on: bool) {
     if LIVE.swap(on, Relaxed) != on {
+        crate::present::reset();
         DRAWS.store(0, Relaxed);
         TRIS.store(0, Relaxed);
         if let Some(p) = PROF.get() && let Ok(mut s) = p.state.lock() && s.pending.is_empty() {
@@ -127,6 +128,12 @@ pub fn live_set(on: bool) {
             *l = LiveStats::default();
         }
     }
+}
+
+/// Whether the panel is open (its live statistics are on).
+#[inline]
+pub(crate) fn live() -> bool {
+    LIVE.load(Relaxed)
 }
 
 /// Whether the GPU can time passes (the device was created with timestamp queries).
@@ -160,7 +167,8 @@ pub(crate) fn wanted() -> bool {
 
 /// Whether the adapter's timestamp queries are to be requested at device creation: the profiler wants them, or the race panel may
 /// (PORT-DEVIATION D63); never in safe mode. Requesting the feature changes nothing a draw does: a pass gets `timestamp_writes` only
-/// while the log is on or the panel is open.
+/// while the log is on or the panel is open. The same gate asks for `VULKAN_GOOGLE_DISPLAY_TIMING` where a Vulkan adapter has it (the
+/// panel's frames shown, `present.rs`): it enables the extension only; a present carries timing only while the panel is open.
 pub(crate) fn request_timestamps() -> bool {
     !minimal()
 }
@@ -379,6 +387,14 @@ const SEG_END: &str = "\u{1}end";
 
 static MARKS: OnceLock<Marks> = OnceLock::new();
 static MARKS_ON: AtomicBool = AtomicBool::new(false);
+/// ENHANCEMENT ENH-AUTO: only the submits' begin / end marks, no stage mark between the passes (a frame's GPU time with the fewest
+/// timestamp writes: on some drivers each mark pass costs time of its own)
+static SEGMENTS_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// ENHANCEMENT ENH-AUTO: [`mark`] records nothing while `on` (the submits' segments still are).
+pub(crate) fn set_segments_only(on: bool) {
+    SEGMENTS_ONLY.store(on, Relaxed);
+}
 
 /// One bench frame's numbers (see [`bench_frame_end`]).
 #[derive(Debug, Clone, Default)]
@@ -505,7 +521,7 @@ impl Stage {
 #[inline]
 pub(crate) fn mark(encoder: &mut wgpu::CommandEncoder, stage: Stage) {
     let label = stage.label();
-    if MARKS_ON.load(Relaxed) {
+    if MARKS_ON.load(Relaxed) && !SEGMENTS_ONLY.load(Relaxed) {
         let ctx = PROF.get().and_then(|p| p.state.lock().ok().map(|s| s.ctx)).unwrap_or("");
         if let Some(i) = mark_raw(encoder, label, ctx)
             && let Some(m) = MARKS.get()

@@ -184,6 +184,7 @@ impl Hud {
                 ring: load_idx(r, "circleoutline.fsh", Some(0), None).map(|x| x.0),
             },
             portraits: std::array::from_fn(|i| load_idx(r, "factorypeople.fsh", Some(i), None).map(|x| x.0)),
+            pointer: load_idx(r, "Pointer.fsh", Some(0), None).map(|x| x.0),
         })
     }
 

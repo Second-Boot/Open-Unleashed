@@ -23,7 +23,7 @@ use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use winit::window::Window;
+use nfs_window::Window;
 
 /// One recorded mutation. Byte payloads live in [`CmdList::bytes`].
 pub(crate) enum Cmd {
@@ -47,6 +47,8 @@ pub(crate) enum Cmd {
     PrewarmPipelines,
     /// PERF (PERF-D): the frames wait for the exact pipeline sets (a still) instead of drawing a stand-in
     ExactPipelines(bool),
+    /// PORT-DEVIATION D11: the race's video mode in a full-screen window (`Renderer::set_mode_frame`)
+    ModeFrame(Option<(u32, u32)>),
     /// ENHANCEMENT ENH-LIVETEX: a texture's HD twin (E41), a mesh's refined twin (E42), a replaced twin's memory back
     TextureTwin(TextureId, Option<TextureId>),
     MeshTwin(MeshId, Option<MeshId>),
@@ -169,6 +171,8 @@ pub struct Renderer {
     edr_ok: bool,
     /// ENH-LITE: the adapter's class, read once at the start
     gpu_class: crate::GpuClass,
+    /// the last [`Self::set_exact_pipelines`] value
+    exact_pipelines: bool,
     /// TOOLING (server re-simulation, `Self::headless`): no device, no window, nothing is drawn or recorded. The ids and counts a
     /// caller reads back (meshes, textures, materials, the surface's size) are handed out exactly as with a device.
     headless: bool,
@@ -188,6 +192,7 @@ impl Renderer {
             enhancements: crate::Enhancements::ORIGINAL,
             edr_ok: core.edr_available(),
             gpu_class: core.gpu_class(),
+            exact_pipelines: false,
             meshes,
             size,
             core: Some(Box::new(core)),
@@ -230,6 +235,7 @@ impl Renderer {
             enhancements: crate::Enhancements::ORIGINAL,
             edr_ok: false,
             gpu_class: crate::GpuClass::Strong,
+            exact_pipelines: false,
             headless: true,
         }
     }
@@ -676,7 +682,17 @@ impl Renderer {
     /// (a still, which is one frame: its pixels are then those of the set its lights want, as a live frame's are from the
     /// next frame on).
     pub fn set_exact_pipelines(&mut self, on: bool) {
+        self.exact_pipelines = on;
         self.rec(Cmd::ExactPipelines(on));
+    }
+
+    /// **PORT-DEVIATION D11** (`Graphics.Resolutions` in a full-screen window): the race's 3D image is drawn at the picked
+    /// mode's height (`size.1`; the width follows the screen's shape) and scaled to the screen, the HUD and the front end
+    /// at the screen's own pixels. The original switched the display to the mode (`SetMode` 0x467FC0 at 0x41562E); the port
+    /// never switches the display's mode. `None`, or a mode as tall as the screen or taller: the 3D image at the screen's
+    /// size (the original path). The scaling is the one ENHANCEMENT E3's render scale uses (bilinear).
+    pub fn set_mode_frame(&mut self, size: Option<(u32, u32)>) {
+        self.rec(Cmd::ModeFrame(size));
     }
 
     pub fn set_enhancements(&mut self, e: crate::Enhancements) {
@@ -765,6 +781,16 @@ impl Renderer {
     /// TEST GLUE (`--perf-bench`): see `Core::bench_begin` (`false` on a headless renderer).
     pub fn bench_begin(&mut self) -> bool {
         !self.headless && self.home().bench_begin()
+    }
+
+    /// ENHANCEMENT ENH-AUTO: see `Core::auto_marks` (`false` on a headless renderer).
+    pub fn auto_marks(&mut self, on: bool) -> bool {
+        !self.headless && self.home().auto_marks(on)
+    }
+
+    /// PERF (PERF-D): whether frames wait for their exact pipeline set ([`Self::set_exact_pipelines`]).
+    pub fn exact_pipelines(&self) -> bool {
+        self.exact_pipelines
     }
 
     /// TEST GLUE (`--perf-bench`): see `Core::bench_end`.

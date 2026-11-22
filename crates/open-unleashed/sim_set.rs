@@ -23,8 +23,8 @@ pub const NOT_SIM: &[&str] = &[
     "app/fe_callbacks.rs", "app/fe_cars.rs", "app/fe_choices.rs", "app/fe_colour.rs", "app/fe_flow.rs", "app/fe_lists.rs", "app/fe_pictures.rs",
     "app/fe_room.rs", "app/fe_rows.rs", "app/fe_screens.rs", "app/force_feedback.rs", "app/frame.rs", "app/hud_pass.rs",
     "app/idle.rs", "app/lens_flare.rs", "app/menu.rs", "app/mirror.rs", "app/glue/fe_seq.rs", "app/glue/pa_trace.rs", "app/pad/", "app/photo.rs", "app/race_panel.rs", "app/race_shot.rs", "app/reflections.rs", "app/cover.rs",
-    "app/render_scene.rs", "app/lights.rs", "app/car_draw.rs",
+    "app/render_scene.rs", "app/lights.rs", "app/car_draw.rs", "app/fullscreen.rs",
     // the enhanced game's render / front-end modules (their switches never reach the simulation)
-    "app/camfx.rs", "app/cover.rs", "app/drops.rs", "app/enhancements.rs", "app/fe_enh.rs", "app/haze.rs", "app/rain.rs",
+    "app/camfx.rs", "app/cover.rs", "app/drops.rs", "app/enhancements.rs", "app/enh_auto.rs", "app/fe_enh.rs", "app/haze.rs", "app/rain.rs",
     "app/reflections.rs", "app/street_lamps.rs",
 ];

@@ -11,7 +11,7 @@
 //! pressed means no change.
 
 use crate::*;
-use nfs_game::layout::pad::{DEADZONE_PAD_STEP, PICKER_LUM_STEP, PICKER_PAD_STEP, PadDir, PadKind, PadTarget, bar_fraction, bar_step_index, pad_after_scroll, pad_rows_moved, pad_start, pad_step, PadStep};
+use nfs_game::layout::pad::{DEADZONE_PAD_STEP, PICKER_LUM_STEP, PICKER_PAD_STEP, PadDir, PadKind, PadTarget, bar_fraction, bar_step_index, pad_after_scroll, pad_page_rows, pad_rows_moved, pad_start, pad_step, PadStep};
 
 impl App {
     /// A front-end key the pad scheme takes. `true` when it did; `false` leaves the key to the
@@ -75,10 +75,20 @@ impl App {
             return true;
         }
         match key {
-            MenuKey::Up => self.pad_move(PadDir::Up),
-            MenuKey::Down => self.pad_move(PadDir::Down),
-            MenuKey::Left => self.pad_move(PadDir::Left),
-            MenuKey::Right => self.pad_move(PadDir::Right),
+            MenuKey::Up => self.pad_move(PadDir::Up, false),
+            MenuKey::Down => self.pad_move(PadDir::Down, false),
+            MenuKey::Left => self.pad_move(PadDir::Left, false),
+            MenuKey::Right => self.pad_move(PadDir::Right, false),
+            // ISS8-LISTPAGE: the triggers page the list / open drop-down the pad stands in, the right stick scrolls it a row
+            // (both stop at its ends); off a list they do nothing
+            MenuKey::PageUp => self.pad_page(PadDir::Up),
+            MenuKey::PageDown => self.pad_page(PadDir::Down),
+            MenuKey::ScrollUp => self.pad_scroll(PadDir::Up),
+            MenuKey::ScrollDown => self.pad_scroll(PadDir::Down),
+            // ... and the shoulders page too where they turn no tab: in an open drop-down (it holds the pad whole), or in a
+            // list on a screen without a tab strip
+            MenuKey::TabPrev if self.pad_shoulders_page() => self.pad_page(PadDir::Up),
+            MenuKey::TabNext if self.pad_shoulders_page() => self.pad_page(PadDir::Down),
             MenuKey::Enter => {
                 let Some((index, row)) = self.fe.pad_target else { return false };
                 match self.pad_find(index, row) {
@@ -107,7 +117,9 @@ impl App {
     }
 
     /// Whether a held key's repeat (`MenuHold`) means something now: the colour editor takes all six keys, a widget a
-    /// drag sets takes Left / Right. Anything else is moved one press at a time.
+    /// drag sets takes Left / Right (PAD-SLIDERS); a direction repeats its move from wherever the pad stands, a page and the
+    /// right stick's scroll in a list or an open drop-down, the shoulders where they page (ISS8-REPEAT, ISS8-LISTPAGE). A
+    /// shoulder that turns a tab and a dialog's keys never repeat.
     pub(crate) fn pad_repeat_ok(&self, key: MenuKey) -> bool {
         if self.fe.layout_preview.is_none() || self.fe.dialog.as_ref().is_some_and(|(d, _)| !d.gone()) {
             return false;
@@ -115,7 +127,76 @@ impl App {
         if self.fe.layout_preview.as_ref().is_some_and(|l| l.picker_button_centres().is_some()) {
             return matches!(key, MenuKey::Up | MenuKey::Down | MenuKey::Left | MenuKey::Right | MenuKey::TabPrev | MenuKey::TabNext);
         }
-        matches!(key, MenuKey::Left | MenuKey::Right) && self.pad_current().is_some_and(|t| t.kind.adjustable())
+        match key {
+            MenuKey::Up | MenuKey::Down | MenuKey::Left | MenuKey::Right => self.pad_current().is_some(),
+            MenuKey::PageUp | MenuKey::PageDown | MenuKey::ScrollUp | MenuKey::ScrollDown => self.pad_in_rows().is_some(),
+            MenuKey::TabPrev | MenuKey::TabNext => self.pad_shoulders_page(),
+            _ => false,
+        }
+    }
+
+    /// A held key's repeat ([`Self::pad_repeat_ok`] said yes): a direction moves as a press would but never wraps round the
+    /// screen nor runs out of a list (ISS8-REPEAT: hold Down in a list and it stops on the last row; a fresh press goes
+    /// on); an adjusting Left / Right, the colour editor's keys and the pages are the press itself.
+    pub(crate) fn pad_repeat_key(&mut self, key: MenuKey, event_loop: &LoopCtl) {
+        let editor = self.fe.layout_preview.as_ref().is_some_and(|l| l.picker_button_centres().is_some());
+        let adjusts = matches!(key, MenuKey::Left | MenuKey::Right) && self.pad_current().is_some_and(|t| t.kind.adjustable());
+        let dir = match key {
+            MenuKey::Up => Some(PadDir::Up),
+            MenuKey::Down => Some(PadDir::Down),
+            MenuKey::Left => Some(PadDir::Left),
+            MenuKey::Right => Some(PadDir::Right),
+            _ => None,
+        };
+        match dir {
+            Some(d) if !editor && !adjusts => {
+                if !self.fe_input_swallowed() {
+                    self.pad_move(d, true);
+                }
+            }
+            _ => self.menu_key(key, event_loop),
+        }
+    }
+
+    /// The list row or open drop-down row the pad stands on, if it does.
+    fn pad_in_rows(&self) -> Option<PadTarget> {
+        self.pad_current().filter(|t| matches!(t.kind, PadKind::ListRow | PadKind::ComboRow))
+    }
+
+    /// Do LB / RB page (ISS8-LISTPAGE) rather than turn a tab (D54)? In an open drop-down — whose rows are all the pad can
+    /// reach, so no tab could be turned — and in a list on a screen with no tab strip. Elsewhere they keep the tabs.
+    fn pad_shoulders_page(&self) -> bool {
+        match self.pad_in_rows() {
+            Some(t) if t.kind == PadKind::ComboRow => true,
+            Some(_) => self.fe.layout_preview.as_ref().is_some_and(|l| l.tab_strips().is_empty()),
+            None => false,
+        }
+    }
+
+    /// A page up / down in the list or open drop-down the pad stands in (ISS8-LISTPAGE): as many row steps as the list
+    /// shows rows, less one — so the row at the bottom comes to the top and one row of the old page stays in sight, the
+    /// usual list-box page —, each scrolling at the end like a held Down, stopping at the list's first / last row. The
+    /// original's lists take no key at all (`ListBox` / `FeComboBox` key slot 0x4D1B40, `controls.md` §4.171.8), so the
+    /// rule is the port's own; the steps are the pad's row walk, whose scroll is the list's own (`scroll_list`,
+    /// `set_combo_scroll_pos`).
+    fn pad_page(&mut self, dir: PadDir) {
+        let Some(t) = self.pad_in_rows() else { return };
+        let shown = self.fe.layout_preview.as_ref().map_or(0, |l| l.pad_targets().iter().filter(|x| x.index == t.index && x.kind == t.kind).count());
+        for _ in 0..pad_page_rows(shown) {
+            let at = (self.fe.pad_target, self.fe.pad_centre);
+            self.pad_move(dir, true);
+            if (self.fe.pad_target, self.fe.pad_centre) == at {
+                break;
+            }
+        }
+    }
+
+    /// The right stick's row in the list or open drop-down the pad stands in (ISS8-LISTPAGE): a row step that stops at the
+    /// ends; held, it repeats fast (`MenuHold::FAST_EVERY`).
+    fn pad_scroll(&mut self, dir: PadDir) {
+        if self.pad_in_rows().is_some() {
+            self.pad_move(dir, true);
+        }
     }
 
     /// The target the pad stands on (or, for a mouse user, the one under the pointer).
@@ -292,8 +373,8 @@ impl App {
     }
 
     /// A direction key: the neighbour in that direction ([`pad_step`]); inside a list or an open drop-down the rows
-    /// first, scrolling at the ends.
-    fn pad_move(&mut self, dir: PadDir) {
+    /// first, scrolling at the ends. `held` (a repeat, a page): no wrap round the screen, no leaving a list at its end.
+    fn pad_move(&mut self, dir: PadDir, held: bool) {
         let Some(l) = self.fe.layout_preview.as_ref() else { return };
         let targets = l.pad_targets();
         if targets.is_empty() {
@@ -315,36 +396,54 @@ impl App {
         };
         let from = targets[cur].clone();
         let strips = if from.kind == PadKind::Tab { self.fe.layout_preview.as_ref().map(|l| l.tab_strips()).unwrap_or_default() } else { Vec::new() };
-        let next: Option<PadTarget> = match pad_step(&targets, &strips, cur, dir) {
+        let next: Option<PadTarget> = match pad_step(&targets, &strips, cur, dir, held) {
             PadStep::To(t) => Some(t),
             PadStep::Stay => None,
             PadStep::ScrollRows { step, first, before } => {
-                // an end: scroll one row, and stand on the row that came in
-                if let Some(l) = self.fe.layout_preview.as_mut() {
-                    if from.kind == PadKind::ComboRow {
-                        l.set_combo_scroll_pos(from.index, (first + step).max(0));
-                    } else {
-                        l.scroll_list(from.index, step);
+                // an end: scroll a row at a time until a new row comes in (rows of unequal height — the car drop-down's
+                // pictures — can take more than one), and stand on it
+                let rows_now = |app: &Self| -> Vec<PadTarget> {
+                    app.fe
+                        .layout_preview
+                        .as_ref()
+                        .map(|l| l.pad_targets().into_iter().filter(|t| t.index == from.index && t.kind == from.kind).collect())
+                        .unwrap_or_default()
+                };
+                let span = |v: &[PadTarget]| (v.first().map(|t| t.row), v.last().map(|t| t.row));
+                let (mut after, mut moved, mut scrolled, mut prev) = (Vec::new(), false, 0, before);
+                while scrolled < 64 {
+                    if let Some(l) = self.fe.layout_preview.as_mut() {
+                        if from.kind == PadKind::ComboRow {
+                            l.set_combo_scroll_pos(from.index, (first + (scrolled + 1) * step).max(0));
+                        } else {
+                            l.scroll_list(from.index, step);
+                        }
                     }
+                    after = rows_now(self);
+                    if span(&after) == prev {
+                        // the scroll held (the list's end): nothing changed
+                        break;
+                    }
+                    scrolled += 1;
+                    moved = pad_rows_moved(before, &after, step);
+                    if moved || after.is_empty() {
+                        break;
+                    }
+                    prev = span(&after);
                 }
-                let after: Vec<PadTarget> = self
-                    .fe
-                    .layout_preview
-                    .as_ref()
-                    .map(|l| l.pad_targets().into_iter().filter(|t| t.index == from.index && t.kind == from.kind).collect())
-                    .unwrap_or_default();
-                let moved = pad_rows_moved(before, &after);
-                if !moved && after.is_empty() {
-                    // scrolled past the last row (the scrollbar's range runs one over): back
+                if !moved && (scrolled > 0 || from.kind == PadKind::ComboRow) {
+                    // scrolled past the last row (the scrollbar's range runs one over: no row came in, or none is left): back
                     if let Some(l) = self.fe.layout_preview.as_mut() {
                         if from.kind == PadKind::ComboRow {
                             l.set_combo_scroll_pos(from.index, first);
                         } else {
-                            l.scroll_list(from.index, -step);
+                            for _ in 0..scrolled {
+                                l.scroll_list(from.index, -step);
+                            }
                         }
                     }
                 }
-                pad_after_scroll(&targets, &from, dir, moved, &after)
+                pad_after_scroll(&targets, &from, dir, moved, &after, held)
             }
         };
         if let Some(t) = next {

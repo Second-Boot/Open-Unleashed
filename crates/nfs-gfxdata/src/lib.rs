@@ -1,5 +1,5 @@
 //! CPU-side graphics data that the asset crates produce, the renderer consumes and the tools (`hd-pack`) share, kept free of
-//! `wgpu` / `winit` so a tool that only builds textures or meshes does not compile the renderer.
+//! `wgpu` / the window so a tool that only builds textures or meshes does not compile the renderer.
 //! `nfs-renderer` re-exports everything here under its old paths.
 
 pub mod mip;

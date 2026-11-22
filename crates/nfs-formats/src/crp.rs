@@ -56,7 +56,8 @@ pub mod tags {
     pub const NM: &[u8; 2] = b"nm";
     pub const UV: &[u8; 2] = b"uv";
     pub const DF: &[u8; 2] = b"df";
-    /// a `pr` record's index-array tag, as read back after the reversal (`uI` in the file)
+    /// a `pr` record's index-array tags, as read back after the reversal (`vI` / `uI` in the file)
+    pub const IV: &[u8; 2] = b"Iv";
     pub const IU: &[u8; 2] = b"Iu";
 }
 
@@ -524,7 +525,7 @@ impl Crp {
     /// `frame·0x10 + ` the stream's own index (0x43E242…0x43E254, 0x43E2A4…0x43E2B4), everything
     /// else as frame 0. `None`-like failure when that frame's `vt` is missing.
     pub fn article_geometry_frame(&self, data: &[u8], art: &Article, frame: u16) -> Result<ArticleGeometry, FormatError> {
-        self.article_geometry_with(data, art, frame, false, None)
+        self.article_geometry_with(data, art, frame, false, None, None)
     }
 
     /// [`Self::article_geometry_frame`] of the primitives of one LOD only: the morph frames are
@@ -533,14 +534,25 @@ impl Crp {
     /// count), so a frame missing at one LOD does not end the other's: `356_1.crp`'s `DriverBody2`
     /// has `vt` 0x11…0x81 at LOD 1 but no 0x22 at LOD 2 — 8 frames at LOD 1, 1 at LOD 2.
     pub fn article_geometry_frame_lod(&self, data: &[u8], art: &Article, frame: u16, lod: u8) -> Result<ArticleGeometry, FormatError> {
-        self.article_geometry_with(data, art, frame, false, Some(lod))
+        self.article_geometry_with(data, art, frame, false, Some(lod), None)
+    }
+
+    /// The geometry of `art` at LOD `lod` with its `vt` stream taken from **another** article's
+    /// morph frame: the part `frame·0x10 + ` the stream's own index of `vt_art` (frame 0: the plain
+    /// index), each primitive's window as `art`'s own. The track draw 0x450380 does this for a
+    /// placed article whose anim-world entry names a vertex-frame library template (entry `+0xC`):
+    /// it blends that template's `vt (i<<4)|lod` and `vt (j<<4)|lod` (0x450575…0x4505EF) into a
+    /// buffer of `art`'s own vertex count and draws `art`'s primitives over it (0x44A1D0 with the
+    /// `vt` tag, 0x450712). Fails when `vt_art` lacks the part or a window runs past it.
+    pub fn article_geometry_vt_of(&self, data: &[u8], art: &Article, vt_art: &Article, frame: u16, lod: u8) -> Result<ArticleGeometry, FormatError> {
+        self.article_geometry_with(data, art, frame, false, Some(lod), Some(vt_art))
     }
 
     /// The geometry with each primitive's `vt` stream taken from the **damage** part
     /// `vt#(0x8000 | lod)` (0x43E4A7…0x43E4C0): the per-vertex crush vectors, in the same windows
     /// and order as the plain geometry's positions. Fails when the article has none.
     pub fn article_geometry_damage(&self, data: &[u8], art: &Article) -> Result<ArticleGeometry, FormatError> {
-        self.article_geometry_with(data, art, 0, true, None)
+        self.article_geometry_with(data, art, 0, true, None, None)
     }
 
     /// The article's `dz#lod` part (0x59F2A0: `"dz"` + the LOD), if it has one.
@@ -551,7 +563,7 @@ impl Crp {
         }
     }
 
-    fn article_geometry_with(&self, data: &[u8], art: &Article, frame: u16, damage: bool, only_lod: Option<u8>) -> Result<ArticleGeometry, FormatError> {
+    fn article_geometry_with(&self, data: &[u8], art: &Article, frame: u16, damage: bool, only_lod: Option<u8>, vt_from: Option<&Article>) -> Result<ArticleGeometry, FormatError> {
         self.check(data)?;
         let name = match art.level(tags::NAME) {
             Some(e) => self.entry_string(data, e)?,
@@ -590,7 +602,11 @@ impl Crp {
                 let idx = sd.lod;
                 let idx = if kind == stream_kind::VT && frame > 0 { frame * 0x10 + idx } else { idx };
                 let idx = if kind == stream_kind::VT && damage { 0x8000 | idx } else { idx };
-                let part = art.find(tag, idx).or_else(|| if (frame > 0 || damage) && kind == stream_kind::VT { None } else { art.parts.iter().find(|p| p.is_part(tag) && p.lod() == lod) }).ok_or(FormatError::UnexpectedValue {
+                let part = match vt_from {
+                    Some(src) if kind == stream_kind::VT => src.find(tag, idx),
+                    _ => art.find(tag, idx).or_else(|| if (frame > 0 || damage) && kind == stream_kind::VT { None } else { art.parts.iter().find(|p| p.is_part(tag) && p.lod() == lod) }),
+                }
+                .ok_or(FormatError::UnexpectedValue {
                     what: "CRP primitive stream",
                     offset: pr.data_offset(),
                     expected: format!("a '{}' part for lod {lod}", String::from_utf8_lossy(tag)),
@@ -624,20 +640,21 @@ impl Crp {
             let colors: Vec<u32> = df.map(|b| b.chunks_exact(4).map(|c| read_u32(c, 0)).collect()).unwrap_or_default();
             let n = rec.index_count as usize;
             // Any primitive kind may carry indices: `vI`+`uI` (both indexed), `vI` alone (uv and
-            // colour run per corner) or neither (everything sequential).
+            // colour run per corner), `uI` alone (the vertices run per corner, the uvs are indexed)
+            // or neither (everything sequential). Each array binds the slot its own tag names, at
+            // its own offset in the index area (0x44A363…0x44A384: per record 0x44A580 looks the
+            // tag up with 0x44A220 and stores `{count, area + offset}` there), so a lone `uI`
+            // indexes the uvs only. 132 shipped car primitives are of that shape (the 901's
+            // `Handle` at LOD 3, door / hood decals and far lamps of most models); read as a lone
+            // `vI` with no corners they ran their uvs per corner past the window (texel 0, 0).
             let ia = rec.index_area_offset;
-            let (vertex_indices, uv_indices) = match rec.index_arrays.len() {
-                2 => {
-                    let vi = bytes.get(ia..ia + n).ok_or(FormatError::Truncated { what: "CRP vertex indices", offset: pr.data_offset() + ia, needed: n })?;
-                    let ui = bytes.get(ia + n..ia + 2 * n).ok_or(FormatError::Truncated { what: "CRP uv indices", offset: pr.data_offset() + ia + n, needed: n })?;
-                    (vi.to_vec(), ui.to_vec())
-                }
-                1 => {
-                    let vi = bytes.get(ia..ia + n).ok_or(FormatError::Truncated { what: "CRP vertex indices", offset: pr.data_offset() + ia, needed: n })?;
-                    (vi.to_vec(), Vec::new())
-                }
-                _ => (Vec::new(), Vec::new()),
+            let array = |tag: &[u8; 2], what: &'static str| -> Result<Vec<u8>, FormatError> {
+                let Some(&(_, o)) = rec.index_arrays.iter().find(|(t, _)| t == tag) else { return Ok(Vec::new()) };
+                let s = ia + o as usize;
+                Ok(bytes.get(s..s + n).ok_or(FormatError::Truncated { what, offset: pr.data_offset() + s, needed: n })?.to_vec())
             };
+            let vertex_indices = array(tags::IV, "CRP vertex indices")?;
+            let uv_indices = array(tags::IU, "CRP uv indices")?;
             for (k, &i) in vertex_indices.iter().enumerate() {
                 if i as usize >= positions.len() {
                     return Err(FormatError::UnexpectedValue {
@@ -1101,13 +1118,13 @@ impl PrimitiveRecord {
             p += 8;
         }
         // With the usual `vI`+`uI` pair the `uI` offset is the index count (the two arrays are equally
-        // long). Some primitives carry **only** `vI`, and then the whole remaining index area is that
-        // one array, with the uv and colour streams running per corner instead of being indexed.
-        // the tags are stored reversed in the file, so the uv array reads back as `Iu`
-        let index_count = match index_arrays.iter().find(|(t, _)| t == tags::IU) {
-            Some((_, o)) => *o,
-            None if index_arrays.len() == 1 => (b.len() - p) as u32,
-            None => 0,
+        // long). Some primitives carry **only** `vI`, others **only** `uI`, and then the whole remaining
+        // index area is that one array (the other stream running per corner instead of being indexed).
+        // the tags are stored reversed in the file, so the arrays read back as `Iv` / `Iu`
+        let index_count = match (index_arrays.iter().any(|(t, _)| t == tags::IV), index_arrays.iter().find(|(t, _)| t == tags::IU)) {
+            (true, Some((_, o))) => *o,
+            _ if index_arrays.len() == 1 => (b.len() - p) as u32,
+            _ => 0,
         };
         Ok(Self {
             prim_type: u16_le(b, 0, "pr type")?,
@@ -1229,7 +1246,7 @@ mod constant_tests {
             (tags::WNDO, b"Wndo"),
         ];
         assert!(level.iter().all(|(a, b)| a == b));
-        let part: [(&[u8; 2], &[u8; 2]); 11] = [
+        let part: [(&[u8; 2], &[u8; 2]); 12] = [
             (tags::MT, b"mt"),
             (tags::SN, b"sn"),
             (tags::SF, b"sf"),
@@ -1240,6 +1257,7 @@ mod constant_tests {
             (tags::NM, b"nm"),
             (tags::UV, b"uv"),
             (tags::DF, b"df"),
+            (tags::IV, b"Iv"),
             (tags::IU, b"Iu"),
         ];
         assert!(part.iter().all(|(a, b)| a == b));

@@ -208,7 +208,7 @@ impl Core {
         if self.env.cube.as_ref().is_none_or(|c| c.size != size || c.format != format || c.near != near) {
             let array = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("refl faces"),
-                size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: if near { 2 * FACES } else { FACES } },
+                size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: gfx::array_layers(if near { 2 * FACES } else { FACES }, size, size) },
                 mip_level_count: crate::coat::MIPS,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,

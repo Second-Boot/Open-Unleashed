@@ -53,7 +53,7 @@ pub(super) fn rotated_local_box_aabb(lo: Vec3, hi: Vec3, tr: Mat4) -> (Vec3, Vec
 /// its placement: `None` when the article has no geometry at its lowest LOD or its `collideType` is
 /// neither `kCylinder` nor `kBox` (the callers then skip it, as before). `article` is the `.crp`
 /// index the prop carries.
-pub(super) fn build_prop(tags: &[(u32, Option<[u32; 2]>)], g: &nfs_formats::crp::ArticleGeometry, b: &nfs_formats::crp::Base, def: &nfs_formats::animdefs::AnimDef, tr: Mat4, article: usize) -> Option<nfs_physics::props::Prop> {
+pub(super) fn build_prop(tags: &[(u32, Option<[u32; 2]>)], library: &[usize], g: &nfs_formats::crp::ArticleGeometry, b: &nfs_formats::crp::Base, def: &nfs_formats::animdefs::AnimDef, tr: Mat4, article: usize) -> Option<nfs_physics::props::Prop> {
     use nfs_physics::props::{Breakable, Prop, PropShape, box_footprint};
     let lod = g.primitives.iter().map(|p| p.lod).min()?;
     let mut skipped = 0;
@@ -68,15 +68,16 @@ pub(super) fn build_prop(tags: &[(u32, Option<[u32; 2]>)], g: &nfs_formats::crp:
     // Base+0x14/+0x20 — `rotated_local_box_aabb`'s doc above), not the lowest-LOD vertex fold
     // this pass replaces; `local` still feeds `box_footprint` below, a separate field.
     let (mn, mx) = rotated_local_box_aabb(Vec3::from(b.bbox_min), Vec3::from(b.bbox_max), tr);
-    // 0x476380 finds each piece's `QuatGroup` among the instances by tag (0x478640 / 0x478670)
-    // and gives up at one whose `Anim` part is missing or has both words 0 (0x476501…0x47651F)
+    // 0x476380 finds each piece's `QuatGroup` among the library templates by tag (0x478640 /
+    // 0x478670) and gives up at one whose `Anim` part is missing or has both words 0
+    // (0x476501…0x47651F)
     let breakable = (!def.pieces.is_empty()).then(|| Breakable {
         bands: def.bands.clone(),
         band_pieces: def.band_pieces.clone(),
         resolved: def
             .pieces
             .iter()
-            .map(|(_, p)| first_by_tag(tags, group_tag(&p.quat_group)).and_then(|k| tags[k].1).is_some_and(|w| w != [0, 0]))
+            .map(|(_, p)| library_by_tag(tags, library, group_tag(&p.quat_group)).and_then(|k| tags[k].1).is_some_and(|w| w != [0, 0]))
             .collect(),
         started: std::cell::Cell::new(None),
         article,
@@ -130,6 +131,10 @@ pub fn track_props(track: &TrackAssets) -> Vec<nfs_physics::props::Prop> {
     let mut out = Vec::new();
     let Ok(arts) = track.crp.articles(&track.crp_data) else { return out };
     let tags = article_tags(track, &arts);
+    let library = library_templates(track, &arts);
+    // the vertex-frame characters 0x4772F0 starts at the load (`people.rs`): their record has the
+    // lead from then on, so 0x4767D0 answers 0 to every car — drive-through
+    let people: std::collections::HashSet<usize> = track_people(track).iter().map(|p| p.article).collect();
     for (index, a) in arts.iter().enumerate() {
         let Ok(g) = track.crp.article_geometry(&track.crp_data, a) else { continue };
         let Some(b) = g.base.as_ref() else { continue };
@@ -155,7 +160,15 @@ pub fn track_props(track: &TrackAssets) -> Vec<nfs_physics::props::Prop> {
         }
         let Some(def) = track.animdefs.lookup(b.tag_u32()) else { continue };
         let tr = g.transform.as_ref().map(Mat4::from_cols_array).unwrap_or(Mat4::IDENTITY);
-        out.extend(build_prop(&tags, &g, b, def, tr, index));
+        let prop = build_prop(&tags, &library, &g, b, def, tr, index);
+        // 0x4776B6: 0x476380(item, zero velocity 0x5BB2B0) at the load — the same start a hit at
+        // rest makes, on tick 0 (`gGameTick` is 0 at the load, `people.rs`)
+        if people.contains(&index)
+            && let Some(bk) = prop.as_ref().and_then(|p| p.breakable.as_ref())
+        {
+            bk.answer(0, Vec3::ZERO);
+        }
+        out.extend(prop);
     }
     out
 }
@@ -173,6 +186,7 @@ pub fn scene_props(track: &TrackAssets, geometry: &nfs_assets::track::TrackGeome
     let mut out = Vec::new();
     let Ok(arts) = track.crp.articles(&track.crp_data) else { return out };
     let tags = article_tags(track, &arts);
+    let library = library_templates(track, &arts);
     for inst in geometry.instances.iter().take(64) {
         let Some(art) = geometry.library.iter().find(|a| a.tag == inst.tag).or_else(|| geometry.library.first()) else { continue };
         let Some(a) = arts.get(art.index) else { continue };
@@ -188,7 +202,7 @@ pub fn scene_props(track: &TrackAssets, geometry: &nfs_assets::track::TrackGeome
         // the element's own placement, never the library article's `tr` ("The scene bundle's
         // items": `0x482BF1` stores the template record as identity/zero).
         let tr = inst.transform * Mat4::from_scale(inst.scale);
-        out.extend(build_prop(&tags, &g, b, def, tr, art.index));
+        out.extend(build_prop(&tags, &library, &g, b, def, tr, art.index));
     }
     out
 }
@@ -289,11 +303,6 @@ pub(super) fn article_tags(track: &TrackAssets, arts: &[nfs_formats::crp::Articl
             (tag, anim)
         })
         .collect()
-}
-
-/// 0x478640: the first instance whose tag is `tag` (a linear search, `-1` when none).
-pub(super) fn first_by_tag(tags: &[(u32, Option<[u32; 2]>)], tag: u32) -> Option<usize> {
-    tags.iter().position(|t| t.0 == tag)
 }
 
 /// A piece's group name as the parser keeps it: four characters upper-cased (0x5A262C at 0x47E8D7)

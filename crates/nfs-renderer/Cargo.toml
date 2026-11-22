@@ -12,7 +12,7 @@ glam.workspace = true
 bytemuck.workspace = true
 tracing.workspace = true
 anyhow.workspace = true
-winit.workspace = true
+nfs-window.workspace = true
 pollster.workspace = true
 # ENHANCEMENT E37: AMD FSR 3.1 temporal upscaling (vendored in third_party/, ported to wgpu 30)
 wgpu-ffx = { path = "../../third_party/wgpu-ffx" }
@@ -22,6 +22,12 @@ wgpu-ffx = { path = "../../third_party/wgpu-ffx" }
 objc2 = "0.6"
 objc2-metal = "0.3"
 objc2-metal-fx = "0.3"
+# PORT-DEVIATION D63 (the race panel): the drawables' presented handler (the version objc2 0.6 uses)
+block2 = "0.6"
+
+# PORT-DEVIATION D63 (the race panel): VK_GOOGLE_display_timing's past presentation timings (the ash wgpu-hal 30's Vulkan backend uses)
+[target.'cfg(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies]
+ash = "0.38"
 
 [dev-dependencies]
 # the WGSL test runs every composed shader through naga's front end and validator: the version and

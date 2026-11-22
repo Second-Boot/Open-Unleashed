@@ -159,6 +159,8 @@ impl App {
             return;
         }
         self.enh = e;
+        // ENHANCEMENT ENH-AUTO: the player chose (or looked at) a set: no measured choice replaces it any more
+        self.enh_auto_pending = false;
         // ENHANCEMENT ENH-LIVETEX: the twins the new levels need are checked from the next frame on
         self.enh_live_dirty = true;
         // ENHANCEMENT ENH-UPSCALER: the panel is generated from the set (settings rows of the chosen upscaler, inactive rows); when
@@ -225,7 +227,7 @@ impl App {
             r.recycle_released();
             // ENHANCEMENT ENH-LIVELEAK: what is resident after a pass, to see that a level change leaves nothing behind
             let st = r.resource_stats();
-            tracing::info!(ms = started.elapsed().as_millis() as u64, textures = st.textures, textures_live = st.textures_live, texture_kib = st.texture_bytes >> 10, meshes = st.meshes, meshes_live = st.meshes_live, mesh_kib = st.mesh_bytes >> 10, arena_kib = st.arena_bytes >> 10, materials = st.materials, "live twins resident (ENHANCEMENT ENH-LIVELEAK)");
+            tracing::info!(ms = started.elapsed().as_millis() as u64, textures = st.textures, textures_live = st.textures_live, texture_kib = st.texture_bytes >> 10, meshes = st.meshes, meshes_live = st.meshes_live, mesh_kib = st.mesh_bytes >> 10, arena_kib = st.arena_bytes >> 10, materials = st.materials, "live twins resident");
         }
         self.renderer = Some(r);
     }
@@ -284,14 +286,17 @@ impl App {
 
     /// A release on a button of the «Улучшения» panel (`callback_at`, the panel is not in `controls()`):
     /// «по умолчанию», «как в оригинале», or the page button `ENHPAGE<n>` (1-based), which makes the
-    /// panel's content page `n` (`LayoutScreen::swap_panel`).
-    pub(crate) fn enh_panel_callback(&mut self, cb: &str) {
+    /// panel's content page `n` (`LayoutScreen::swap_panel`); «авто» measures at once on its reference scene
+    /// (`enh_auto_reference`, which needs the event loop for the race load).
+    pub(crate) fn enh_panel_callback(&mut self, cb: &str, event_loop: &LoopCtl) {
         if cb == enhanced::CB_ORIGINAL {
             self.enh_all_original();
         } else if cb == enhanced::CB_DEFAULTS {
             self.enh_all_defaults();
         } else if cb == enhanced::CB_LITE {
             self.enh_all_lite();
+        } else if cb == enhanced::CB_AUTO {
+            self.enh_auto_reference(event_loop);
         } else if let Some(page) = cb.strip_prefix(enhanced::CB_PAGE).and_then(|n| n.parse::<usize>().ok()) {
             let file = enhanced::page_name(page.saturating_sub(1));
             if let (Some(l), Some(r)) = (self.fe.layout_preview.as_mut(), self.renderer.as_mut()) {
@@ -310,6 +315,7 @@ impl App {
     pub(crate) fn enh_all_lite(&mut self) {
         self.enh_apply(Enhancements::lite());
     }
+
 
     /// The menu's «по умолчанию»: every entry at its default level.
     pub(crate) fn enh_all_defaults(&mut self) {

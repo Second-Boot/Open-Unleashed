@@ -154,7 +154,7 @@ pub(super) fn tag_decals_under_casters(
             }
         }
     }
-    tracing::info!(decals = total, with_caster = tagged, "track sh80 decals (ENHANCEMENT ENH-DBLSH)");
+    tracing::info!(decals = total, with_caster = tagged, "track sh80 decals (shadow casters)");
 }
 
 /// ENHANCEMENT E44: the lighthouse beams (animated translucent sheets) and the draw items that are their boxes.

@@ -57,6 +57,8 @@ pub(super) struct Lens {
     /// the surface carries `COPY_SRC`, so the lens flare's frame read-back can copy from it
     /// ([`Core::set_lens_enabled`])
     pub(super) enabled: bool,
+    /// the surface offers `COPY_SRC` at all (not every one does: the OpenGL backend's offers `COLOR_TARGET` alone)
+    pub(super) surface_copy: bool,
     /// read-backs issued and not yet collected, oldest first
     pub(super) pending: Vec<LensPending>,
     /// read-backs collected, for the front to hand to the game

@@ -301,12 +301,14 @@ impl App {
     /// `click:x,y` token of `NFS_FE_KEYS`, which runs in order with the `keys:` around it).
     pub(crate) fn fe_scripted_click(&mut self, x: f32, y: f32, event_loop: &LoopCtl) {
         self.fe.cursor = Some((x, y));
+        // a screen still going out gives way first (FE-OUTTRANS, `fe_settle_outs`)
+        self.fe_settle_outs();
         if let Some(l) = self.fe.layout_preview.as_mut() {
             l.script_cursor(Some((x, y)));
-            // let any transition finish and the hover settle, as a player's pointer would have
-            for _ in 0..60 {
-                l.advance_transition(16);
-            }
+        }
+        // let any transition finish and the hover settle, as a player's pointer would have
+        for _ in 0..60 {
+            self.fe_layers_tick(16);
         }
         let before = self.fe.layout_preview.as_ref().map(|l| (l.hovered(), l.open_combo(), l.combo_row_at(x, y)));
         self.fe_left_button(event_loop, true);
@@ -314,9 +316,7 @@ impl App {
         let after = self.fe.layout_preview.as_ref().map(|l| (l.hovered(), l.open_combo()));
         tracing::info!(x, y, ?before, ?after, open = ?self.fe.layout_open_combo, "NFS_FE_CLICKS click");
         for _ in 0..4 {
-            if let Some(l) = self.fe.layout_preview.as_mut() {
-                l.advance_transition(16);
-            }
+            self.fe_layers_tick(16);
         }
     }
 
@@ -567,6 +567,8 @@ pub(crate) enum ScriptedHudKey {
     /// test glue for the network pad bytes (`NFS_HUD_KEYS`'s `horn` / `hornoff` / `reset`): a button pressed /
     /// released on that tick
     Pad(nfs_input::Action, bool),
+    /// **TEST GLUE** (`ptr<x>/<y>`): the pointer moved to that point of the race HUD's 640 × 480 space
+    Pointer(f32, f32),
 }
 
 impl App {
@@ -1256,6 +1258,12 @@ impl App {
     }
 }
 
+/// **TEST GLUE**: `ptr<x>/<y>` (`NFS_HUD_KEYS`, `NFS_RACE_KEYS`), a point of the race HUD's 640 × 480 space.
+pub(crate) fn parse_pointer(tok: &str) -> Option<(f32, f32)> {
+    let (x, y) = tok.strip_prefix("ptr")?.split_once('/')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
 /// The `NFS_HUD_KEYS` script, `tick:key,…` (moved here from `main`'s constructor so that a
 /// scripted session, `NFS_AUTOTEST_RACES`, can arm it again for every race: `App::rearm_hud_keys`).
 pub(crate) fn parse_hud_keys(s: &str) -> Vec<(u64, ScriptedHudKey)> {
@@ -1282,6 +1290,11 @@ pub(crate) fn parse_hud_keys(s: &str) -> Vec<(u64, ScriptedHudKey)> {
                 "horn" => ScriptedHudKey::Pad(nfs_input::Action::Horn, true),
                 "hornoff" => ScriptedHudKey::Pad(nfs_input::Action::Horn, false),
                 "reset" => ScriptedHudKey::Pad(nfs_input::Action::Reset, true),
+                // test glue: the pointer moved there (the race pointer's stills)
+                k if k.starts_with("ptr") => {
+                    let (x, y) = parse_pointer(k)?;
+                    ScriptedHudKey::Pointer(x, y)
+                }
                 _ => return None,
             };
             Some((t.trim().parse().ok()?, a))

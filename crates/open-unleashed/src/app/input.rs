@@ -40,7 +40,7 @@ impl App {
         let sel = self.fe.layout_sel.min(controls.len() - 1);
         match key {
             // the arrows and the pad's keys never get here: `pad_menu_key` took them (D54)
-            MenuKey::Up | MenuKey::Down | MenuKey::Play | MenuKey::Options | MenuKey::Quit | MenuKey::TabPrev | MenuKey::TabNext => {}
+            MenuKey::Up | MenuKey::Down | MenuKey::Play | MenuKey::Options | MenuKey::Quit | MenuKey::TabPrev | MenuKey::TabNext | MenuKey::PageUp | MenuKey::PageDown | MenuKey::ScrollUp | MenuKey::ScrollDown => {}
             // A key reaches **no combo** (`controls.md` §4.171.8, CONFIRMED). A key is a type-2
             // event; 0x5289B0 hands it to the capture or the widget under the pointer, whose
             // slot 3 0x525F80 sends type 2 to slot 4, and `FeComboBox`'s (0x5B5C24 + 0x10) and
@@ -188,6 +188,15 @@ impl App {
                     let default_colour = default_paint_colour(&self.fe_car_catalog());
                     if let Some(m) = self.fe.menu.as_mut() {
                         m.reset_track_rows(default_colour);
+                    }
+                    // the car row's reset is `zMergedList.Car` slot 0x2C(0) (0x510C75…0x510C92; 0x510CE5, 0x510D55), and
+                    // 0x4F49F0 hands a row inside list A to `OwnedCars.Car`'s own SetSelection (0x4F4A09…0x4F4A0F): with
+                    // a garage that is **garage car 0**, not the one picked before (measured on the
+                    // running original with a 25-car save)
+                    if let Some(&first) = self.owned_list().first()
+                        && let Some(c) = self.career.as_mut()
+                    {
+                        c.car_sel = first;
                     }
                 }
                 // each `SETTYPE*` first writes `Game.GameType` through the accessor's slot 0x2C —
@@ -1313,7 +1322,7 @@ impl App {
             if !down
                 && let Some(cb) = self.fe.layout_preview.as_ref().and_then(|l| l.callback_at(hit)).filter(|cb| cb.starts_with("ENH"))
             {
-                self.enh_panel_callback(&cb);
+                self.enh_panel_callback(&cb, event_loop);
                 return;
             }
             let controls = self.fe.layout_preview.as_ref().map(|l| l.controls()).unwrap_or_default();

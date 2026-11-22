@@ -8,7 +8,7 @@
 //! finished or left, or the frames are used up. It writes a JSON report: per human the tick the car finished at (as `0xB7` would
 //! send it: the tick less the 448-tick countdown, 0x4168A9), the state hash of every 64th tick and the run's time.
 //!
-//! **Headless** (the default of `--resim`; `NFS_RESIM_GPU=1` brings back the windowed scripted run): no winit event loop, no window and
+//! **Headless** (the default of `--resim`; `NFS_RESIM_GPU=1` brings back the windowed scripted run): no SDL video or event loop, no window and
 //! no GPU device are made -- the server's Linux box has no display server, GPU or sound card. [`App::run_headless`] builds the race
 //! with [`nfs_renderer::Renderer::headless`] (the same uploads' bookkeeping, nothing drawn) through the very `start_race` and
 //! `run_scripted_race` a windowed run takes; the simulation never reads a pixel, a window or a device, only the counts and the size the

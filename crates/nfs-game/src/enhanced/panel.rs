@@ -16,8 +16,10 @@ const ROW_STEP: i32 = 18;
 const COL_DX: [i32; COLS] = [137];
 /// The buttons under the rows.
 const BTN_Y: i32 = 424;
-/// Four buttons (defaults, light, as in the original, the page button), 126 wide, in the glinty lines' 57..583.
-const BTN_XS: [i32; 4] = [57, 189, 321, 453];
+/// Five buttons (defaults, light, as in the original, auto — ENH-AUTO — and the page button), [`BTN_W`] wide, in the glinty
+/// lines' 57..583 (`enhancements.lay` places the first four at the same x).
+const BTN_XS: [i32; 5] = [57, 163, 269, 375, 481];
+const BTN_W: i32 = 100;
 /// A group header's colour (ARGB), and an inactive row's caption colour.
 const HEADER_COLOR: &str = "0xff7a2a00";
 /// The gap between a caption's right end and the end of the fade bar behind it .
@@ -362,8 +364,8 @@ pub fn generated_rows_in(state: &Enhancements, page: usize) -> String {
         let (next, caption) = if page + 1 < n_pages { (page + 2, STR_MORE) } else { (1, STR_FIRST) };
         let _ = write!(
             out,
-            "\n[section.{s}]\nid=NFS5.GOTOBUTTON\nname=ID_ENHMOREBUTTON\nstate=normal\npos={x},{BTN_Y}\nstringID={caption}\ndestination=\nstemleftheight=0\nstemrightheight=0\noffset=0\ncallback={CB_PAGE}{next}\ntranson=FADE\ntransoff=SAME\nwidth=126\nheight=16\nmedium=4\ndropshadow=2\nmaincolor=0x00000000\nhovercolor=0x00000000\ndisabledcolor=0x30FF0000\nglintybox=1\n",
-            x = BTN_XS[3]
+            "\n[section.{s}]\nid=NFS5.GOTOBUTTON\nname=ID_ENHMOREBUTTON\nstate=normal\npos={x},{BTN_Y}\nstringID={caption}\ndestination=\nstemleftheight=0\nstemrightheight=0\noffset=0\ncallback={CB_PAGE}{next}\ntranson=FADE\ntransoff=SAME\nwidth={BTN_W}\nheight=16\nmedium=4\ndropshadow=2\nmaincolor=0x00000000\nhovercolor=0x00000000\ndisabledcolor=0x30FF0000\nglintybox=1\n",
+            x = BTN_XS[4]
         );
     }
     out

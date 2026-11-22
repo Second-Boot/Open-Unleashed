@@ -587,6 +587,16 @@ impl Hud {
         (HUD_REF_W / 2.0 - bw / 2.0, HUD_REF_H / 2.0 + (BILLBOARD.3 / 2.0).trunc() - 4.0 * bh)
     }
 
+    /// **The race pointer** `[0x60CA7C]` (0x4258DB…0x4258F2): `setPos` 0x423AF0 at the pointer's
+    /// whole pixels (0x5372A0(6) `+4` / `+8`) with the visual's `+0x108` clear — the quad's top-left
+    /// corner is the pointer itself, no centring — 32 × 32 (`[0x5B2BE8]`/`[0x5B2BEC]`), corners white
+    /// (`+0x5C…+0x68` = −1, 0x422E7A…0x422E83), the file's whole picture.
+    pub(crate) fn race_pointer(&self, out: &mut Vec<Sprite>, aspect: f32, (x, y): (f32, f32)) {
+        let Some(tex) = self.pointer else { return };
+        let (pos, size) = Self::place(aspect, x.floor(), y.floor(), 32.0, 32.0);
+        out.push(Sprite { texture: tex, pos, size, uv_min: [0.0, 0.0], uv_max: [1.0, 1.0], color: [1.0; 4], rotation: 0.0, pivot: [0.5, 0.5], tri: None, corner_colors: None, depth: None });
+    }
+
     /// `HButtonVisual`'s hover test (0x41B376…0x41B3B8): the pointer 0x5372A0(6) — whole pixels,
     /// `fild` — **strictly** inside the box `+0x14`/`+0x18` … `+0x24`/`+0x48`, i.e. `(x, y)` to
     /// `(x + 142, y + 19)`. Its answer is `+0x100`.

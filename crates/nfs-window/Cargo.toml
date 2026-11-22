@@ -1,0 +1,15 @@
+[package]
+name = "nfs-window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The window, its event loop and the keyboard / mouse / text input on SDL3 (video subsystem), with the raw window handles wgpu draws through"
+
+[dependencies]
+sdl3-sys.workspace = true
+raw-window-handle = "0.6"
+tracing.workspace = true
+
+# the NSWindow's content view for the wgpu surface, the scripted run's activation policy (the version wgpu-hal 30 / the renderer use)
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", features = ["exception"] }

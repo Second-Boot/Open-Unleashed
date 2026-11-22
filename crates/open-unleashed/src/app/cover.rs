@@ -41,7 +41,7 @@ impl App {
             if let (Some(w), Some(t)) = (self.world.as_ref(), self.slices.as_ref()) {
                 out = build(w, &t.slices);
             }
-            tracing::info!(boxes = out.len(), "covered stretches (ENHANCEMENT E9 ENH-TUNPOOL)");
+            tracing::info!(boxes = out.len(), "covered stretches (ENHANCEMENT E9)");
             self.ambient.cover = Some(Arc::new(out));
         }
         self.ambient.cover.clone().unwrap_or_default()
@@ -98,7 +98,7 @@ fn build(w: &nfs_game::world::TrackWorld, slices: &[nfs_game::race::Slice]) -> V
             cum[k - i] = cum[k - i - 1] + gap(k - 1, k);
         }
         let (t0, t1) = (-half(i), cum[j - i] + half(j));
-        tracing::debug!(first = i, last = j, length = t1 - t0, "covered run (ENHANCEMENT E9 ENH-TUNPOOL)");
+        tracing::debug!(first = i, last = j, length = t1 - t0, "covered run (ENHANCEMENT E9)");
         let ramp = |t: f32| (t - t0).min(t1 - t) / RAMP;
         for k in i..=j {
             let s = &slices[k];

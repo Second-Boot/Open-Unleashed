@@ -86,8 +86,9 @@ pub enum Button {
 /// The port's own `Gamepads` state (the SDL context lives in [`Devices`]).
 pub struct Gamepads {
     devices: Option<Devices>,
-    /// the left stick's X / Y past [`MENU_STICK`] at the last motion event (the front end's keys)
-    stick_latch: [bool; 2],
+    /// the left stick's X / Y, the right stick's Y past [`MENU_STICK`] and the left / right trigger past
+    /// [`MENU_TRIGGER`] at the last motion event (the front end's keys)
+    stick_latch: [bool; 5],
     /// the held direction / shoulder key of the front end's pad scheme (PAD-SLIDERS)
     menu_hold: crate::MenuHold,
     rumbler: crate::ff::Rumbler,
@@ -142,9 +143,9 @@ impl Drop for Device {
     }
 }
 
-/// The SDL context with only the joystick / gamepad (and, if it starts, haptic) subsystems — no video,
-/// so no window and no focus change — and the devices it has opened, in connection order. Everything
-/// runs on the thread that created it (the game's main thread).
+/// The SDL joystick / gamepad (and, if it starts, haptic) subsystems — the window's video subsystem is
+/// `nfs-window`'s — and the devices they have opened, in connection order. Everything runs on the thread
+/// that created it (the game's main thread).
 pub struct Devices {
     list: Vec<Device>,
     haptic: bool,
@@ -375,22 +376,25 @@ impl Gamepads {
                 None
             }
         };
-        Self { devices, stick_latch: [false; 2], menu_hold: Default::default(), rumbler: Default::default(), rumble_test: None, records_buf: Vec::new(), haptic_armed: false, ff_hotplug: false, pad_hotplug: false, last_pad: None }
+        Self { devices, stick_latch: [false; 5], menu_hold: Default::default(), rumbler: Default::default(), rumble_test: None, records_buf: Vec::new(), haptic_armed: false, ff_hotplug: false, pad_hotplug: false, last_pad: None }
     }
 
     /// TOOLING (the server's headless re-simulation): no device layer at all, as on a machine where SDL's joystick support is
     /// unavailable ([`Self::new`] after a failure) - nothing is opened, no thread started.
     pub fn none() -> Self {
-        Self { devices: None, last_pad: None, stick_latch: [false; 2], menu_hold: Default::default(), rumbler: Default::default(), rumble_test: None, records_buf: Vec::new(), haptic_armed: false, ff_hotplug: false, pad_hotplug: false }
+        Self { devices: None, last_pad: None, stick_latch: [false; 5], menu_hold: Default::default(), rumbler: Default::default(), rumble_test: None, records_buf: Vec::new(), haptic_armed: false, ff_hotplug: false, pad_hotplug: false }
     }
 
-    /// PLATFORM GLUE (macOS): move SDL's event pump out of winit's handler into a run-loop observer
-    /// (see [`crate::runloop_pump`]). Call once on the main thread from the application; a no-op
-    /// without joystick support and on Windows / Linux.
-    pub fn pump_outside_handler(&mut self) {
-        #[cfg(target_os = "macos")]
-        if self.devices.is_some() && !crate::runloop_pump::install() {
-            tracing::warn!("run-loop observer for SDL's pump not installed: SDL is pumped inside the frame");
+    /// PLATFORM GLUE: the application's event loop pumps SDL and hands the pads' events over ([`Self::feed`]) from now
+    /// on; [`Self::poll`] then never pumps SDL itself, which would take the window's events. Call once on the main thread.
+    pub fn events_from_loop(&mut self) {
+        crate::sdl_queue::set_fed();
+    }
+
+    /// One SDL event that is not the window's, from the application's loop (in SDL's order), for the next [`Self::poll`].
+    pub fn feed(&mut self, ev: &SDL_Event) {
+        if self.devices.is_some() {
+            crate::sdl_queue::push(*ev);
         }
     }
 
@@ -437,22 +441,12 @@ impl Gamepads {
     /// navigation keys stay the port's own (PORT-DEVIATION D10).
     pub fn poll(&mut self, input: &mut InputState) {
         let Some(d) = self.devices.as_mut() else { return };
-        // macOS: SDL's pump runs the main run loop (see `runloop_pump`), so the app installs a run-loop
-        // observer that pumps outside winit's handler and parks the events; without one (tools, tests)
-        // the pump runs here. Elsewhere SDL is pumped here, as always.
-        #[cfg(target_os = "macos")]
-        let next_event = {
-            if !crate::runloop_pump::installed() {
-                crate::runloop_pump::pump();
-            }
-            crate::runloop_pump::next
-        };
-        #[cfg(not(target_os = "macos"))]
-        let next_event = || {
-            let mut ev = SDL_Event::default();
-            // SAFETY: SDL_PollEvent fills `ev`
-            unsafe { SDL_PollEvent(&mut ev) }.then_some(ev)
-        };
+        // the application's loop pumps SDL and parks the pads' events (`feed`); a program without it (the tools, the
+        // tests) pumps here
+        if !crate::sdl_queue::fed() {
+            crate::sdl_queue::pump();
+        }
+        let next_event = crate::sdl_queue::next;
         // SAFETY (below): each arm reads the union member its type names
         while let Some(ev) = next_event() {
             let ty = SDL_EventType(unsafe { ev.r#type });
@@ -500,15 +494,23 @@ impl Gamepads {
                     continue;
                 }
                 let axis = SDL_GamepadAxis(i32::from(a.axis));
-                let (i, neg, pos) = if axis == SDL_GAMEPAD_AXIS_LEFTX {
-                    (0, crate::MenuNav::Left, crate::MenuNav::Right)
+                // ISS8-LISTPAGE (D54): the right stick's Y is the lists' fast scroll, the triggers their page up / down
+                // (a trigger runs 0…1, so its "negative" key never comes)
+                let (i, neg, pos, past) = if axis == SDL_GAMEPAD_AXIS_LEFTX {
+                    (0, crate::MenuNav::Left, crate::MenuNav::Right, MENU_STICK)
                 } else if axis == SDL_GAMEPAD_AXIS_LEFTY {
-                    (1, crate::MenuNav::Up, crate::MenuNav::Down)
+                    (1, crate::MenuNav::Up, crate::MenuNav::Down, MENU_STICK)
+                } else if axis == SDL_GAMEPAD_AXIS_RIGHTY {
+                    (2, crate::MenuNav::ScrollUp, crate::MenuNav::ScrollDown, MENU_STICK)
+                } else if axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER {
+                    (3, crate::MenuNav::PageUp, crate::MenuNav::PageUp, MENU_TRIGGER)
+                } else if axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER {
+                    (4, crate::MenuNav::PageDown, crate::MenuNav::PageDown, MENU_TRIGGER)
                 } else {
                     continue;
                 };
                 let v = unit(a.value);
-                let now = v.abs() > MENU_STICK;
+                let now = v.abs() > past;
                 if now {
                     self.last_pad = Some(a.which);
                 }
@@ -578,8 +580,10 @@ pub fn pad_kind_of(ty: SDL_GamepadType, south: SDL_GamepadButtonLabel) -> PadKin
     }
 }
 
-/// The left stick's travel past which the front end takes a direction key (D10).
+/// The left stick's travel past which the front end takes a direction key (D10); the right stick's scroll too (D54).
 const MENU_STICK: f32 = 0.6;
+/// A trigger's travel past which the front end takes a page key (ISS8-LISTPAGE, D54).
+const MENU_TRIGGER: f32 = 0.5;
 
 /// A standard pad's button as a front-end key (PORT-DEVIATION D10; the original's front end reads
 /// no pad, `RE/notes/controls.md` §4.169.5): the d-pad moves, A (the port's `South`) selects, B

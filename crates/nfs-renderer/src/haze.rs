@@ -98,14 +98,17 @@ impl Haze {
     pub fn air(&self, level: u8) -> (f32, f32) {
         // subtle: half the tunnel's own air (checked by eye: the tunnel was too strong)
         let tk = if level >= 2 { 1.0 } else { SUBTLE_TUNNEL };
-        let fog = (self.fog * FOG_SCALE).min(FOG_MAX);
+        // ISS9-HEADLIGHT: on an open road the fog's share has its own, lower cap (`OPEN_FOG_MAX`); under cover the old one, ramped
+        // with the covered value (the tunnels' factors below were tuned on it)
+        let cover = self.cover.clamp(0.0, 1.0);
+        let fog = (self.fog * FOG_SCALE).min(OPEN_FOG_MAX + (FOG_MAX - OPEN_FOG_MAX) * cover);
         let rain = RAIN_AIR * self.wet.clamp(0.0, 1.0);
-        let tunnel = self.cover.clamp(0.0, 1.0) * tk;
-        let beam = ((fog + rain + TUNNEL_BEAM_AIR * tunnel) * self.dark.max(self.cover.clamp(0.0, 1.0))).min(BEAM_AIR_MAX);
+        let tunnel = cover * tk;
+        let beam = ((fog + rain + TUNNEL_BEAM_AIR * tunnel) * self.dark.max(cover)).min(BEAM_AIR_MAX);
         // a covered stretch keeps only a part of that, ramped with the covered value: DAY_TUNNEL_AIR on a day track,
         // NIGHT_TUNNEL_AIR on a night one (MONACO-TUNNEL: the hot spot hid the road)
         let kept = if self.day { DAY_TUNNEL_AIR } else { NIGHT_TUNNEL_AIR };
-        let beam = beam * (1.0 - self.cover.clamp(0.0, 1.0) * (1.0 - kept));
+        let beam = beam * (1.0 - cover * (1.0 - kept));
         let lamp = TUNNEL_LAMP_AIR * tunnel + 0.5 * (fog + rain) * self.dark;
         (beam, lamp)
     }
@@ -121,6 +124,15 @@ const SUBTLE_GAIN: f32 = 0.6;
 /// wetness, the tunnel's own air for the beams and for the lamps' glow, the beams' cap; the subtle level's share of the tunnel.
 const FOG_SCALE: f32 = 8.0;
 const FOG_MAX: f32 = 0.03;
+/// ENHANCEMENT E36 (ISS9-HEADLIGHT, GitHub #9): the fog share's cap on an OPEN road. Alps' snowy night stretch (slices past the
+/// second tunnel: scene fog 0.0083, sky dark 0.79, `NFS_HAZE_LOG`) put the beams' air at the 0.03 cap, 0.024 - more than
+/// the autobahn rain's (0.02 x wet x dark) and five times what HAZE-TUNNEL left in a tunnel. Seen end-on from the chase camera
+/// the whole 3..72 m beam lies on the patch of screen ahead of the car, and every pixel looking past it (the village's houses,
+/// a sign, the trees beyond 72 m) takes the whole beam's glow: a bright disc that reads as an overlay, not as light on the road.
+/// Capped here: the patch ahead (x 0.34-0.66, y 0.32-0.63 of a 1920 x 1080 chase still, alps 901, lamps on, tick 11392) mean luma
+/// E36 off 71.4, before 82.9 (p90 136), 0.015 78.2, **0.01 76.2 (p90 112)**, 0.006 74.5. APPROXIMATION: by those stills (a faint
+/// glow ahead stays; `RE/notes/ENHANCEMENTS.md` E36 ISS9-HEADLIGHT).
+const OPEN_FOG_MAX: f32 = 0.01;
 const RAIN_AIR: f32 = 0.02;
 const TUNNEL_BEAM_AIR: f32 = 0.015;
 const TUNNEL_LAMP_AIR: f32 = 0.010;
@@ -292,6 +304,9 @@ mod tests {
         let rain = Haze { fog: 0.001, wet: 1.0, dark: 0.78, ..Haze::default() };
         assert_eq!(rain.air(2), Haze { day: true, ..rain }.air(2));
         assert!((rain.air(2).0 - (0.008 + 0.02) * 0.78).abs() < 1e-6);
+        // ISS9-HEADLIGHT: alps' snowy night stretch (fog 0.0083, dark 0.79) on the open road: the fog share at OPEN_FOG_MAX
+        let alps_snow = Haze { fog: 0.0083, dark: 0.79, day: true, ..Haze::default() };
+        assert!((alps_snow.air(2).0 - OPEN_FOG_MAX * 0.79).abs() < 1e-6);
         // half way into the tunnel: half way between (the scale ramps with the covered value)
         let half = Haze { cover: 0.5, ..monaco };
         let unscaled = (0.015 * 0.5) * 1.0;
