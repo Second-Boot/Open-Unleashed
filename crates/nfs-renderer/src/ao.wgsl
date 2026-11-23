@@ -254,3 +254,29 @@ fn fs_apply_ms(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     return multiplier(up_vis(px, zc), zc);
 }
+
+// E14-PERF, the folded apply (drawn inside the pass of the blended stage, whose depth attachment the multisampled depth is): the
+// same test as `fs_apply_ms` from the farthest sample alone (`t_far`, written with the nearest by the depth conversion). The view
+// depth grows with the raw depth, so the farthest sample fails the test exactly when any sample does.
+@group(0) @binding(4) var t_far: texture_2d<f32>;
+
+@fragment
+fn fs_apply_fold(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(pos.xy);
+    let zc = load_z(px);
+    let ds = textureLoad(t_far, px, 0).r;
+    if ds >= SKY || abs(view_z(ds) - zc) > SAME_SURFACE_REL * zc + SAME_SURFACE_ABS {
+        return vec4<f32>(1.0);
+    }
+    return multiplier(up_vis(px, zc), zc);
+}
+
+// E14-PERF, the bounded fold: the full-screen triangle at the raw depth of the fade's end (`linear_z` inverted, a hair beyond),
+// tested `greater`: only the samples nearer than that are shaded (the multiplier is 1 beyond it)
+@vertex
+fn vs_fold(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let q = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    let z = p.ao.w * 1.001;
+    let d = clamp(p.cam.w * (z - p.cam.z) / (z * (p.cam.w - p.cam.z)), 0.0, 1.0);
+    return vec4<f32>(q * 2.0 - 1.0, d, 1.0);
+}

@@ -1016,7 +1016,7 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, floor_: f32) -> vec4<f32> {
 const LAMP_SHADOW_MIN_LIGHT: f32 = 0.03;
 
 // ENHANCEMENT E47: how much of lamp slot `k`'s light (the lamp at `lamp`) reaches `world` (0 shadowed .. 1 lit), mixed toward 1 by the
-// slot's strength: the slot's perspective map (`persp_coord`), E15's 3 x 3 grid with its four-tap early-out. Outside the frustum
+// slot's strength: the slot's perspective map (`persp_coord`), four corner compares (E47-LOOKUP). Outside the frustum
 // nothing is shadowed (it holds every caster's cone).
 fn lamp_visibility(k: i32, lamp: vec3<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
     let info = lamps.sinfo[k];
@@ -1028,12 +1028,10 @@ fn lamp_visibility(k: i32, lamp: vec3<f32>, world: vec3<f32>, n: vec3<f32>) -> f
         return 1.0;
     }
     let st = lamps.params.w;
-    var sum = pcf_corners(t_lamp_shadow, k, q.xy, st, q.z);
-    if taps_agree(sum) {
-        sum = sum * 0.25;
-    } else {
-        sum = pcf_cross(sum, t_lamp_shadow, k, q.xy, st, q.z) / GRID_TAPS;
-    }
+    // ENHANCEMENT E47 (E47-LOOKUP): the four corners' hardware-bilinear compares alone, no 3 x 3 cross at a shadow's edge: the lookup at
+    // every lit fragment of a slot's frustum is E47's whole cost, and the cross's taps and branch were -0.25..-0.35 ms of it at
+    // 2560 x 1600 for at most 4 / 255 along the edges, no visible change still or moving (`RE/notes/ENHANCEMENTS.md` E47-LOOKUP)
+    let sum = pcf_corners(t_lamp_shadow, k, q.xy, st, q.z) * 0.25;
     return mix(1.0, persp_visibility(sum, q.w), info.w);
 }
 
@@ -1419,6 +1417,53 @@ fn near_env(p: vec3<f32>, r: vec3<f32>, lod: f32, own: bool) -> vec3<f32> {
     return near_env4(p, r, lod, own).rgb;
 }
 
+// ENHANCEMENT E49 (REFL-DEPTH; TEST GLUE `NFS_REFL_DEPTH=0` = without): `globals.near_eye[0..6].w` when the distance layers are in
+// (`gpu/fill.rs` `NEAR_EYE_DIST`); the fixed-point steps of `near_hit`; where a ray into the sky is taken to end (m: the faces'
+// eyes, metres apart, then read the same direction to 1e-4 rad); the steps' last relative change past which the hit is a
+// disocclusion (the stale face shows something else there) and the lookup stays the plain one. APPROXIMATION: the step count and
+// the tolerance by eye (coastal at 160 km/h, the rock wall 3-5 m off).
+const NEAR_EYE_DIST: f32 = 2.0;
+const DIST_STEPS: i32 = 3;
+const DIST_SKY: f32 = 10000.0;
+const DIST_TOL: f32 = 0.15;
+
+// ENHANCEMENT E49 (REFL-DEPTH): the distance from face `face`'s eye along the unit direction `v` to what the face shows there (its
+// distance layer's view depth along the face's axis, nearest texel; 0 = the sky)
+fn near_dist(v: vec3<f32>, face: i32) -> f32 {
+    let n = vec2<i32>(textureDimensions(t_refl, 0));
+    let px = clamp(vec2<i32>(face_uv(v, face) * vec2<f32>(n)), vec2<i32>(0), n - 1);
+    let z = textureLoad(t_refl, px, face + i32(NEAR_DIST_LAYER), 0).r;
+    return z / max(dot(v, face_fwd(face)), MIN_DIV);
+}
+
+// ENHANCEMENT E49 (REFL-DEPTH): the point the ray from `p` along `r` hits in the faces' distances, `.w` 1 when it converged. Szirmay-Kalos
+// et al.'s distance-impostor iteration ("Approximate Ray-Tracing on the GPU with Distance Impostors", 2005): from a guess `t` (the
+// distance the ray's own face shows along `r`), the point `h = p + r t` is looked up from the eye of the face that sees it, and `t`
+// becomes the ray's exit from the sphere of that distance round that eye; a fixed `DIST_STEPS`. Each face keeps its own eye, so a
+// face drawn frames ago is read where the car's displacement since then moved its picture. 1 + `DIST_STEPS` texel loads.
+fn near_hit(p: vec3<f32>, r: vec3<f32>) -> vec4<f32> {
+    let rn = normalize(r);
+    let s0 = near_dist(rn, face_of(rn));
+    var t = select(DIST_SKY, s0, s0 > 0.0);
+    var change = 0.0;
+    for (var i = 0; i < DIST_STEPS; i++) {
+        let h = p + rn * t;
+        let f = face_of(h - globals.near_eye[face_of(h - globals.near_eye[6].xyz)].xyz);
+        let e = globals.near_eye[f].xyz;
+        let s = near_dist(normalize(h - e + rn * RAY_NUDGE), f);
+        var tn = DIST_SKY;
+        if s > 0.0 {
+            let q = p - e;
+            let b = dot(q, rn);
+            let disc = b * b - (dot(q, q) - s * s);
+            tn = select(s, sqrt(max(disc, 0.0)) - b, disc >= 0.0);
+        }
+        change = abs(tn - t) / max(min(tn, t), MIN_RAY);
+        t = tn;
+    }
+    return vec4<f32>(p + rn * t, select(0.0, 1.0, change < DIST_TOL));
+}
+
 // ENHANCEMENT E49: `near_env` with the faces' alpha — NEAR-REFL2: the share of drawn geometry (not sky) in the lobe, the mask of
 // `gpu/refl.rs` `near_mask` filtered with the colour (`coat.wgsl`)
 fn near_env4(p: vec3<f32>, r: vec3<f32>, lod: f32, own: bool) -> vec4<f32> {
@@ -1442,7 +1487,23 @@ fn near_env4(p: vec3<f32>, r: vec3<f32>, lod: f32, own: bool) -> vec4<f32> {
             w = 0.0;
         }
     }
-    let face = face_of(mix(r, normalize(hit - globals.near_eye[6].xyz + r * RAY_NUDGE), w));
+    // ENHANCEMENT E49 (REFL-DEPTH): the player's coat, outside a covered box's full weight, finds
+    // the reflected point in the faces' own distances (`near_hit`) and reads each face toward it from the eye that face was drawn
+    // from; a ray into the sky or a disagreeing hit (a disocclusion) keeps the lookup before it
+    var dist_hit = false;
+    if own && globals.near.y > 0.5 && globals.near_eye[0].w > NEAR_EYE_DIST - 0.5 && w < 1.0 {
+        let hd = near_hit(p, r);
+        if hd.w > 0.5 {
+            hit = mix(hd.xyz, hit, w);
+            w = 1.0;
+            dist_hit = true;
+        }
+    }
+    var face = face_of(mix(r, normalize(hit - globals.near_eye[6].xyz + r * RAY_NUDGE), w));
+    if dist_hit {
+        // the face that sees the hit from its own eye (the eyes of a stale face and the newest one can be metres apart)
+        face = face_of(hit - globals.near_eye[face].xyz);
+    }
     let d = mix(r, normalize(hit - globals.near_eye[face].xyz + r * RAY_NUDGE), w);
     let uv = face_uv(d, face);
     var layer = face;

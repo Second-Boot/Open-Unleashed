@@ -97,6 +97,10 @@ impl App {
     pub(crate) fn dyn_items(&mut self, p: &DynPose, pools: &mut PoolUse, queue: &mut Vec<(u32, nfs_renderer::DrawItem)>) {
         let DynPose { alpha, local_draw, local_pos, local_rot, .. } = *p;
         let main = p.pass == PassKind::Main;
+        // ENHANCEMENT E49 (REFL-VIEW): the main pass finds again whether the player's coat is drawn (`draw_car`)
+        if main {
+            self.refl.own_seen = false;
+        }
         let lamp_ms = (self.tick as f64 + self.pause_offset + self.pause_ticks) * 1000.0 / TICKS_PER_SEC_F64 + self.glue.shot_settle_ms;
         // The LOD pick, `R3DCar` slot 13 0x439F90, which the car's draw 0x4430A0 asks first
         // (0x443192): each car's class from its box on the screen `[0x657A48]` wide and `CARDETAIL`

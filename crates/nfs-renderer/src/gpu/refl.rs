@@ -74,6 +74,9 @@ pub(super) struct ReflCube {
     /// ENHANCEMENT E49: the eye each face was drawn from, and the newest
     pub(super) eyes: [glam::Vec3; 6],
     pub(super) eye: glam::Vec3,
+    /// ENHANCEMENT E49 (REFL-DEPTH; a float cube, TEST GLUE `NFS_REFL_DEPTH=0` = without): six more layers, `DIST + face`, hold the player's
+    /// faces' distances (mip 0, `.r`), written after each face's passes ([`Core::refl_dist`])
+    pub(super) dist: bool,
     /// ENHANCEMENT E16: a face was drawn into the full cube since the probe last projected it (`Core::refl_probe`: once a frame)
     pub(super) probe_due: bool,
 }
@@ -81,6 +84,8 @@ pub(super) struct ReflCube {
 /// The cube's faces (`REFL_FACES`), and ENHANCEMENT E49's first own layer (the player's faces follow E8's six).
 const FACES: u32 = REFL_FACES.len() as u32;
 const OWN: u32 = crate::classes::NEAR_OWN_LAYER;
+/// ENHANCEMENT E49 (REFL-DEPTH): the first distance layer
+const DIST: u32 = crate::classes::NEAR_DIST_LAYER;
 /// The smallest and the largest side of an environment face (texels).
 const REFL_MIN_SIZE: u32 = 16;
 const REFL_MAX_SIZE: u32 = 1024;
@@ -103,9 +108,15 @@ impl Core {
     /// into layer `face` (every car's coat, E16's probe); then `near` is drawn over the same colour and depth (no clear) and the
     /// result copied into layer `OWN + face` (6 + face: the player's own coat; with no car near it is the same face); the face's eye is kept
     /// for the parallax-corrected lookup. `None` = E8's face exactly as before.
+    ///
+    /// ENHANCEMENT E49 (REFL-VIEW, `own` false): only layer `face` is drawn (as a face with no car near: its pass, its geometry mask,
+    /// its eye); the near cars, the distances and layer `OWN + face` are left out and keep what they held (the player's coat is not
+    /// on screen this frame, the app redraws them before it is again).
     pub(crate) fn render_refl_face(&mut self, job: &crate::front::ReflFaceJob) {
-        let crate::front::ReflFaceJob { ref scene, ref camera, face, size, clear, depth_far, ref near } = *job;
+        let crate::front::ReflFaceJob { ref scene, ref camera, face, size, clear, depth_far, ref near, own } = *job;
         let near = near.as_ref();
+        // the player's layers of this face are drawn (E49 and `own`)
+        let own = near.is_some() && own;
         let t0 = self.diag.gpu_time.start();
         let size = size.clamp(REFL_MIN_SIZE, REFL_MAX_SIZE);
         let face = face.min(FACES - 1);
@@ -130,7 +141,7 @@ impl Core {
         };
         // ENHANCEMENT E49: the near cars over the face: its pass first copies the face into its layer (`refl_pre_copy`, in the same
         // command buffer); with no car near the player's layer is the face itself (its mips are copied, not filtered again)
-        let cars_drawn = near.is_some_and(|cars| !cars.items.is_empty());
+        let cars_drawn = own && near.is_some_and(|cars| !cars.items.is_empty());
         if let Some(cars) = near.filter(|_| cars_drawn) {
             crate::prof::ctx(" [env face cars]");
             self.env.near_pass = Some(NearPass::Over);
@@ -149,12 +160,16 @@ impl Core {
             let format = self.env.cube.as_ref().expect("refl cube").format;
             self.near_mask(&mut encoder, &view, &depth, format);
         }
+        // ENHANCEMENT E49 (REFL-DEPTH): the face's distances (after the near cars: the player's layer's own picture) into its layer
+        if own && self.env.cube.as_ref().is_some_and(|c| c.dist) {
+            self.refl_dist(&mut encoder, &depth, face, camera.near, camera.far);
+        }
         let c = self.env.cube.as_mut().expect("refl cube");
-        if near.is_some() && !cars_drawn {
+        if own && !cars_drawn {
             copy_into(&mut encoder, &c.array, face);
         }
-        copy_into(&mut encoder, &c.array, if near.is_some() { OWN + face } else { face });
-        if near.is_some() {
+        copy_into(&mut encoder, &c.array, if own { OWN + face } else { face });
+        if own {
             c.faces_done_own |= 1 << face;
             c.stale_own |= 1 << face;
             if cars_drawn {
@@ -162,6 +177,8 @@ impl Core {
             } else {
                 c.own_same |= 1 << face;
             }
+        }
+        if near.is_some() {
             c.eyes[face as usize] = camera.position;
             c.eye = camera.position;
         }
@@ -200,15 +217,43 @@ impl Core {
         pass.draw(0..3, 0..1);
     }
 
+    /// ENHANCEMENT E49 (REFL-DEPTH): write face `face`'s distances into layer `DIST + face`, mip 0:
+    /// `.r` = the view depth along the face's axis (m) from the face's depth (the face camera's projection, `Camera::projection`:
+    /// `d = far (z - near) / ((far - near) z)`), 0 where the depth is still the clear (the sky, drawn without depth, and anything
+    /// past the far plane). One small full-screen pass into the array's layer.
+    fn refl_dist(&mut self, encoder: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView, face: u32, near: f32, far: f32) {
+        let format = self.env.cube.as_ref().expect("refl cube").format;
+        if self.env.dist_pass.as_ref().is_none_or(|m| m.0 != format || m.1 != near.to_bits() || m.2 != far.to_bits()) {
+            let module = gfx::wgsl_module(&self.device, "refl dist", &refl_dist_source(near, far));
+            let layout = gfx::bgl(&self.device, "refl dist", &[gfx::bgl_depth(0, false)]);
+            let pl = gfx::pipeline_layout(&self.device, "refl dist", &[&layout]);
+            let target = Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL });
+            let pipe = gfx::Fullscreen::new("refl dist", &pl, &module).build(&self.device, &[target]);
+            self.env.dist_pass = Some((format, near.to_bits(), far.to_bits(), pipe, layout));
+        }
+        let c = self.env.cube.as_ref().expect("refl cube");
+        let layer = c.array.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_mip_level: 0, mip_level_count: Some(1), base_array_layer: DIST + face, array_layer_count: Some(1), ..Default::default() });
+        let (_, _, _, pipe, layout) = self.env.dist_pass.as_ref().expect("refl dist");
+        let bg = gfx::view_bg(&self.device, "refl dist", layout, depth);
+        let mut pass = gfx::color_pass(encoder, "refl dist pass", "E49 face distances", &layer, wgpu::LoadOp::Load);
+        pass.set_pipeline(pipe);
+        pass.set_bind_group(0, &bg, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     /// ENHANCEMENT E8: make the environment cube `size`² (made again when the size or the format changed; the probe starts
     /// over). ENHANCEMENT ENH-COAT: `float` = `Rgba16Float` texels (the float scene), and a chain of [`crate::coat::MIPS`] mips
-    /// the clear coat's roughness picks from. ENHANCEMENT E49: `near` = twelve layers (made again when it changes).
+    /// the clear coat's roughness picks from. ENHANCEMENT E49: `near` = twelve layers, eighteen with a float cube (the distances,
+    /// REFL-DEPTH; made again when it changes).
     pub(super) fn ensure_refl_cube(&mut self, size: u32, float: bool, near: bool) {
         let format = if float { HDR_FORMAT } else { self.config.format };
-        if self.env.cube.as_ref().is_none_or(|c| c.size != size || c.format != format || c.near != near) {
+        // ENHANCEMENT E49 (REFL-DEPTH): the distance layers need the player's layers and float texels (metres); TEST GLUE
+        // `NFS_REFL_DEPTH=0` leaves them out (the plain lookup, for A/B)
+        let dist = near && float && crate::dbg::flags().refl_depth;
+        if self.env.cube.as_ref().is_none_or(|c| c.size != size || c.format != format || c.near != near || c.dist != dist) {
             let array = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("refl faces"),
-                size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: gfx::array_layers(if near { 2 * FACES } else { FACES }, size, size) },
+                size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: gfx::array_layers(if dist { 3 * FACES } else if near { 2 * FACES } else { FACES }, size, size) },
                 mip_level_count: crate::coat::MIPS,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -221,7 +266,7 @@ impl Core {
             let base_view = array.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), base_mip_level: 0, mip_level_count: Some(1), ..Default::default() });
             let tex = gfx::texture_2d(&self.device, "refl face", size, size, format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
             let face_view = tex.create_view(&Default::default());
-            self.env.cube = Some(ReflCube { size, format, array, array_view, base_view, stale: 0, face: tex, face_view, faces_done: 0, near, stale_own: 0, faces_done_own: 0, own_same: 0, eyes: [glam::Vec3::ZERO; 6], eye: glam::Vec3::ZERO, probe_due: false });
+            self.env.cube = Some(ReflCube { size, format, array, array_view, base_view, stale: 0, face: tex, face_view, faces_done: 0, near, stale_own: 0, faces_done_own: 0, own_same: 0, eyes: [glam::Vec3::ZERO; 6], eye: glam::Vec3::ZERO, dist, probe_due: false });
             if self.env.coat.is_none() {
                 self.env.coat = Some(crate::coat::CoatFilter::new(&self.device));
             }
@@ -290,7 +335,7 @@ impl Core {
         // the same as a mirror (mip 0); `=5` (NEAR-REFL2) the sphere-map overlay's geometry weights alone (the shader's `env_over`)
         let debug = crate::dbg::flags().near_debug;
         let proxy = if debug.plain() { None } else { near_proxy(&scene.cover, c.eye) };
-        on.then_some(fill::NearFrame { own: c.faces_done_own == ALL_FACES, eyes: c.eyes, eye: c.eye, proxy, sky: scene.near_sky, debug: match debug { NearDebug::Overlay => NEAR_DEBUG_OVERLAY, NearDebug::Sharp | NearDebug::SharpPlain => NEAR_DEBUG_SHARP, NearDebug::Refl | NearDebug::ReflPlain => 1, NearDebug::Off => 0 } })
+        on.then_some(fill::NearFrame { own: c.faces_done_own == ALL_FACES, eyes: c.eyes, eye: c.eye, proxy, sky: scene.near_sky, debug: match debug { NearDebug::Overlay => NEAR_DEBUG_OVERLAY, NearDebug::Sharp | NearDebug::SharpPlain => NEAR_DEBUG_SHARP, NearDebug::Refl | NearDebug::ReflPlain => 1, NearDebug::Off => 0 }, dist: c.dist && c.faces_done_own == ALL_FACES && !debug.plain() })
     }
 
     /// ENHANCEMENT ENH-FE3D: fill all six faces of the environment cube from the CPU — `faces` are six `size x size`
@@ -351,6 +396,23 @@ impl Core {
         let ready = self.enhancements.is_on(crate::E16) && self.enhancements.is_on(crate::E8) && scene.refl > 0.0 && self.env.probe.as_ref().is_some_and(|p| p.ready());
         if !ready { 0.0 } else if self.enhancements.level(crate::E16) >= crate::Enhancements::E16_STRONGER { crate::probe::STRENGTH_STRONG } else { crate::probe::STRENGTH }
     }
+}
+
+/// ENHANCEMENT E49 (REFL-DEPTH): the distances of an environment face (`Core::refl_dist`): the face's depth, single-sampled, read texel
+/// by texel and made the view depth along the face's axis with the face camera's `near` / `far`; 0 where it is still the clear.
+pub(crate) fn refl_dist_source(near: f32, far: f32) -> String {
+    let body = r#"
+@group(0) @binding(0) var depth: texture_depth_2d;
+
+@fragment
+fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let d = textureLoad(depth, vec2<i32>(pos.xy), 0);
+    let z = FACE_NEAR * FACE_FAR / (FACE_FAR - d * (FACE_FAR - FACE_NEAR));
+    return vec4<f32>(select(0.0, z, d < 1.0), 0.0, 0.0, 1.0);
+}
+"#;
+    let consts = format!("const FACE_NEAR: f32 = {near:?};\nconst FACE_FAR: f32 = {far:?};\n");
+    crate::wgsl::compose(&[crate::wgsl::FULLSCREEN_VS, &consts, body])
 }
 
 /// ENHANCEMENT E49 (NEAR-REFL2): the geometry mask of an environment face (`Core::near_mask`): the face's depth, single-sampled,

@@ -37,6 +37,48 @@ impl NearDebug {
     }
 }
 
+/// TEST GLUE `NFS_E14_PART=<part>` (ENHANCEMENT E14, E14-PERF): which parts of the corner shading run, to time them one at a
+/// time (`split`: the pass split and the depth conversion alone, no occlusion work; `ao`: also the occlusion pass; `blur`: also
+/// its two blur steps; none of the three applies anything) and the A/B of the apply's forms: unset / `fold` = E14's path since
+/// E14-PERF (the multiply drawn as the first draw of the split pass's blended half, the same picture as `pass`); `foldz`: the
+/// same, its draw kept by the depth test to the samples nearer than the fade's end (up to 1 LSB at the fade's end); `pass`: the
+/// multiply in a pass of its own, as before E14-PERF (kept for the A/B until decided).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum AoPart {
+    #[default]
+    Full,
+    Split,
+    Ao,
+    Blur,
+    Fold,
+    FoldZ,
+    Pass,
+}
+
+impl AoPart {
+    fn parse(v: Option<&str>) -> Self {
+        match v {
+            Some("split") => Self::Split,
+            Some("ao") => Self::Ao,
+            Some("blur") => Self::Blur,
+            Some("fold") => Self::Fold,
+            Some("foldz") => Self::FoldZ,
+            Some("pass") => Self::Pass,
+            _ => Self::Full,
+        }
+    }
+
+    /// The multiply drawn inside the blended half's pass (E14-PERF: the default; `pass` = the pass of its own, as before).
+    pub(crate) fn folded(self) -> bool {
+        matches!(self, Self::Full | Self::Fold | Self::FoldZ)
+    }
+
+    /// The folded multiply's draw bounded by the depth test to the samples nearer than the fade's end (E14-PERF candidate).
+    pub(crate) fn bounded(self) -> bool {
+        self == Self::FoldZ
+    }
+}
+
 /// The snapshot.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Flags {
@@ -63,6 +105,13 @@ pub(crate) struct Flags {
     pub edr_headroom: Option<f32>,
     /// ENHANCEMENT E21 TEST GLUE `NFS_EYE_DT=<s>`: the eye adaptation's step fixed (stills independent of the frame rate)
     pub eye_dt: Option<f32>,
+    /// TEST GLUE `NFS_REFL_DEPTH=0` (ENHANCEMENT E49): off = the plain lookup of the player's coat (each face read from the cube
+    /// centre's direction, no distance layers), for A/B stills; unset or anything else = E49's depth-reprojected lookup (each face of
+    /// the player's own layers keeps its distances, `gpu/refl.rs` `refl_dist`, layers [`crate::classes::NEAR_DIST_LAYER`]..; the
+    /// coat finds the reflected hit in them, `shader.wgsl` `near_hit`)
+    pub refl_depth: bool,
+    /// ENHANCEMENT E14 TEST GLUE `NFS_E14_PART=<part>` ([`AoPart`])
+    pub ao_part: AoPart,
 }
 
 impl Flags {
@@ -81,6 +130,8 @@ impl Flags {
             #[cfg(target_os = "macos")]
             edr_headroom: std::env::var("NFS_EDR_HEADROOM").ok().and_then(|v| v.parse().ok()),
             eye_dt: std::env::var("NFS_EYE_DT").ok().and_then(|v| v.parse().ok()),
+            refl_depth: !std::env::var("NFS_REFL_DEPTH").is_ok_and(|v| v.trim() == "0"),
+            ao_part: AoPart::parse(std::env::var("NFS_E14_PART").ok().as_deref()),
         }
     }
 }

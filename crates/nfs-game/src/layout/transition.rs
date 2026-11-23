@@ -195,6 +195,50 @@ impl LayoutScreen {
         }
     }
 
+    /// PORT-DEVIATION D54 (the pad's tab shoulders, `RE/notes/controls.md` §4.169.5): finish a tab change that is under way at
+    /// once — every strip of this screen (and of the panels open on it) with a pending button. The old panel's out runs
+    /// to its end through its own clock (its three frames and the 64 ticks, nested panels going out with it, as
+    /// [`Self::tick_panels`] runs them frame by frame), the panel closes, and the strip's tick 0x4CFEB0
+    /// ([`Self::tick_strip`]) makes the pending button current and starts the new panel in — the very swap the frames
+    /// would have made at the end of the out, only now. The original has no such cut: it is the pad's alone, so a
+    /// quick second shoulder press turns the next tab instead of restarting the out of the old one (0x4CFF30 sends
+    /// the still selected button's panel out again). `true` when a change was finished.
+    pub fn finish_tab_change(&mut self) -> bool {
+        let mut done = false;
+        if let Some((k, _)) = self.pending_tab {
+            let mut keys: Vec<usize> = self.groups.keys().copied().collect();
+            keys.sort_unstable();
+            for i in keys {
+                let is_panel = self.layout.elements.get(i).is_some_and(|e| e.class == "NFS5.PANEL");
+                if !is_panel || self.closed.contains(&i) {
+                    continue;
+                }
+                let Some(g) = self.groups.get_mut(&i) else { continue };
+                if !matches!(g.transition, Transition::Out { .. }) {
+                    continue;
+                }
+                for _ in 0..=TRANS_DELAY_FRAMES {
+                    if g.transition.done() {
+                        break;
+                    }
+                    g.advance_transition(TRANS_MS);
+                }
+                if g.transition.done() {
+                    self.closed.insert(i);
+                }
+            }
+            self.tick_strip(k, matches!(self.transition, Transition::Out { .. }));
+            done = self.pending_tab.is_none();
+        }
+        let open: Vec<usize> = self.groups.keys().copied().filter(|i| !self.closed.contains(i)).collect();
+        for i in open {
+            if let Some(g) = self.groups.get_mut(&i) {
+                done |= g.finish_tab_change();
+            }
+        }
+        done
+    }
+
     /// The panel of this screen a tab button names (0x4D01F0 resolves `data.panel` on the screen
     /// that holds the strip).
     pub(super) fn panel_index(&self, name: &str) -> Option<usize> {

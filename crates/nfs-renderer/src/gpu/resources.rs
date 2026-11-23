@@ -122,6 +122,11 @@ impl Core {
         self.res.materials.iter().map(|m| m.texture).collect()
     }
 
+    /// ENHANCEMENT E8 / E49 (REFL-VIEW): per material, whether its draw reads the environment cube (`MaterialDesc::reads_env`)
+    pub(crate) fn material_env_reads(&self) -> Vec<bool> {
+        self.res.materials.iter().map(|m| m.reflect.class != 0 || m.env_mix > 0.0).collect()
+    }
+
     pub(crate) fn offscreen_sizes(&self) -> std::collections::HashMap<u32, (u32, u32)> {
         self.offscreen.clone()
     }

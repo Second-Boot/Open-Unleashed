@@ -699,6 +699,10 @@ impl App {
             for it in acc.car_items.iter_mut() {
                 it.near_env = true;
             }
+            // REFL-VIEW: whether any of it reads the cube (the faces' player layers are needed this frame, `reflections.rs`)
+            let r = self.renderer.as_ref();
+            let seen = acc.car_items.iter().any(|it| r.is_some_and(|r| r.material_reads_env(it.material)));
+            self.refl.own_seen |= seen;
         }
         queue.extend(acc.car_items.drain(..).map(|it| (key, it)));
     }

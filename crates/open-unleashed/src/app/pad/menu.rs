@@ -506,7 +506,16 @@ impl App {
     }
 
     /// LB / RB: the previous / next tab of the strip the pad stands in (else the outermost strip).
+    ///
+    /// PORT-DEVIATION D54 (ISS8-LBRB): a press while a tab change is still under way (the old panel going out, the new
+    /// tab pending) first finishes that change at once ([`nfs_game::layout::LayoutScreen::finish_tab_change`]: the old
+    /// panel down, the new one current and coming in), then turns from the new tab — so RB pressed three times quickly
+    /// moves three tabs. Without the cut the press would find the old tab still current and send its panel out again
+    /// (0x4CFF30). A mouse click on a tab and the keyboard keep the original's timing.
     fn pad_tab(&mut self, step: i32, event_loop: &LoopCtl) {
+        if self.fe.layout_preview.as_mut().is_some_and(|l| l.finish_tab_change()) {
+            tracing::debug!(step, "front end: pad tab press finished the tab change under way");
+        }
         let Some(l) = self.fe.layout_preview.as_ref() else { return };
         let strips = l.tab_strips();
         let stand = self.fe.layout_preview.as_ref().and_then(|l| self.pad_resolve(&l.pad_targets())).map(|i| l.pad_targets()[i].index);

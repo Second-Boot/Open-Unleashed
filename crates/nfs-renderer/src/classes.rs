@@ -87,6 +87,9 @@ pub(crate) const NEAR_DEBUG_OVERLAY: f32 = 3.0;
 
 /// ENHANCEMENT E49: the player's own six faces (the near cars drawn in) follow E8's six in the cube's layers.
 pub(crate) const NEAR_OWN_LAYER: u32 = 6;
+/// ENHANCEMENT E49 (REFL-DEPTH): the player's six faces' distances (`.r` = the view depth along
+/// the face's axis in metres, 0 = nothing drawn: the sky) follow the player's faces, layers 12..17 of an eighteen-layer cube.
+pub(crate) const NEAR_DIST_LAYER: u32 = 12;
 
 /// ENHANCEMENT E23 / E47: the street lamps' shadow slots, one depth layer each (`gpu/lamps.rs`, `Lamps::smat` / `sinfo`).
 pub(crate) const LAMP_SHADOW_SLOTS: usize = 4;
@@ -143,6 +146,8 @@ pub(crate) const WGSL_SIZES: &[(&str, usize)] = &[
     ("SH_COEFFS", crate::probe::SH_COEFFS),
     // ENHANCEMENT E49: the first of the player's six faces in the twelve-layer cube (`gpu/refl.rs`)
     ("NEAR_OWN_LAYER", NEAR_OWN_LAYER as usize),
+    // ENHANCEMENT E49 (REFL-DEPTH): the first of the player's faces' distance layers
+    ("NEAR_DIST_LAYER", NEAR_DIST_LAYER as usize),
 ];
 
 /// The `f32` tables both sides use: ENHANCEMENT ENH-COAT, the GGX alpha each mip of the cube holds and the widths between them

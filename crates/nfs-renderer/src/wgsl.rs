@@ -214,6 +214,7 @@ mod tests {
             ("temporal pass".into(), crate::temporal::pass_source()),
             ("gamma".into(), crate::gpu::gamma_source()),
             ("near mask".into(), crate::gpu::near_mask_source()),
+            ("refl dist".into(), crate::gpu::refl_dist_source(0.3, 3000.0)),
         ];
         for ms in [false, true] {
             v.push((format!("motion blur ms={ms}"), crate::camfx::blur_source(ms)));

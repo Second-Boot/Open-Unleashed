@@ -42,7 +42,7 @@ use frame::FrameDesc;
 #[cfg(test)]
 pub(crate) use post::{blit_source, gamma_source};
 #[cfg(test)]
-pub(crate) use refl::near_mask_source;
+pub(crate) use refl::{near_mask_source, refl_dist_source};
 #[cfg(test)]
 pub(crate) use carsun::source as carsun_source;
 #[cfg(test)]
@@ -810,7 +810,7 @@ fn sky_tex_of(materials: &[GpuMaterial], no_reflections: bool, item: &crate::Dra
 /// The front-end screens draw a few thousand quads (every gouraud box is a grid of them).
 const MAX_SPRITES: u64 = 8192;
 
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// ENHANCEMENT E19: how far the fog colour is pulled toward the sun's warm colour straight at the sun (a phase
 /// function normalised to 1 there and 0 from 90 degrees away on); modest, the glow only reads as a glow.
 const FOG_SUN_STRENGTH: f32 = 0.5;

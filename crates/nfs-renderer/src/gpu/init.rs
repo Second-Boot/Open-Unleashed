@@ -151,7 +151,7 @@ impl Core {
                 shaders: std::collections::HashMap::new(),
                 multisampled: false,
             },
-            env: state::ReflState { cube: None, building: false, near_pass: None, pre_copy: None, near_mask: None, probe: None, coat: None },
+            env: state::ReflState { cube: None, building: false, near_pass: None, pre_copy: None, near_mask: None, dist_pass: None, probe: None, coat: None },
             samplers: state::Samplers {
                 scene: samplers,
                 point: point_samplers,

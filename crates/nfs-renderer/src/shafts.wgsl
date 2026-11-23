@@ -1,5 +1,5 @@
 
-struct U { sun: vec2<f32>, strength: f32, near: f32, tint: vec4<f32> };
+struct U { sun: vec2<f32>, strength: f32, near: f32, tint: vec4<f32>, scale: vec4<f32> };
 @group(0) @binding(2) var<uniform> u: U;
 @group(0) @binding(3) var rays: texture_2d<f32>;
 @group(0) @binding(4) var rays_s: sampler;
@@ -17,11 +17,12 @@ const DECAY: f32 = 0.975;
 const GLOW: f32 = 0.3;
 const GAIN: f32 = 0.42;
 
-// PERF: the rays are computed at half size (this pass), into an image the composite pass adds over the scene
+// PERF: the rays are computed at half size, or at quarter size on large frames (`u.scale.x` = 2 or 4, `shafts.rs
+// rays_div`), in this pass, into an image the composite pass adds over the scene
 @fragment fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let dims = vec2<f32>(depth_dims());
-    // the centre of the 2 x 2 full-size pixels this half-size pixel stands for
-    let fp = pos.xy * 2.0;
+    // the centre of the n x n full-size pixels this rays texel stands for
+    let fp = pos.xy * u.scale.x;
     let uv = fp / dims;
     let aspect = dims.x / dims.y;
     let step = (u.sun - uv) * (DENSITY / f32(TAPS));
@@ -45,7 +46,7 @@ const GAIN: f32 = 0.42;
     return vec4<f32>(u.tint.rgb * l, 0.0);
 }
 
-// the composite: the half-size rays, bilinear, over the full-size scene, but not on the cockpit's own panels and
+// the composite: the half- or quarter-size rays, bilinear, over the full-size scene, but not on the cockpit's own panels and
 // pillars (closer than 1.5 m to the eye), which take no ray
 @fragment fn fs_comp(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let far = u.tint.w;

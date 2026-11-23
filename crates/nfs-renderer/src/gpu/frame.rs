@@ -568,7 +568,9 @@ impl Core {
     /// ENHANCEMENT E1: a multisampled frame draws into the samples (`resolve`: resolved into `tg.view` at the end;
     /// `keep_samples`: stored for a later pass, else discarded); ENHANCEMENT ENH-TEMPORAL: a temporal main view also
     /// attaches its vector / mask targets (cleared with the colour, stored when `store_extra`).
-    fn stage_pass(&self, encoder: &mut wgpu::CommandEncoder, cx: &StageCtx, role: StageRole, globals: &wgpu::BindGroup) {
+    /// ENHANCEMENT E14 (E14-PERF): `pre`, a full-screen draw (pipeline, its bind group 0) recorded before the buckets (the folded
+    /// corner shading's multiply in the split pass's blended half).
+    fn stage_pass(&self, encoder: &mut wgpu::CommandEncoder, cx: &StageCtx, role: StageRole, globals: &wgpu::BindGroup, pre: Option<&(wgpu::RenderPipeline, wgpu::BindGroup)>) {
         let (tg, ms) = (&cx.tg, cx.tg.ms);
         let op = role.ops(&cx.facts);
         let clear = op.clear.then_some(cx.clear);
@@ -592,6 +594,9 @@ impl Core {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if let Some((pipe, bg)) = pre {
+            crate::gfx::draw_fullscreen(&mut pass, pipe, &[bg]);
+        }
         pass.set_bind_group(0, globals, &[]);
         pass.set_bind_group(1, cx.object_bg, &[]);
         let mut st = DrawState::NONE;
@@ -602,18 +607,30 @@ impl Core {
 
     /// ENHANCEMENT E12 / E14: the split pass's interlude, between the opaque stages and the blended one: the opaque part's
     /// depth into a readable image (returned), and the corner shading from it multiplied over the opaque colour (`ao_level`
-    /// above 0).
-    fn soft_and_ao(&mut self, encoder: &mut wgpu::CommandEncoder, tg: &FrameTargets, camera: &Camera, aspect: f32, ao_level: u8) -> wgpu::TextureView {
+    /// above 0). E14-PERF: with `fold` the multiply is not recorded here; it is returned (pipeline, bind group) for the blended
+    /// half's pass to draw first.
+    fn soft_and_ao(&mut self, encoder: &mut wgpu::CommandEncoder, tg: &FrameTargets, camera: &Camera, aspect: f32, ao_level: u8, fold: bool) -> (wgpu::TextureView, Option<(wgpu::RenderPipeline, wgpu::BindGroup)>) {
         let ms = tg.ms;
         let soft = self.soft.get_or_insert_with(|| crate::soft::SoftDepth::new(&self.device));
-        let sv = soft.convert(&self.device, encoder, tg.depth(), ms.is_some(), tg.target.width(), tg.target.height());
+        let fold = fold && ao_level > 0;
+        let (w, h) = (tg.target.width(), tg.target.height());
+        // E14-PERF: the folded apply also needs the farthest sample (it cannot read the multisampled depth in the pass that has it
+        // as its attachment); the nearest goes into the same image with the same values
+        let (sv, far) = if fold && ms.is_some() {
+            let (n, f) = soft.convert_minmax(&self.device, encoder, tg.depth(), w, h);
+            (n, Some(f))
+        } else {
+            (soft.convert(&self.device, encoder, tg.depth(), ms.is_some(), w, h), None)
+        };
         // ENHANCEMENT E14: the occlusion from that depth, multiplied over the opaque colour
+        let mut pre = None;
         if ao_level > 0 {
             let ssao = self.ssao.get_or_insert_with(|| crate::ao::Ssao::new(&self.device));
-            let over = crate::ao::AoTarget { camera, aspect, colour: tg.color(), format: tg.target.format(), samples: ms.map_or(1, |m| m.samples), soft: &sv, depth_ms: ms.map(|m| &m.depth), size: (tg.target.width(), tg.target.height()) };
-            ssao.run(&self.device, &mut self.belt, encoder, ao_level, &over);
+            let over = crate::ao::AoTarget { camera, aspect, colour: tg.color(), format: tg.target.format(), samples: ms.map_or(1, |m| m.samples), soft: &sv, depth_ms: ms.map(|m| &m.depth), size: (w, h), far: far.as_ref(), fold };
+            ssao.run(&self.device, &mut self.belt, encoder, ao_level, &over, crate::dbg::flags().ao_part);
+            pre = ssao.fold_draw();
         }
-        sv
+        (sv, pre)
     }
 
     /// ENHANCEMENT E12: the globals bind group with the split pass's depth image `soft` bound, kept while neither the image nor
@@ -798,23 +815,26 @@ impl Core {
         // the sun drawn — the stage with no depth test (the sky layers and the sun) alone, drawn
         // ahead of the frame proper into the same target, which the main pass then clears.
         if let Some(p) = probe.filter(|p| p.reference) {
-            self.stage_pass(&mut encoder, &cx, StageRole::LensReference, &self.globals_bg);
+            self.stage_pass(&mut encoder, &cx, StageRole::LensReference, &self.globals_bg, None);
             self.lens_copy(&mut encoder, target, p, true);
             crate::prof::mark(&mut encoder, Stage::LensReference);
         }
-        self.stage_pass(&mut encoder, &cx, StageRole::Main, &self.globals_bg);
+        self.stage_pass(&mut encoder, &cx, StageRole::Main, &self.globals_bg, None);
         crate::prof::mark(&mut encoder, Stage::MainPass);
         // ENHANCEMENT E12: the opaque part's depth into a readable image, then the blended stage in a
         // second pass over the same colour and depth (loaded), the soft sprites reading that image;
         // the draw order, blend states and depth tests of the stage are the original's
         let mut soft_view = None;
         if split {
-            let sv = self.soft_and_ao(&mut encoder, tg, camera, aspect, ao_level);
+            // ENHANCEMENT E14 (E14-PERF): the multiply folded into the blended half's pass (not with ENH-TEMPORAL's extra
+            // attachments: its pipeline has the one colour target)
+            let fold = crate::dbg::flags().ao_part.folded() && tcur.is_none();
+            let (sv, pre) = self.soft_and_ao(&mut encoder, tg, camera, aspect, ao_level, fold);
             crate::prof::mark(&mut encoder, Stage::SoftDepthAo);
             soft_view = Some(sv.clone());
             // (only E12's soft sprites read the depth image: with AO alone the blended half binds the frame's own globals)
             let soft_bg = if soft_split { self.soft_globals_bg(&sv) } else { self.globals_bg.clone() };
-            self.stage_pass(&mut encoder, &cx, StageRole::SplitBlended, &soft_bg);
+            self.stage_pass(&mut encoder, &cx, StageRole::SplitBlended, &soft_bg, pre.as_ref());
             crate::prof::mark(&mut encoder, Stage::MainPassBlended);
         }
         // the split pass's blended half writes depth: one of its items has a blended material with depth writes (`device_states`,
@@ -830,7 +850,7 @@ impl Core {
         // the lens flare's elements (0x460460 → 0x451710): flat on the screen over the finished
         // frame, under no depth test
         if overlay {
-            self.stage_pass(&mut encoder, &cx, StageRole::Overlay, &self.globals_bg);
+            self.stage_pass(&mut encoder, &cx, StageRole::Overlay, &self.globals_bg, None);
             crate::prof::mark(&mut encoder, Stage::Overlay);
         }
         self.sprite_pass(&mut encoder, scene, n_sprites, view, depth_view);

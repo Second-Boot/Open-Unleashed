@@ -166,6 +166,14 @@ pub struct MaterialDesc {
     pub reflect: Reflect,
 }
 
+impl MaterialDesc {
+    /// ENHANCEMENT E8 / E49 (REFL-VIEW): a draw with this material reads the environment cube: a clear-coat class (paint, glass), or
+    /// the specular sphere-map pass (`env_texture`; on the player's car E49's overlay reads the cube there, `shader.wgsl` NEAR-REFL2)
+    pub fn reads_env(&self) -> bool {
+        self.reflect.class != 0 || self.env_texture.is_some() && self.env_mix > 0.0
+    }
+}
+
 /// ENHANCEMENT E8: how a material takes the player's dynamic environment reflection
 /// (`RE/notes/ENHANCEMENTS.md`, E8 class table). `class` 0 = none, 1 = body paint (clear coat),
 /// 2 = glass; `strength` is the material's own reflection strength from the file (`mt+284`, 0.5 on

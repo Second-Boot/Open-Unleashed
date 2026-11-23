@@ -400,6 +400,28 @@ fn refl_live_from() -> Option<u64> {
     *FROM.get_or_init(|| nfs_game::config::cfg().nfs_refl_live.as_str().and_then(|v| v.trim().parse().ok()))
 }
 
+/// **TEST GLUE** (REFL-RATE) `NFS_REFL_SEQ`'s value: where the frames go, the ticks, the window's frame rate, the crop.
+struct ReflSeq {
+    prefix: String,
+    from: u64,
+    to: u64,
+    fps: f64,
+    crop: Option<(u32, u32, u32, u32)>,
+}
+
+/// `<prefix>@<from>-<to>@<fps>[@<x>,<y>,<w>,<h>]` decoded.
+fn refl_seq_spec(v: &str) -> Option<ReflSeq> {
+    let mut p = v.split('@');
+    let prefix = p.next()?.to_string();
+    let (a, b) = p.next()?.split_once('-')?;
+    let fps = p.next()?.trim().parse::<f64>().ok().filter(|f| *f > 0.0)?;
+    let crop = p.next().and_then(|c| {
+        let n: Vec<u32> = c.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        (n.len() == 4 && n[2] > 0 && n[3] > 0).then(|| (n[0], n[1], n[2], n[3]))
+    });
+    Some(ReflSeq { prefix, from: a.trim().parse().ok()?, to: b.trim().parse().ok()?, fps, crop })
+}
+
 /// **TEST GLUE** (SHOT-WINDOW, not in the original): how many game ticks of window frames precede a scripted still (3 s): the
 /// HUD's trays slide in over 11 ticks of drawn frames, E51's car-sun ease (0.17 s), E9's cover gate (0.5 s), E16's probe blend and
 /// E21's adaptation settle well within it.
@@ -632,6 +654,12 @@ impl App {
             (std::io::BufWriter::new(std::fs::File::create(path).expect("NFS_CAM_LOG")), fps, 0u64, 0.0f64)
         });
         let mut cam_log = cam_log;
+        // **TEST GLUE** (REFL-RATE, not in the original) `NFS_REFL_SEQ=<prefix>@<from>-<to>@<fps>[@<x>,<y>,<w>,<h>]`: from game tick
+        // `from` to `to` the frames a window at `fps` draws (as `NFS_CAM_LOG` times them: each at its fraction of the tick), each a whole
+        // frame — the mirror, this frame's environment faces at their cadence (they advance per drawn frame, as in a window), the main
+        // view at the still's size — written as `<prefix>.<frame>.png`, cropped to the rectangle when one is given. For videos of the
+        // reflections in motion at a real frame rate.
+        let mut refl_seq = nfs_game::config::cfg().nfs_refl_seq.as_str().and_then(refl_seq_spec).map(|s| (s, 0u64, 0.0f64));
         // the game tick of the last drawn frame's animation step (TEST GLUE, below)
         let mut anim_tick = self.tick;
         // **TEST GLUE** (SHOT-WINDOW): a still of this run is taken as a window shows that tick (see [`shot_window`])
@@ -780,6 +808,22 @@ impl App {
                     *frame += 1;
                     let k = if *fps < 0.0 { 0.6 + 0.8 * ((*frame * 2654435761 % 1000) as f64 / 1000.0) } else { 1.0 };
                     *ft += k / fps.abs();
+                }
+                self.glue.test_alpha = None;
+            }
+            if let Some((spec, frame, ft)) = refl_seq.as_mut() {
+                let n = self.tick as f64;
+                if *ft == 0.0 {
+                    *ft = spec.from as f64 / 64.0;
+                }
+                while self.tick >= spec.from && self.tick <= spec.to && *ft * 64.0 < n + 1.0 {
+                    let tt = *ft * 64.0;
+                    if tt >= n {
+                        self.glue.test_alpha = Some((tt - n) as f32);
+                        self.refl_seq_frame(spec, *frame);
+                        *frame += 1;
+                    }
+                    *ft += 1.0 / spec.fps;
                 }
                 self.glue.test_alpha = None;
             }
@@ -1042,6 +1086,31 @@ impl App {
             self.glue.test_alpha = None;
         }
         event_loop.exit();
+    }
+
+    /// **TEST GLUE** (REFL-RATE) `NFS_REFL_SEQ`: one window frame at the set interpolation fraction (`test_alpha`), written as
+    /// `<prefix>.<frame>.png` (see the run loop).
+    fn refl_seq_frame(&mut self, spec: &ReflSeq, frame: u64) {
+        let (w, h, _) = shot_geometry();
+        self.glue.window_frames = true;
+        self.billboard_key_frame();
+        self.rebuild_scene();
+        if self.refl.rear_mirror.is_some() {
+            self.render_mirror();
+        }
+        self.render_reflections();
+        let cam = self.render_camera();
+        let Some(Ok(rgba)) = self.renderer.as_mut().map(|r| r.render_to_image(&self.scene, &cam, w, h)) else { return };
+        let out = format!("{}.{frame:05}.png", spec.prefix);
+        match spec.crop {
+            Some((x, y, cw, ch)) => {
+                let img = image::RgbaImage::from_raw(w, h, rgba).expect("frame size");
+                let (x, y) = (x.min(w - 1), y.min(h - 1));
+                let sub = image::imageops::crop_imm(&img, x, y, cw.min(w - x), ch.min(h - y)).to_image();
+                sub.save(&out).expect("write png");
+            }
+            None => image::save_buffer(&out, &rgba, w, h, image::ColorType::Rgba8).expect("write png"),
+        }
     }
 
     /// **TEST GLUE** `NFS_REFL_LIVE=<tick>`: one window frame of a scripted run — this frame's environment faces of E8 (its

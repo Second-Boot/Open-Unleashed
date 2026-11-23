@@ -47,7 +47,13 @@ impl App {
                     // `MenuKey` the real pad queue maps to (`up down left right a b y start view lb rb`, ISS8-LISTPAGE's
                     // `lt rt` triggers and `rsup rsdown` right stick), after the screen has settled as a player would wait
                     // for it. `pad:hold:<key>:<n>` (ISS8-REPEAT) is the key's press and then `n` of its hold repeats
-                    // (`MenuHold`'s, through `pad_repeat_ok` / `pad_repeat_key` as the frame loop runs them)
+                    // (`MenuHold`'s, through `pad_repeat_ok` / `pad_repeat_key` as the frame loop runs them). `pad:now:<key>`
+                    // (ISS8-LBRB) is the press alone, without the settles: a press in the middle of a transition, as a
+                    // quick player's lands (`NFS_FE_SEQ_SCRIPT` frame strips)
+                    let (name, now) = match name.strip_prefix("now:") {
+                        Some(k) => (k, true),
+                        None => (name, false),
+                    };
                     let (name, repeats) = match name.strip_prefix("hold:").and_then(|r| r.rsplit_once(':')) {
                         Some((k, n)) => (k, n.parse::<usize>().unwrap_or(0)),
                         None => (name, 0),
@@ -78,6 +84,13 @@ impl App {
                             }
                         }
                     };
+                    if now {
+                        if let Some(key) = key {
+                            self.menu_key(key, event_loop);
+                        }
+                        tracing::info!(pad = name, strips = ?self.fe.layout_preview.as_ref().map(|l| l.tab_strips()), "NFS_FE_KEYS pad now");
+                        return;
+                    }
                     settle(self);
                     if let Some(key) = key {
                         self.menu_key(key, event_loop);

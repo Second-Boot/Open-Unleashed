@@ -14,7 +14,7 @@
 //! for their bounding spheres (a caster's shadow lies inside the caster's own cone as seen from the lamp, and the cars are the
 //! only casters, so nothing outside the cone can be shadowed), its far plane at the lamp's radius. Drawn with E9's two depth-only
 //! pipelines and `shadow.wgsl` like E15's map. The shader multiplies only that lamp's own term by the visibility (`lamp_visibility`:
-//! normal offset, a metre-based bias, 3 x 3 hardware PCF with a four-tap early-out), so the baked night, the other lamps and E9 /
+//! normal offset, a metre-based bias, four corner bilinear compares, E47-LOOKUP), so the baked night, the other lamps and E9 /
 //! E43 stay as they are. A slot's strength fades in from the score of the first lamp left out (the one after the last slot) to 1.5
 //! times it ([`slot_strength`]), so a lamp taking or losing a slot does not pop; a lamp with no car in its reach costs nothing.
 

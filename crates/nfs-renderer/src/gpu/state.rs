@@ -187,6 +187,9 @@ pub(super) struct ReflState {
     /// ENHANCEMENT E49 (NEAR-REFL2): the pass that marks a face's drawn geometry in its alpha (`refl::NEAR_MASK_WGSL`), made on first
     /// use for the cube's format
     pub(super) near_mask: Option<(wgpu::TextureFormat, wgpu::RenderPipeline, wgpu::BindGroupLayout)>,
+    /// ENHANCEMENT E49 (REFL-DEPTH): the pass that writes a face's distances into its distance layer
+    /// (`refl::refl_dist_source`), made on first use for the cube's format and the face camera's near / far planes (their bits)
+    pub(super) dist_pass: Option<(wgpu::TextureFormat, u32, u32, wgpu::RenderPipeline, wgpu::BindGroupLayout)>,
     /// ENHANCEMENT E16: the SH projection of the faces (built on first use; `None` without compute
     /// shaders), and the zero uniform the binding holds until then
     pub(super) probe: Option<crate::probe::Probe>,

@@ -362,3 +362,37 @@ fn the_design_placement_pillar_boxes_and_round_trips() {
         }
     }
 }
+
+/// PORT-DEVIATION D54 (ISS8-LBRB): `finish_tab_change` ends a tab change under way the way the frames would at the end of
+/// the old panel's out — the old panel down, the pending tab current, its panel coming in — so a second tab turn right
+/// after the first starts from the new tab. Without it a turn during the out finds the old tab still current.
+#[test]
+fn a_tab_change_under_way_is_finished_at_once() {
+    let _root = nfs_devdata::need_game!();
+    let Ok(paths) = GamePaths::locate() else { return };
+    let mut r = Renderer::headless((640, 480));
+    let mut l = LayoutScreen::load(&mut r, &paths, "Options").expect("Options.lay");
+    for _ in 0..120 {
+        l.advance_transition(16);
+    }
+    let outer = |l: &LayoutScreen| l.tab_strips().into_iter().find(|s| s.depth == 1 && s.tabs.len() == 5).expect("the five option tabs");
+    let s = outer(&l);
+    let at = s.current.expect("a selected tab");
+    let to = if at + 1 < s.tabs.len() { at + 1 } else { at - 1 };
+    assert!(!l.finish_tab_change(), "nothing under way");
+    assert!(l.tab_click(&mut r, &paths, s.tabs[to]));
+    for _ in 0..4 {
+        l.advance_transition(16);
+    }
+    // mid-out: the old tab is still the current one
+    assert_eq!(outer(&l).current, Some(at));
+    assert!(l.finish_tab_change());
+    assert_eq!(outer(&l).current, Some(to));
+    assert!(!l.finish_tab_change(), "the change is over");
+    // the next turn starts from the new tab
+    let next = if to + 1 < s.tabs.len() && to + 1 != at { to + 1 } else { to - 1 };
+    assert!(l.tab_click(&mut r, &paths, outer(&l).tabs[next]));
+    l.advance_transition(16);
+    assert!(l.finish_tab_change());
+    assert_eq!(outer(&l).current, Some(next));
+}

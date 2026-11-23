@@ -29,7 +29,7 @@ the end of a list instead of wrapping round or leaving the list (press again to 
 | Y | the bottom bar's options |
 | Start | the bottom bar's race button, where the screen can start a race |
 | View / Back | exit (asks first) |
-| LB / RB | the previous / next tab; in the colour editor, darker / brighter; in an open drop-down, and in a list on a screen without tabs, a page up / down like LT / RT |
+| LB / RB | the previous / next tab (a press during a tab change finishes it at once, so quick presses move a tab each); in the colour editor, darker / brighter; in an open drop-down, and in a list on a screen without tabs, a page up / down like LT / RT |
 
 In the colour editor the d-pad moves the picked point over the wheel (Left / Right the hue, Up / Down the saturation).
 

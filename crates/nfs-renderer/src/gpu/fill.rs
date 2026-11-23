@@ -149,7 +149,7 @@ pub(super) fn globals_uniform(f: &GlobalsFrame) -> GlobalsUniform {
         near_box: near.and_then(|n| n.proxy).map_or([[0.0; 4]; 4], |(b, _)| {
             [b.centre.extend(b.half_len).to_array(), b.forward.extend(b.half_wid).to_array(), b.lateral.extend(NEAR_BOX_FLOOR).to_array(), b.up.extend(b.ceil).to_array()]
         }),
-        near_eye: near.map_or([[0.0; 4]; 7], |n| std::array::from_fn(|k| n.eyes.get(k).copied().unwrap_or(n.eye).extend(1.0).to_array())),
+        near_eye: near.map_or([[0.0; 4]; 7], |n| std::array::from_fn(|k| n.eyes.get(k).copied().unwrap_or(n.eye).extend(if k < 6 && n.dist { NEAR_EYE_DIST } else { 1.0 }).to_array())),
     }
 }
 
@@ -219,7 +219,14 @@ pub(super) struct NearFrame {
     pub sky: crate::NearSky,
     /// TEST GLUE (`NFS_NEAR_DEBUG`): the paint shows the reflection alone (a still that makes the lookup visible)
     pub debug: u8,
+    /// ENHANCEMENT E49 (REFL-DEPTH): the player's faces' distance layers are in; the faces' eyes carry
+    /// [`NEAR_EYE_DIST`] in `.w` (`globals.near_eye[0..6].w`, else 1)
+    pub dist: bool,
 }
+
+/// ENHANCEMENT E49 (REFL-DEPTH): `globals.near_eye[0..6].w` when the player's coat reads its reflected hit from the faces' distances
+/// (`shader.wgsl` `near_hit`); 1 otherwise
+const NEAR_EYE_DIST: f32 = 2.0;
 
 /// The per-item receivers the fill asks only when their effect is on this frame (`Core::csm_receive`: E9's role, which E15 / E23
 /// take too, asked at most once an item; `contact_receive`).

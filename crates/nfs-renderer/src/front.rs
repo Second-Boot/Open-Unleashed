@@ -89,6 +89,9 @@ pub(crate) struct ReflFaceJob {
     /// ENHANCEMENT E49: the face of the twelve-layer cube, with the near cars' scene drawn over it for the player's layer (`Some`);
     /// `None` = E8's face as it was
     pub near: Option<Scene>,
+    /// ENHANCEMENT E49 (REFL-VIEW): with `near`, the player's layers of the face are drawn too (the near cars, the distances, layer
+    /// `6 + face`); `false` = only the face every car's coat reads (layer `face`, its eye kept), the player's layers left as they were
+    pub own: bool,
 }
 
 pub(crate) struct OffscreenJob {
@@ -162,6 +165,9 @@ pub struct Renderer {
     n_textures: u32,
     white: TextureId,
     material_tex: Vec<TextureId>,
+    /// ENHANCEMENT E8 / E49 (REFL-VIEW): per material, whether its draw reads the environment cube (a clear-coat class, or the
+    /// sphere-map pass that E49's overlay replaces on the player's car)
+    material_env: Vec<bool>,
     offscreen: HashMap<u32, (u32, u32)>,
     /// the last [`Self::set_gamma`] value, so an unchanged one records nothing
     gamma: f32,
@@ -187,6 +193,7 @@ impl Renderer {
             n_textures: core.texture_count(),
             white: core.white(),
             material_tex: core.material_textures(),
+            material_env: core.material_env_reads(),
             offscreen: core.offscreen_sizes(),
             gamma: 1.0,
             enhancements: crate::Enhancements::ORIGINAL,
@@ -230,6 +237,7 @@ impl Renderer {
             n_textures: 1,
             white: TextureId(0),
             material_tex: Vec::new(),
+            material_env: Vec::new(),
             offscreen: HashMap::new(),
             gamma: 1.0,
             enhancements: crate::Enhancements::ORIGINAL,
@@ -532,6 +540,7 @@ impl Renderer {
 
     pub fn create_material(&mut self, desc: MaterialDesc) -> MaterialId {
         self.material_tex.push(desc.texture.unwrap_or(self.white));
+        self.material_env.push(desc.reads_env());
         self.rec(Cmd::CreateMaterial(desc));
         MaterialId(self.material_tex.len() as u32 - 1)
     }
@@ -541,6 +550,12 @@ impl Renderer {
     /// it (`RE/notes/car-model.md` §13.1).
     pub fn material_texture(&self, id: MaterialId) -> Option<TextureId> {
         self.material_tex.get(id.0 as usize).copied()
+    }
+
+    /// ENHANCEMENT E8 / E49 (REFL-VIEW): a draw with material `id` reads the environment cube — a clear-coat class (paint, glass)
+    /// or the sphere-map pass (on the player's car E49's overlay reads the cube there, `shader.wgsl` NEAR-REFL2)
+    pub fn material_reads_env(&self, id: MaterialId) -> bool {
+        self.material_env.get(id.0 as usize).copied().unwrap_or(false)
     }
 
     /// A new material identical to `id` but sampling `texture` in its place — same blend/cull/lod
@@ -553,6 +568,7 @@ impl Renderer {
             return id;
         }
         self.material_tex.push(texture);
+        self.material_env.push(self.material_reads_env(id));
         self.rec(Cmd::DuplicateMaterial { id, texture });
         MaterialId(self.material_tex.len() as u32 - 1)
     }
@@ -743,7 +759,7 @@ impl Renderer {
     /// `Scene::refl` is set.
     pub fn render_refl_face(&mut self, scene: &Scene, camera: &Camera, f: EnvFace) {
         let EnvFace { face, size, clear, depth_far } = f;
-        self.rec(Cmd::ReflFace(Box::new(ReflFaceJob { scene: scene.clone_without_sprites(), camera: *camera, face, size, clear, depth_far, near: None })));
+        self.rec(Cmd::ReflFace(Box::new(ReflFaceJob { scene: scene.clone_without_sprites(), camera: *camera, face, size, clear, depth_far, near: None, own: false })));
         self.list.barrier = self.list.cmds.len();
     }
 
@@ -752,7 +768,16 @@ impl Renderer {
     /// The face's eye is kept for the parallax-corrected lookup.
     pub fn render_refl_face_near(&mut self, scene: &Scene, cars: &Scene, camera: &Camera, f: EnvFace) {
         let EnvFace { face, size, clear, depth_far } = f;
-        self.rec(Cmd::ReflFace(Box::new(ReflFaceJob { scene: scene.clone_without_sprites(), camera: *camera, face, size, clear, depth_far, near: Some(cars.clone_without_sprites()) })));
+        self.rec(Cmd::ReflFace(Box::new(ReflFaceJob { scene: scene.clone_without_sprites(), camera: *camera, face, size, clear, depth_far, near: Some(cars.clone_without_sprites()), own: true })));
+        self.list.barrier = self.list.cmds.len();
+    }
+
+    /// ENHANCEMENT E49 (REFL-VIEW): [`Self::render_refl_face_near`] without the player's layers: `scene` into layer `face` (every
+    /// car's coat, E16's probe) and its eye kept; the near cars, the face's distances and layer `6 + face` are not drawn (a frame in
+    /// which the player's own coat is not on screen). The player's layers keep what they held.
+    pub fn render_refl_face_base(&mut self, scene: &Scene, camera: &Camera, f: EnvFace) {
+        let EnvFace { face, size, clear, depth_far } = f;
+        self.rec(Cmd::ReflFace(Box::new(ReflFaceJob { scene: scene.clone_without_sprites(), camera: *camera, face, size, clear, depth_far, near: Some(Scene::default()), own: false })));
         self.list.barrier = self.list.cmds.len();
     }
 
