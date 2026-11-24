@@ -291,10 +291,15 @@ impl SetSpec {
 const BASE_MASK: u64 = (1 << FEATS_SHIFT) - 1;
 
 /// PERF (PERF-D): the parts of item variant `v` of the parts `feats` (`fill::ItemVariant`: bit 0 the surface parts, bit 1 the
-/// effect parts).
+/// effect parts; ENHANCEMENT E15 / E23, TUNNEL-LIGHTS: bit 2 the spots, bit 3 the street lamps and E47's lookup inside their loop).
+/// Bits 2 / 3 only split a family with the masks (`feat::TLMASK`: E15 and E23 on); without, every variant keeps both (no set is built
+/// that a frame without the masks would not have).
 fn variant_feats(feats: u32, v: usize) -> u32 {
     use crate::classes::feat;
-    feats & !(if v & 1 == 0 { feat::SURFACE } else { 0 }) & !(if v & 2 == 0 { feat::EFFECT } else { 0 })
+    let v = if feats & feat::TLMASK == 0 { v | 12 } else { v };
+    let f = feats & !(if v & 1 == 0 { feat::SURFACE } else { 0 }) & !(if v & 2 == 0 { feat::EFFECT } else { 0 }) & !(if v & 4 == 0 { feat::SPOT } else { 0 }) & !(if v & 8 == 0 { feat::LAMPS | feat::LSHAD } else { 0 });
+    // (the masks' tests live in the two loops: without either, the set is the one without them)
+    if f & (feat::SPOT | feat::LAMPS) == 0 { f & !feat::TLMASK } else { f }
 }
 
 /// PERF (PERF-D): the built set of the family of `want` with every part of `want`, none outside `fam` and the fewest others,
@@ -466,7 +471,7 @@ impl Core {
         // soft / HDR boost role) only in the sets of the items that can take them (`fill::ItemVariant`): variant `v` has the
         // surface parts with bit 0, the effect parts with bit 1. A variant whose set is an earlier one's draws with that set.
         let feats = fam & !shut;
-        let mut chosen = [0u64; 4];
+        let mut chosen = [0u64; fill::ItemVariant::COUNT];
         for (v, c) in chosen.iter_mut().enumerate() {
             let want = spec(variant_feats(feats, v));
             if self.pipes.exact && !self.pipes.sets.contains_key(&want.key()) {
@@ -483,13 +488,13 @@ impl Core {
         if chosen == self.pipes.cur {
             return;
         }
-        let mut var_set = [0u8; 4];
-        for v in 0..4 {
+        let mut var_set = [0u8; fill::ItemVariant::COUNT];
+        for v in 0..fill::ItemVariant::COUNT {
             var_set[v] = (0..v).find(|&u| chosen[u] == chosen[v]).map_or(v as u8, |u| var_set[u]);
         }
         self.pipes.pipelines = self.pipes.sets[&chosen[0]].clone();
         self.pipes.multisampled = samples > 1;
-        for v in 1..4 {
+        for v in 1..fill::ItemVariant::COUNT {
             self.pipes.vars[v - 1] = if var_set[v] as usize == v { self.pipes.sets[&chosen[v]].clone() } else { Vec::new() };
         }
         self.pipes.var_set = var_set;
@@ -580,7 +585,7 @@ impl Core {
     }
 
     /// PERF (PERF-D): queue (at the back) the sets of the family whose whole set is `full` for the light states at most `depth`
-    /// light groups away from `shut`, nearest first, each with its four item variants.
+    /// light groups away from `shut`, nearest first, each with its item variants.
     fn prewarm_family(&mut self, full: SetSpec, shut: u32, depth: u32) {
         let groups: Vec<u32> = LIGHT_GROUPS.iter().copied().filter(|g| full.feats & g != 0).collect();
         let now = groups.iter().enumerate().fold(0u32, |m, (i, g)| if shut & g != 0 { m | 1 << i } else { m });
@@ -588,7 +593,7 @@ impl Core {
         states.sort_by_key(|s| (s ^ now).count_ones());
         for s in states {
             let off = groups.iter().enumerate().fold(0, |m, (i, g)| if s & 1 << i != 0 { m | g } else { m });
-            for v in 0..4 {
+            for v in 0..fill::ItemVariant::COUNT {
                 self.queue_set(SetSpec { feats: variant_feats(full.feats & !off, v), ..full }, false);
             }
         }
@@ -642,9 +647,17 @@ mod tests {
         assert_eq!(superset_of(keys.iter().copied(), s(feat::COAT), fam), Some(s(feat::CSM | feat::COAT | feat::PFX).key()));
         assert_eq!(superset_of(keys.iter().copied(), s(feat::SPOT), fam), Some(s(fam).key()));
         assert_eq!(superset_of(keys[2..].iter().copied(), s(feat::COAT), fam), None);
-        // variant 0 has no per-item part, variant 3 all of them
+        // variant 0 has no per-item part, the last all of them; TUNNEL-LIGHTS: bit 2 the spots, bit 3 the lamps (with LSHAD)
         assert_eq!(variant_feats(fam, 0), feat::CSM | feat::SPOT);
         assert_eq!(variant_feats(fam, 3), fam);
+        // (TUNNEL-LIGHTS: with the masks, bit 2 the spots, bit 3 the lamps with LSHAD; without, bits 2 / 3 change nothing)
+        assert_eq!(variant_feats(fam, 1), variant_feats(fam, 13));
+        let tl = fam | feat::TLMASK;
+        assert_eq!(variant_feats(tl, 0), feat::CSM);
+        assert_eq!(variant_feats(tl, 3), feat::CSM | feat::COAT | feat::PFX);
+        assert_eq!(variant_feats(tl, 4), feat::CSM | feat::SPOT | feat::TLMASK);
+        assert_eq!(variant_feats(tl | feat::LAMPS | feat::LSHAD, 8), feat::CSM | feat::LAMPS | feat::LSHAD | feat::TLMASK);
+        assert_eq!(variant_feats(tl, fill::ItemVariant::COUNT - 1), tl);
     }
 
     /// The keys' indices are the hand-written scheme they replaced: `group * 6 + 2 * cull + !depth`, the blend groups `1 + pair`

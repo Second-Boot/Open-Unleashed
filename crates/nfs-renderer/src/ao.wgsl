@@ -18,7 +18,7 @@ struct Params {
     n: vec4<f32>,
     // width, height, 1 / width, 1 / height
     size: vec4<f32>,
-    // the half-resolution images' width, height
+    // the reduced images' width, height, their scale (4 = quarter size: levels 1 and 2; 2 = half size: level 3), 0
     half: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> p: Params;
@@ -66,7 +66,7 @@ const SAME_SURFACE_ABS: f32 = 0.05;
 fn fs_ao(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // PERF: this pass runs at half size; it measures the occlusion at the full-size pixel (2x + 1)
     let hpx = vec2<i32>(pos.xy);
-    let px = hpx * 2 + vec2<i32>(1);
+    let px = full_of(hpx);
     let d0 = raw_d(px);
     let z0 = view_z(d0);
     if d0 >= SKY || z0 > p.ao.w {
@@ -162,9 +162,10 @@ fn bw(zs: f32, zc: f32) -> f32 {
 fn clamp_h(q: vec2<i32>) -> vec2<i32> {
     return clamp(q, vec2<i32>(0), vec2<i32>(p.half.xy) - vec2<i32>(1));
 }
-// the full-size pixel a half-size one stands for
+// the full-size pixel a reduced one stands for (half size 2x + 1, quarter size 4x + 2)
 fn full_of(q: vec2<i32>) -> vec2<i32> {
-    return q * 2 + vec2<i32>(1);
+    let s = i32(p.half.z);
+    return q * s + vec2<i32>(s / 2);
 }
 
 // a 5-tap depth-aware blur along one axis of the half-size image (`hpx` its pixel)
@@ -195,7 +196,7 @@ fn fs_blur_v(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 // how near its depth is to this pixel's (so the occlusion of a far surface never bleeds over a silhouette). Evaluated by the
 // apply passes themselves (PERF: no full-size occlusion image, no pass of its own; the value is no longer rounded to 8 bits).
 fn up_vis(px: vec2<i32>, zc: f32) -> f32 {
-    let hp = (vec2<f32>(px) + 0.5) * 0.5 - 0.5;
+    let hp = (vec2<f32>(px) + 0.5) / p.half.z - 0.5;
     let base = vec2<i32>(floor(hp));
     let f = hp - floor(hp);
     var sum = 0.0;
@@ -269,14 +270,4 @@ fn fs_apply_fold(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(1.0);
     }
     return multiplier(up_vis(px, zc), zc);
-}
-
-// E14-PERF, the bounded fold: the full-screen triangle at the raw depth of the fade's end (`linear_z` inverted, a hair beyond),
-// tested `greater`: only the samples nearer than that are shaded (the multiplier is 1 beyond it)
-@vertex
-fn vs_fold(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    let q = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
-    let z = p.ao.w * 1.001;
-    let d = clamp(p.cam.w * (z - p.cam.z) / (z * (p.cam.w - p.cam.z)), 0.0, 1.0);
-    return vec4<f32>(q * 2.0 - 1.0, d, 1.0);
 }

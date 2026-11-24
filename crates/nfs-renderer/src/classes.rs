@@ -206,7 +206,7 @@ struct Object {
     sky_v: vec4<f32>,
     sky_on: vec4<f32>,
     // ENHANCEMENT E8: .x the material's reflection class (REFL_NONE, REFL_PAINT, REFL_GLASS; E17 REFL_WATER, E26 REFL_WET_ROAD /
-    // REFL_SKID), .y its strength (not read), .z E16: 1 = the car ambient takes the probe, .w E26: the wetness / E49: 1 = the player's
+    // REFL_SKID), .y its strength (not read; E15 / E23 TUNNEL-LIGHTS with both on: the item's light masks as bits, `gpu/light_mask.rs`), .z E16: 1 = the car ambient takes the probe, .w E26: the wetness / E49: 1 = the player's
     // own faces
     refl: vec4<f32>,
     // ENHANCEMENT E12: .x the fade distance in metres (0 = none), .y SOFT_FADE_WHITE = the multiplying pair (fade toward white),
@@ -344,6 +344,9 @@ pub(crate) mod feat {
         /// ENHANCEMENT ENH-FE3D / ENH-GARAGE (SHADOW-REFACTOR): the front-end car's focus shadow (`csm.misc.y` `SHADOW_FOCUS`; a race
         /// frame never runs it)
         FOCUS = 16,
+        /// ENHANCEMENT E15 / E23 (PERF, TUNNEL-LIGHTS): the per-item light masks' tests in the two loops (`refl.y`,
+        /// `gpu/light_mask.rs`); only with both switches on, so a frame with either at 0 keeps the shader it had before
+        TLMASK = 17,
     }
     /// The parts only an item with a reflection class runs (`object.refl.x`: `gpu/fill.rs` `ItemVariant::of`)
     pub const SURFACE: u32 = COAT | WATER | RAIN | NEAR;
@@ -354,7 +357,7 @@ pub(crate) mod feat {
     pub const PER_ITEM: u32 = SURFACE | EFFECT;
     /// What the rear-view mirror's pass never runs (`Core::no_reflections`: no cascades, contact shadows, lamps or spots, and
     /// `globals.ambient.z` 1 skips the coat)
-    pub const NOT_IN_MIRROR: u32 = CSM | CONTACT | SPOT | LAMPS | LSHAD | COAT | MOON | CARSH | NEAR | FOCUS;
+    pub const NOT_IN_MIRROR: u32 = CSM | CONTACT | SPOT | LAMPS | LSHAD | COAT | MOON | CARSH | NEAR | FOCUS | TLMASK;
 }
 
 /// PERF (PERF-B): the parts of the mesh shader a set of switches can run (see [`feat`]); the original's set has none.
@@ -378,6 +381,7 @@ pub(crate) fn mesh_features(e: &crate::Enhancements) -> u32 {
         (e.is_on(crate::E9) && e.is_on(crate::E51), feat::CARSH),
         (e.is_on(crate::E49) && e.is_on(crate::E8), feat::NEAR),
         (e.is_on(crate::E9), feat::FOCUS),
+        (e.is_on(crate::E15) && e.is_on(crate::E23), feat::TLMASK),
     ] {
         if on {
             f |= bit;
@@ -418,8 +422,55 @@ pub(crate) fn mesh_shader_source(feats: u32) -> String {
         }
     }
     assert!(stack.is_empty(), "shader.wgsl: an //@if is not closed");
+    // TEST GLUE `NFS_TL_OLD` / `NFS_TL_ATTR` (TUNNEL-LIGHTS measurement): the lights' loops patched (unset: the text as it is)
+    if feats & (feat::SPOT | feat::LAMPS) != 0 {
+        let d = crate::dbg::flags();
+        kept = tunnel_lights_variant(kept, d.tl_old, d.tl_attr);
+    }
     // (`ign`: the front-end focus shadow's per-pixel turn, ENH-FE3D; the turns: the Vogel discs, the water's ripple)
     crate::wgsl::compose(&[&wgsl_consts(), crate::wgsl::IGN, crate::wgsl::ANGLES, crate::wgsl::BYTE, crate::wgsl::NDC_UV, crate::wgsl::LINEAR_Z, SH_LUMA, &faces_wgsl(), OBJECT_WGSL, &kept])
+}
+
+/// TEST GLUE `NFS_TL_ATTR` bits (TUNNEL-LIGHTS measurement, [`tunnel_lights_variant`]): the street lamps' loop empty, the spots'
+/// loop empty, the spots' shadow lookup gone (fully lit).
+pub(crate) mod tl_attr {
+    pub const NO_LAMPS: u32 = 1;
+    pub const NO_SPOTS: u32 = 2;
+    pub const NO_SPOT_SHADOW: u32 = 4;
+    #[cfg(test)]
+    pub const ALL: u32 = 7;
+}
+
+/// TEST GLUE `NFS_TL_OLD=1` / `NFS_TL_ATTR=<bits>` (ENHANCEMENT E23 / E15, TUNNEL-LIGHTS measurement, `dbg::Flags`): `shader.wgsl`'s
+/// lights' loops patched. `old`: without the per-item mask tests (every light of the frame looked at, the text before
+/// TUNNEL-LIGHTS); `attr` ([`tl_attr`]) cuts a part for the attribution of the cost. Panics when the text it patches has moved.
+pub(crate) fn tunnel_lights_variant(src: String, old: bool, attr: u32) -> String {
+    const LAMPS_TEST: &str = "        if i < TL_LAMP_BITS && (bitcast<u32>(object.refl.y) & (1u << u32(i))) == 0u {\n            continue;\n        }\n";
+    const SPOTS_TEST: &str = "        if (bitcast<u32>(object.refl.y) & (1u << u32(i + TL_LAMP_BITS))) == 0u {\n            continue;\n        }\n";
+    const SPOT_SHADOW: &str = "        if f32(i) < spots.shadow.x {\n";
+    let patch = |src: String, from: &str, to: &str| {
+        // (a part the feature set cut is not there: nothing to patch)
+        match src.matches(from).count() {
+            0 => src,
+            1 => src.replacen(from, to, 1),
+            _ => panic!("NFS_TL_*: `{from}` is not unique in shader.wgsl"),
+        }
+    };
+    let mut s = src;
+    if old {
+        s = patch(s, LAMPS_TEST, "");
+        s = patch(s, SPOTS_TEST, "");
+    }
+    if attr & tl_attr::NO_LAMPS != 0 {
+        s = patch(s, "    let count = i32(lamps.params.x);\n", "    let count = 0;\n");
+    }
+    if attr & tl_attr::NO_SPOTS != 0 {
+        s = patch(s, "    let count = i32(spots.params.x);\n", "    let count = 0;\n");
+    }
+    if attr & tl_attr::NO_SPOT_SHADOW != 0 {
+        s = patch(s, SPOT_SHADOW, "        if false {\n");
+    }
+    s
 }
 
 #[cfg(test)]
@@ -473,6 +524,24 @@ pub(crate) mod tests {
         assert!(mesh_shader_source(0).len() < mesh_shader_source(feat::CSM).len());
         // the original's set has no part
         assert_eq!(mesh_features(&crate::Enhancements::ORIGINAL), 0);
+    }
+
+    /// TEST GLUE (TUNNEL-LIGHTS): every `NFS_TL_OLD` / `NFS_TL_ATTR` variant of the full shader patches its text (each patch finds
+    /// what it replaces) and validates; the old loops are the plain `for i < count` ones.
+    #[test]
+    fn the_tunnel_lights_variants_validate() {
+        let base = mesh_shader_source(feat::ALL);
+        let old = tunnel_lights_variant(base.clone(), true, 0);
+        assert_eq!((base.matches("bitcast<u32>(object.refl.y)").count(), old.matches("bitcast<u32>(object.refl.y)").count()), (2, 0));
+        assert!(base.contains(&format!("const TL_LAMP_BITS: i32 = {};", crate::gpu::TL_LAMP_BITS)));
+        for o in [false, true] {
+            for attr in 0..=tl_attr::ALL {
+                let s = tunnel_lights_variant(base.clone(), o, attr);
+                assert!(attr == 0 && !o || s != base, "{o} {attr} patched nothing");
+                let module = naga::front::wgsl::parse_str(&s).unwrap_or_else(|e| panic!("{o} {attr}: {e}"));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{o} {attr}: {e:?}"));
+            }
+        }
     }
 
     /// The size in bytes of the mesh shader's struct `name` (every part in: the layout naga gives it, the one the GPU reads).
@@ -544,7 +613,7 @@ pub(crate) mod tests {
         assert_eq!([SOFT_FADE_ALPHA, SOFT_FADE_BLACK, SOFT_FADE_WHITE], [0.0, 1.0, 2.0]);
         assert_eq!([PART_LIT, PART_LIT_WORLD], [2.0, 3.0]);
         assert_eq!([SHADOW_SUN, SHADOW_MOON, SHADOW_FOCUS], [0.0, 2.0, 3.0]);
-        assert_eq!(feat::ALL, (1 << 17) - 1, "the parts' bits are 0..16, each once");
+        assert_eq!(feat::ALL, (1 << 18) - 1, "the parts' bits are 0..17, each once");
         assert_eq!(CASCADE_BLEND_START + CASCADE_BLEND, 1.0);
     }
 }

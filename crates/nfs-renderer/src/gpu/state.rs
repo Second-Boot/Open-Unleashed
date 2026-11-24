@@ -153,12 +153,12 @@ pub(super) struct PipelineCache {
     pub(super) sets: std::collections::HashMap<u64, Vec<wgpu::RenderPipeline>>,
     /// PERF (PERF-B): the sets of item variants 1..=3 (`classes::feat::SURFACE` / `EFFECT` parts, `ensure_pipelines`; empty =
     /// the variant draws with an earlier set, `var_set`); variant 0 is `pipelines`
-    pub(super) vars: [Vec<wgpu::RenderPipeline>; 3],
+    pub(super) vars: [Vec<wgpu::RenderPipeline>; super::fill::ItemVariant::COUNT - 1],
     /// PERF (PERF-D): the keys of the sets the four item variants draw with (the wanted ones, or their stand-ins while those
     /// are built)
-    pub(super) cur: [u64; 4],
+    pub(super) cur: [u64; super::fill::ItemVariant::COUNT],
     /// PERF (PERF-B): an item variant's set (0 = `pipelines`, k = `vars[k - 1]`)
-    pub(super) var_set: [u8; 4],
+    pub(super) var_set: [u8; super::fill::ItemVariant::COUNT],
     /// PERF (PERF-D): the sets built off the frame (`pipelines.rs`)
     pub(super) builder: pipelines::SetBuilder,
     /// PERF (PERF-D): a frame waits for its exact sets instead of drawing with a stand-in (`Renderer::set_exact_pipelines`)

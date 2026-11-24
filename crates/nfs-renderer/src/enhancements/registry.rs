@@ -169,10 +169,10 @@ pub const REGISTRY: &[Entry] = &[
         token: "E14",
         name: ["corner shading (AO)", "затенение углов (AO)"],
         help: [
-            "a light ambient occlusion in creases and corners (under the car, wheel arches, kerbs, wall bases), fading out beyond about 40 m; weak because the track's vertex lighting already carries occlusion",
-            "лёгкое затенение в складках и углах (под машиной, арки колёс, бордюры, основания стен), исчезает дальше ~40 м; слабое, так как освещение трассы уже содержит затенение",
+            "a light ambient occlusion in creases and corners (under the car, wheel arches, kerbs, wall bases), fading out beyond about 40 m; weak because the track's vertex lighting already carries occlusion; «medium, sharp» computes it at a finer resolution: crisper corners, about 0.5 ms slower",
+            "лёгкое затенение в складках и углах (под машиной, арки колёс, бордюры, основания стен), исчезает дальше ~40 м; слабое, так как освещение трассы уже содержит затенение; «средне, чётко» считает его в более высоком разрешении: углы чётче, примерно на 0,5 мс медленнее",
         ],
-        levels: &[["off", "выкл"], ["weak", "слабо"], ["medium", "средне"]],
+        levels: &[["off", "выкл"], ["weak", "слабо"], ["medium", "средне"], ["medium, sharp", "средне, чётко"]],
         default_level: 1,
         platforms: Platforms::All,
     },

@@ -429,29 +429,31 @@ pub(super) fn object_uniform(f: &ObjectFrame, i: usize, item: &DrawItem, mat: Op
 /// E26's wet road / skid); bit 1 the effect parts (`classes::feat::EFFECT`) — a spark or a lit particle (`hdr.y` > 0, `hdr.z` >
 /// PART_LIT - 0.5, E18), a soft fade (`soft.x` > 0, E12), an HDR boost (`hdr.x` > 1, E11). Without a bit the item draws the
 /// same with a shader built without those parts. The value is the variant's bits (`as usize` indexes `Core::var_set`).
+/// ENHANCEMENT E15 / E23 (PERF, TUNNEL-LIGHTS): bit 2 the headlight spots (`classes::feat::SPOT`), bit 3 the street lamps
+/// (`feat::LAMPS` with E47's `LSHAD` inside it): a light receiver (`soft.z`) with some spot / lamp in its masks
+/// (`gpu/light_mask.rs`). Without the bit the item's loop over those lights adds exactly 0, so a shader without the part draws it
+/// the same (the Metal compiler may order the rest of `shade` differently: 1/255 on some pixels, `RE/notes/ENHANCEMENTS.md`
+/// TUNNEL-LIGHTS). Only with `masks` (the item's lamps and spots, when the frame's items carry them: E15 and E23 on,
+/// `Core::write_objects`); else, and with TEST GLUE `NFS_TL_VAR=0`, bits 2 and 3 are always set (the four variants before).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub(super) enum ItemVariant {
-    /// neither: the shader without the per-item parts draws it the same
-    Plain = 0,
-    /// a reflection class (`classes::feat::SURFACE`)
-    Surface = 1,
-    /// a spark / lit particle, a soft fade or an HDR boost (`classes::feat::EFFECT`)
-    Effect = 2,
-    Both = 3,
-}
+pub(super) struct ItemVariant(pub u8);
 
 impl ItemVariant {
+    /// How many variants there are (the sets `Core::pipes` keeps per frame state).
+    pub(super) const COUNT: usize = 16;
+    /// Every per-item part (an item whose variant is not known).
+    pub(super) const ALL: Self = Self(Self::COUNT as u8 - 1);
+
     /// The parts an item's uniform can enter, by the shader's own tests of those parts.
-    pub(super) fn of(o: &ObjectUniform) -> Self {
+    pub(super) fn of(o: &ObjectUniform, masks: Option<[u32; 2]>) -> Self {
         let surface = o.refl[0] > classes::REFL_NONE + 0.5;
         let effect = o.hdr[1] > 0.0 || o.hdr[2] > classes::PART_LIT - 0.5 || o.soft[0] > 0.0 || o.hdr[0] > 1.0;
-        match (surface, effect) {
-            (false, false) => Self::Plain,
-            (true, false) => Self::Surface,
-            (false, true) => Self::Effect,
-            (true, true) => Self::Both,
-        }
+        // (the lights' block runs only for a receiver, `soft.z`)
+        let m = masks.filter(|_| crate::dbg::flags().tl_var);
+        let recv = o.soft[2] > classes::RECV_NONE + 0.5;
+        let spot = m.is_none_or(|m| recv && m[1] != 0);
+        let lamps = m.is_none_or(|m| recv && m[0] != 0);
+        Self(u8::from(surface) | u8::from(effect) << 1 | u8::from(spot) << 2 | u8::from(lamps) << 3)
     }
 }
 

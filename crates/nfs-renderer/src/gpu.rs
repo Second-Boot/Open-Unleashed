@@ -10,6 +10,10 @@ mod shadowmap;
 mod carsun;
 mod spot;
 mod lamps;
+mod light_mask;
+/// ENHANCEMENT E15 / E23 (TUNNEL-LIGHTS): the lamps' share of the packed light masks (the shader's `TL_LAMP_BITS`)
+#[cfg(test)]
+pub(crate) const TL_LAMP_BITS: usize = light_mask::LAMP_BITS;
 mod contact;
 mod fill;
 mod init;
@@ -158,7 +162,8 @@ struct ObjectUniform {
     sky_u: [f32; 4],
     sky_v: [f32; 4],
     sky_on: [f32; 4],
-    /// ENHANCEMENT E8: `.x` the material's reflection class (0 none, 1 paint, 2 glass), `.y` its strength
+    /// ENHANCEMENT E8: `.x` the material's reflection class (0 none, 1 paint, 2 glass), `.y` its strength (unread by the shaders;
+    /// ENHANCEMENT E15 / E23, TUNNEL-LIGHTS, with both on: the item's light masks, `light_mask::pack`)
     refl: [f32; 4],
     /// ENHANCEMENT E12: `.x` the fade distance in metres (0 = a hard edge), `.y` how the fade is laid
     /// on the colour (0 alpha only, 2 toward white for the multiplying blend)

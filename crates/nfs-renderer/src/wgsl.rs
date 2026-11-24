@@ -129,15 +129,19 @@ pub(crate) enum DepthKind {
     /// PERF: the depth as the soft-particle pass already converted it (`R32Float`, the nearest sample of each pixel): a plain
     /// single-sample read, far friendlier to the cache than a multisampled depth when the rays fan out over the screen
     Soft = 2,
+    /// ENHANCEMENT E36 (PERF, E36-FOLD): the multisampled depth read as the nearest of each pixel's samples, the same value the
+    /// soft-particle pass's conversion writes (`soft.wgsl` `fs_ms`: the same loop, the same order), so a pass reading it in place of
+    /// that conversion sees the same bits without the conversion being run
+    MultiNearest = 3,
 }
 
 impl DepthKind {
     #[cfg(test)]
-    pub const ALL: [DepthKind; 3] = [DepthKind::Single, DepthKind::Multi, DepthKind::Soft];
+    pub const ALL: [DepthKind; 4] = [DepthKind::Single, DepthKind::Multi, DepthKind::Soft, DepthKind::MultiNearest];
 
     /// The image's binding in group 0.
     pub fn binding(self) -> u32 {
-        [1, 0, 5][self as usize]
+        [1, 0, 5, 0][self as usize]
     }
 
     /// The image's declaration, `depth_at(p)` (the raw depth 0..1 at pixel `p`) and `depth_dims()` (its size).
@@ -158,13 +162,23 @@ impl DepthKind {
                  fn depth_at(p: vec2<i32>) -> f32 { return textureLoad(soft_t, p, 0).r; }\n\
                  fn depth_dims() -> vec2<u32> { return textureDimensions(soft_t); }\n"
             }
+            DepthKind::MultiNearest => {
+                "\n@group(0) @binding(0) var depth_ms: texture_depth_multisampled_2d;\n\
+                 fn depth_at(p: vec2<i32>) -> f32 {\n\
+                     var d = 1.0;\n\
+                     let n = i32(textureNumSamples(depth_ms));\n\
+                     for (var s = 0; s < n; s++) { d = min(d, textureLoad(depth_ms, p, s)); }\n\
+                     return d;\n\
+                 }\n\
+                 fn depth_dims() -> vec2<u32> { return textureDimensions(depth_ms); }\n"
+            }
         }
     }
 
     /// The image's layout entry (fragment stage).
     pub fn layout_entry(self) -> wgpu::BindGroupLayoutEntry {
         let sample_type = if self == DepthKind::Soft { wgpu::TextureSampleType::Float { filterable: false } } else { wgpu::TextureSampleType::Depth };
-        crate::gfx::bgl_tex(self.binding(), sample_type, self == DepthKind::Multi)
+        crate::gfx::bgl_tex(self.binding(), sample_type, matches!(self, DepthKind::Multi | DepthKind::MultiNearest))
     }
 }
 
@@ -230,10 +244,13 @@ mod tests {
                 }
             }
         }
+        v.push(("shafts mask".to_string(), crate::shafts::mask_source()));
         for kind in DepthKind::ALL {
             v.push((format!("shafts {kind:?}"), crate::shafts::source(kind)));
             for steps in [crate::haze::STEPS_SUBTLE, crate::haze::STEPS_STRONG] {
-                v.push((format!("haze {kind:?} steps={steps}"), crate::haze::source(kind, steps)));
+                for skip in [false, true] {
+                    v.push((format!("haze {kind:?} steps={steps} skip={skip}"), crate::haze::source(kind, steps, skip)));
+                }
             }
             for samples in [1, 4] {
                 v.push((format!("lbeam {kind:?} samples={samples}"), crate::lbeam::source(kind, samples)));

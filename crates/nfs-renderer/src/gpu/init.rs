@@ -142,9 +142,9 @@ impl Core {
             pipes: state::PipelineCache {
                 pipelines: pipelines.clone(),
                 sets: std::collections::HashMap::from([(1, pipelines.clone())]),
-                vars: [Vec::new(), Vec::new(), Vec::new()],
-                cur: [1; 4],
-                var_set: [0; 4],
+                vars: std::array::from_fn(|_| Vec::new()),
+                cur: [1; fill::ItemVariant::COUNT],
+                var_set: [0; fill::ItemVariant::COUNT],
                 builder: Default::default(),
                 exact: false,
                 shader,

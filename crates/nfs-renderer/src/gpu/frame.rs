@@ -168,7 +168,7 @@ impl Core {
         for &idx in bucket {
             let d = &draws[idx as usize];
             // PERF (PERF-B): an item that can take a per-item part draws with a set that has it (`ensure_pipelines`)
-            let var = (self.pipes.var_set[self.item_var.get(idx as usize).copied().unwrap_or(fill::ItemVariant::Both) as usize] as usize) << SET_SHIFT;
+            let var = (self.pipes.var_set[self.item_var.get(idx as usize).copied().unwrap_or(fill::ItemVariant::ALL).0 as usize] as usize) << SET_SHIFT;
             let next = Run { first: idx, count: 1, pipeline: d.group.index(ms) | var, material: d.material, sky: d.sky, mesh: d.mesh };
             if d.twice {
                 // two pipelines in turn on one item: never merged, and the run before it
@@ -479,11 +479,27 @@ impl Core {
             };
             let (csm, contact) = (|it: &crate::DrawItem| self.csm_receive(it), Core::contact_receive);
             let rx = fill::Receivers { csm: &csm, contact: &contact };
+            // ENHANCEMENT E23 / E15 (PERF, TUNNEL-LIGHTS): the lights that can reach each item
+            // (only with both switches on: with either at 0 the items keep every light and the variants they had, the shader its loops)
+            let tl = self.enhancements.is_on(crate::E15) && self.enhancements.is_on(crate::E23);
+            // (the environment faces' passes: every light in every mask, the shader still reads them; narrowed there (TEST GLUE
+            // `NFS_TL_ENV=1`) a face of monaco1's sequence lost a spot the full lights drew: `RE/notes/ENHANCEMENTS.md` TUNNEL-LIGHTS)
+            let env_full = !crate::dbg::flags().tl_env && self.env.building;
+            let cull = (tl && (lights.spot.is_some() || lights.lamps_on)).then(|| light_mask::LightCull::new(f.scene));
             for (i, item) in f.scene.items.iter().take(n).enumerate() {
                 let mat = self.res.materials.get(item.material.0 as usize);
-                let o = fill::object_uniform(&of, i, item, mat.map(GpuMaterial::fill), draws[i].sky_on, &rx);
+                let mut o = fill::object_uniform(&of, i, item, mat.map(GpuMaterial::fill), draws[i].sky_on, &rx);
+                let masks = cull.as_ref().map(|c| {
+                    let m = c.masks(self.item_sphere(item).filter(|_| !env_full));
+                    // (`refl.y`, unread by the shaders: the masks' bits)
+                    o.refl[1] = light_mask::pack(m);
+                    if crate::dbg::flags().tl_stats && f.depth_far == VIEW_FAR && !f.with_sprites {
+                        light_mask::note_stats(c, i == 0, o.soft[2], m);
+                    }
+                    m
+                });
                 // PERF (PERF-B): which items draw with the set that has the per-item parts
-                item_var.push(fill::ItemVariant::of(&o));
+                item_var.push(fill::ItemVariant::of(&o, masks));
                 solid.push(mat.is_some_and(|m| self.alpha_test_never_fails(m, &o, &draws[i])));
                 objects.push(o);
             }
@@ -513,7 +529,7 @@ impl Core {
     /// the main pass keeps for them (its depth, its samples), and whether the depth is kept to the end of the frame (E27 /
     /// the depth of field (photo mode, E31) / E40 / ENH-TEMPORAL). `overlay`: the frame has an overlay stage (the lens flare).
     /// `spot_lit`: E15 lights spots this frame (its uniform's count is above 0; without them `spot_pass` zeroes it).
-    fn post_flags(&self, f: &FrameIn, camera: &Camera, overlay: bool, spot_lit: bool) -> PostFlags {
+    fn post_flags(&self, f: &FrameIn, camera: &Camera, overlay: bool, spot_lit: bool, ms: bool) -> PostFlags {
         let (scene, with_sprites, depth_far, vp_j) = (f.scene, f.with_sprites, f.depth_far, f.vp_j);
         // the inverse clip transform E36 and E44 rebuild positions with: taken once, by the first that runs
         let inv = std::cell::OnceCell::new();
@@ -547,7 +563,20 @@ impl Core {
             crate::lbeam::Frame { inv_vp: inv_vp(), eye: camera.position, fwd, planes: [camera.near, camera.far], beams: b }
         });
         let post_depth = shafts.is_some() || haze.is_some() || lbeam.is_some();
-        let shafts_ms = post_depth && overlay;
+        // ENHANCEMENT E13 (PERF, E13-RESOLVE): the shafts' composite is not a pass of its own loading and storing the scene colour
+        // (with the lens flare after it on a multisampled frame: every sample, ~2-3 ms at 4K) when a pass over that colour follows:
+        // the lighthouse beam's (E44, drawn right after the shafts: the composite becomes its first draw, the same order), else the
+        // lens flare's on a multisampled frame, which loads and resolves the samples anyway (not with ENH-TEMPORAL: its extra
+        // attachments in that pass); the haze between them adds, so the shafts after it give the same sum.
+        // TEST GLUE `NFS_E13_PART=old`: the pass of its own.
+        use crate::shafts::Fold;
+        let fold_shafts = match () {
+            _ if shafts.is_none() || crate::dbg::flags().e13_part.old => Fold::None,
+            _ if lbeam.is_some() => Fold::Beam,
+            _ if overlay && ms && f.tcur.is_none() => Fold::Flare,
+            _ => Fold::None,
+        };
+        let shafts_ms = overlay && (haze.is_some() || lbeam.is_some() || (shafts.is_some() && fold_shafts != Fold::Flare));
         // ENHANCEMENT E27: the depth is kept to the end of the frame for the motion blur (the main view's float scene)
         // ENHANCEMENT ENH-TEMPORAL: ... and for the temporal pass (and the upscaler after it)
         let keep_depth = f.tcur.is_some()
@@ -559,7 +588,7 @@ impl Core {
                 && self.cur_hdr.is_some()
                 && !with_sprites
                 && depth_far == VIEW_FAR);
-        PostFlags { shafts, haze, lbeam, post_depth, shafts_ms, keep_depth, blended_depth: true }
+        PostFlags { shafts, haze, lbeam, post_depth, shafts_ms, fold_shafts, keep_depth, blended_depth: true }
     }
 
     /// One pass of the 3-D stages over the frame's targets, `role` (the lens reference, the main pass, the split pass's blended
@@ -627,7 +656,7 @@ impl Core {
         if ao_level > 0 {
             let ssao = self.ssao.get_or_insert_with(|| crate::ao::Ssao::new(&self.device));
             let over = crate::ao::AoTarget { camera, aspect, colour: tg.color(), format: tg.target.format(), samples: ms.map_or(1, |m| m.samples), soft: &sv, depth_ms: ms.map(|m| &m.depth), size: (w, h), far: far.as_ref(), fold };
-            ssao.run(&self.device, &mut self.belt, encoder, ao_level, &over, crate::dbg::flags().ao_part);
+            ssao.run(&self.device, &mut self.belt, encoder, ao_level, &over);
             pre = ssao.fold_draw();
         }
         (sv, pre)
@@ -649,23 +678,43 @@ impl Core {
     /// ENHANCEMENTS E13 / E44 / E36: the passes over the finished scene, in this order: the light shafts, the lighthouse
     /// beam, the haze (before the lens flare's test and elements, the sprites and the tone map). `soft_view`: the split
     /// pass's depth image (see below).
-    fn scene_depth_passes(&mut self, encoder: &mut wgpu::CommandEncoder, post: PostFlags, tg: &FrameTargets, camera: &Camera, overlay: bool, mut soft_view: Option<wgpu::TextureView>) {
+    /// Returns the light shafts' folded composite (E13-RESOLVE, [`PostFlags::fold_shafts`] = `Flare`) for the lens flare's pass to
+    /// draw first (`Beam`: drawn here first in the lighthouse beam's pass).
+    fn scene_depth_passes(&mut self, encoder: &mut wgpu::CommandEncoder, post: PostFlags, tg: &FrameTargets, camera: &Camera, overlay: bool, mut soft_view: Option<wgpu::TextureView>) -> Option<(wgpu::RenderPipeline, wgpu::BindGroup)> {
         // ENHANCEMENT ENH-HAZEDEPTH / ENH-SHAFTDEPTH: `soft_view` holds the OPAQUE-only depth (converted between the opaque and the
         // blended stage of a split pass, E12 / E14); the blended foliage writes depth too, so the shafts (E13: the sky mask) and the haze
         // (E36) read ONE fresh conversion of the FULL depth into the same image (E12's particles and E14 are done with it), as the lighthouse
         // beam reads the full depth (ENH-LBEAM2). No second pass: both effects share it; nothing runs without them.
         // PERF (picture identical): when no item of the blended half writes depth (`post.blended_depth`), the depth after it is
         // the opaque one, already in the image: no conversion
-        if soft_view.is_some() && post.blended_depth && (post.shafts.is_some() || post.haze.is_some()) {
+        // PERF (E13-RESOLVE, picture identical): on a multisampled frame with the lens flare after the passes they read the
+        // multisampled depth itself ([`over_scene`]), never this image: no conversion (TEST GLUE `NFS_E13_PART=old`: as before,
+        // `old,noconv` the old path without it)
+        // ... and without the lens flare, when the shafts alone would read it (no haze), they read the multisampled depth through their
+        // own mask, which takes the same nearest sample (`shafts.rs` `Mask::Nearest`): no conversion either
+        let part = crate::dbg::flags().e13_part;
+        let new_path = !part.old && !part.nomask;
+        let unread = tg.ms.is_some() && overlay && (!part.old || part.noconv);
+        let converts = soft_view.is_some() && post.blended_depth && (post.shafts.is_some() || post.haze.is_some()) && !unread;
+        // ENHANCEMENT E36 (PERF, E36-FOLD, picture identical): ... nor for the haze over the resolved image (no lens flare after it):
+        // its march and composite read the multisampled depth's nearest sample themselves (`DepthKind::MultiNearest`, the value the
+        // conversion would have written), and the shafts of the same frame their mask from it (`Mask::Nearest`); the conversion's
+        // full-size write and its read back are gone (TEST GLUE `NFS_E36_PART=old`: as before, `conv`: the new path with the conversion)
+        let haze_nearest = converts && tg.ms.is_some() && !overlay && post.haze.is_some() && { let p = crate::dbg::flags().e36_part; !p.old && !p.conv } && (post.shafts.is_none() || new_path);
+        let nearest = converts && new_path && tg.ms.is_some() && (post.haze.is_none() || haze_nearest);
+        if converts && !nearest && !haze_nearest {
             let soft = self.soft.get_or_insert_with(|| crate::soft::SoftDepth::new(&self.device));
             soft_view = Some(soft.convert(&self.device, encoder, tg.depth(), tg.ms.is_some(), tg.target.width(), tg.target.height()));
             crate::prof::mark(encoder, Stage::DepthConversion2);
         }
         // ENHANCEMENT E13: the light shafts, added into the finished float scene (before the lens
         // flare's test and elements, the sprites and the tone map)
+        let mut fold = None;
         if let Some(sh) = post.shafts {
             let pass = self.shafts.get_or_insert_with(|| crate::shafts::ShaftsPass::new(&self.device, HDR_FORMAT));
-            pass.draw(&mut self.belt, encoder, &sh, [camera.near, camera.far], &over_scene(tg, overlay, soft_view.as_ref()));
+            // (`nearest`: the multisampled depth in place of the conversion not run, [`over_scene`] without the split pass's image)
+            let at = over_scene(tg, overlay, if nearest { None } else { soft_view.as_ref() });
+            fold = pass.draw(&mut self.belt, encoder, &sh, [camera.near, camera.far], &at, post.fold_shafts, nearest);
             crate::prof::mark(encoder, Stage::Shafts);
         }
         // ENHANCEMENT E44: the lighthouse beam, over the finished scene before the shafts / haze (they add to it) and the lens flare.
@@ -674,15 +723,23 @@ impl Core {
         // stage of a split pass, E12 / E14): the beam was drawn over every blended tree and bush in front of the lamp.
         if let Some(bf) = post.lbeam {
             let pass = self.lbeam.get_or_insert_with(|| crate::lbeam::LBeamPass::new(&self.device, HDR_FORMAT));
-            pass.draw(&mut self.belt, encoder, &bf, &over_scene(tg, overlay, None));
+            // E13-RESOLVE: the shafts' composite as the pass's first draw ([`crate::shafts::Fold::Beam`])
+            let pre = fold.take_if(|_| post.fold_shafts == crate::shafts::Fold::Beam);
+            pass.draw(&mut self.belt, encoder, &bf, &over_scene(tg, overlay, None), pre.as_ref());
             crate::prof::mark(encoder, Stage::LighthouseBeam);
         }
         // ENHANCEMENT E36: the haze, after the shafts and before the lens flare, the sprites and the tone map
         if let Some(hf) = post.haze {
             let pass = self.haze.get_or_insert_with(|| crate::haze::HazePass::new(&self.device, HDR_FORMAT));
-            pass.draw(&mut self.belt, encoder, &hf, &over_scene(tg, overlay, soft_view.as_ref()), &self.spot.uniform.buf, self.spot.view());
+            let at = match tg.ms {
+                // E36-FOLD: the multisampled depth's nearest sample in place of the conversion not run
+                Some(m) if haze_nearest => crate::gfx::OverScene { depth: &m.depth, kind: DepthKind::MultiNearest, colour: tg.view, resolve: None, samples: 1, keep: false },
+                _ => over_scene(tg, overlay, soft_view.as_ref()),
+            };
+            pass.draw(&mut self.belt, encoder, &hf, &at, &self.spot.uniform.buf, self.spot.view());
             crate::prof::mark(encoder, Stage::Haze);
         }
+        fold
     }
 
     /// Draw `d.scene` into `d.view` / `d.depth`: the 3-D items (sky, opaque, blended), then — when
@@ -803,7 +860,7 @@ impl Core {
         let clear = wgpu::Color { r: c[0], g: c[1], b: c[2], a: c[3] };
         let probe = scene.lens_probe.filter(|_| can_copy);
         let overlay = !buckets[DrawStage::Overlay as usize].is_empty();
-        let post = self.post_flags(&f, camera, overlay, lights.spot.is_some());
+        let post = self.post_flags(&f, camera, overlay, lights.spot.is_some(), ms.is_some());
         let tg = FrameTargets { view, target, depth_view, ms };
         let tcur = f.tcur.as_ref();
         // ENHANCEMENT ENH-TEMPORAL: the object bind group that has the matrices; master's in master's frame
@@ -828,7 +885,7 @@ impl Core {
         if split {
             // ENHANCEMENT E14 (E14-PERF): the multiply folded into the blended half's pass (not with ENH-TEMPORAL's extra
             // attachments: its pipeline has the one colour target)
-            let fold = crate::dbg::flags().ao_part.folded() && tcur.is_none();
+            let fold = tcur.is_none();
             let (sv, pre) = self.soft_and_ao(&mut encoder, tg, camera, aspect, ao_level, fold);
             crate::prof::mark(&mut encoder, Stage::SoftDepthAo);
             soft_view = Some(sv.clone());
@@ -840,7 +897,7 @@ impl Core {
         // the split pass's blended half writes depth: one of its items has a blended material with depth writes (`device_states`,
         // the only blended pipelines that write it, `pipelines.rs`)
         let post = PostFlags { blended_depth: split && blended_zwrite, ..post };
-        self.scene_depth_passes(&mut encoder, post, tg, camera, overlay, soft_view);
+        let shafts_fold = self.scene_depth_passes(&mut encoder, post, tg, camera, overlay, soft_view);
         // The lens flare's test (0x460525): the block of the finished 3-D pass, before the flare's
         // own elements are laid over it
         if let Some(p) = probe.filter(|p| p.test) {
@@ -848,9 +905,10 @@ impl Core {
             crate::prof::mark(&mut encoder, Stage::LensTest);
         }
         // the lens flare's elements (0x460460 → 0x451710): flat on the screen over the finished
-        // frame, under no depth test
+        // frame, under no depth test. ENHANCEMENT E13 (E13-RESOLVE): the light shafts' folded composite drawn first in the pass
+        // (the lens test above read the scene without them, as with E13 off)
         if overlay {
-            self.stage_pass(&mut encoder, &cx, StageRole::Overlay, &self.globals_bg, None);
+            self.stage_pass(&mut encoder, &cx, StageRole::Overlay, &self.globals_bg, shafts_fold.as_ref());
             crate::prof::mark(&mut encoder, Stage::Overlay);
         }
         self.sprite_pass(&mut encoder, scene, n_sprites, view, depth_view);
@@ -973,6 +1031,8 @@ struct PostFlags {
     post_depth: bool,
     /// ... and the lens flare draws after them: they go over the multisampled colour (kept), not the resolved image
     shafts_ms: bool,
+    /// ENHANCEMENT E13 (E13-RESOLVE): the light shafts' composite is drawn first in the lens flare's pass, not in a pass of its own
+    fold_shafts: crate::shafts::Fold,
     /// the depth is kept to the end of the frame (E27 / the depth of field (photo mode, E31) / E40 / ENH-TEMPORAL)
     keep_depth: bool,
     /// a split pass's blended half writes depth (set after the split; `true` until then)

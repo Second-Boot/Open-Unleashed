@@ -1,4 +1,5 @@
 
+// scale: x = full-size pixels per rays texel, yz = the full size, w = the depth of the 1.5 m cut (E13-RESOLVE's folded composite)
 struct U { sun: vec2<f32>, strength: f32, near: f32, tint: vec4<f32>, scale: vec4<f32> };
 @group(0) @binding(2) var<uniform> u: U;
 @group(0) @binding(3) var rays: texture_2d<f32>;
@@ -56,4 +57,29 @@ const GAIN: f32 = 0.42;
     }
     let dims = vec2<f32>(depth_dims());
     return vec4<f32>(textureSampleLevel(rays, rays_s, pos.xy / dims, 0.0).rgb, 0.0);
+}
+
+// E13-RESOLVE: the composite over the mask (`shafts_mask.wgsl`; in the module of a `Soft` image `depth_at` is the mask's
+// value): no ray on the near pixels (the mask's 0.5)
+@fragment fn fs_comp_mask(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let m = depth_at(vec2<i32>(pos.xy));
+    if m > 0.25 && m < 0.75 {
+        return vec4<f32>(0.0);
+    }
+    let dims = vec2<f32>(depth_dims());
+    return vec4<f32>(textureSampleLevel(rays, rays_s, pos.xy / dims, 0.0).rgb, 0.0);
+}
+
+// E13-RESOLVE, the folded composite: drawn first in the lens flare's pass (which loads and resolves the multisampled colour
+// anyway) as a full-screen triangle at the depth of the 1.5 m cut (`u.scale.w`), under that pass's depth test (less-equal, no
+// write): only the samples at least 1.5 m from the eye take the rays, each by its own depth (the cockpit's panels and pillars
+// take none), and no depth is read here
+@vertex fn vs_fold(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(p * 2.0 - 1.0, u.scale.w, 1.0);
+}
+
+// the rays, bilinear, at the full-size pixel (`u.scale.yz` = the full size)
+@fragment fn fs_comp_fold(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(textureSampleLevel(rays, rays_s, pos.xy / u.scale.yz, 0.0).rgb, 0.0);
 }

@@ -195,7 +195,8 @@ impl LBeamPass {
 
     /// Record the pass into `encoder`: over `colour` (loaded; `resolve` when it is multisampled; `keep` = store the multisampled
     /// samples for a later pass), reading `depth`.
-    pub(crate) fn draw(&mut self, belt: &mut wgpu::util::StagingBelt, encoder: &mut wgpu::CommandEncoder, f: &Frame, at: &OverScene) {
+    /// `pre`: a full-screen draw (pipeline, its bind group 0) recorded first in the pass (E13-RESOLVE: the light shafts' composite).
+    pub(crate) fn draw(&mut self, belt: &mut wgpu::util::StagingBelt, encoder: &mut wgpu::CommandEncoder, f: &Frame, at: &OverScene, pre: Option<&(wgpu::RenderPipeline, wgpu::BindGroup)>) {
         let OverScene { depth, kind, colour, resolve, .. } = *at;
         let samples = at.samples.max(1);
         let key = (kind, samples);
@@ -224,6 +225,10 @@ impl LBeamPass {
         let size = colour.texture().size();
         let scissor = f.scissor(size.width, size.height);
         let mut pass = gfx::color_pass_resolve(encoder, "lighthouse beam", "lighthouse beam", colour, resolve, wgpu::LoadOp::Load, at.store());
+        // ENHANCEMENT E13 (E13-RESOLVE): the light shafts' composite, drawn first over the whole target (before the beam's scissor)
+        if let Some((pipe, bg)) = pre {
+            gfx::draw_fullscreen(&mut pass, pipe, &[bg]);
+        }
         match scissor {
             // no pixel can see a beam: the pass only loads, (resolves) and stores the colour, as one of discarded fragments did
             Some(None) => return,

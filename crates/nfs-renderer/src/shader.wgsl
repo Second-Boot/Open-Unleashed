@@ -982,6 +982,13 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, floor_: f32) -> vec4<f32> {
     var loss = 0.0;
     let count = i32(lamps.params.x);
     for (var i = 0; i < count; i = i + 1) {
+        // PERF (TUNNEL-LIGHTS): only the lamps that can reach the item (its masks, packed in `refl.y`: `gpu/light_mask.rs`; the others
+        // add exactly 0 here; a lamp past the first TL_LAMP_BITS is always looked at)
+        //@if TLMASK
+        if i < TL_LAMP_BITS && (bitcast<u32>(object.refl.y) & (1u << u32(i))) == 0u {
+            continue;
+        }
+        //@endif
         // (a negative radius: a baked lamp, MONACO-TUNNEL)
         let radius = abs(lamps.pos[i].w);
         let lv = lamps.pos[i].xyz - world;
@@ -1011,6 +1018,12 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, floor_: f32) -> vec4<f32> {
     }
     return vec4<f32>(sum * lamps.params.z, min(loss, BAKED_SHADOW_MAX));
 }
+
+// ENHANCEMENT E23 / E15 (PERF, TUNNEL-LIGHTS): how many of `refl.y`'s bits are the lamps' (the rest the spots'; `gpu/light_mask.rs`
+// `LAMP_BITS`)
+//@if TLMASK
+const TL_LAMP_BITS: i32 = 24;
+//@endif
 
 // ENHANCEMENT E47 (PERF, MONACO-TUNNEL round 2): the least share of a lamp's light at a point for its shadow to be looked up there
 const LAMP_SHADOW_MIN_LIGHT: f32 = 0.03;
@@ -1056,6 +1069,12 @@ fn spot_light(world: vec3<f32>, n: vec3<f32>, floor_: f32) -> vec3<f32> {
     var e = vec3<f32>(0.0);
     let count = i32(spots.params.x);
     for (var i = 0; i < count; i++) {
+        // PERF (TUNNEL-LIGHTS): only the spots that can reach the item (the masks' high bits, `gpu/light_mask.rs`)
+        //@if TLMASK
+        if (bitcast<u32>(object.refl.y) & (1u << u32(i + TL_LAMP_BITS))) == 0u {
+            continue;
+        }
+        //@endif
         let lv = spots.pos[i].xyz - world;
         let dist = max(length(lv), SPOT_MIN_DIST);
         let l = lv / dist;

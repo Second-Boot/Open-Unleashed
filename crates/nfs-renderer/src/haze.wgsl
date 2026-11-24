@@ -159,8 +159,27 @@ fn phase(c: f32) -> f32 {
 }
 
 // the composite: the four nearest march texels weighted bilinearly and by how well their distance matches this
-// pixel's, over the full-size scene; the cockpit's own panels and pillars (closer than 1.5 m) take none
+// pixel's, over the full-size scene; the cockpit's own panels and pillars (closer than 1.5 m) take none.
+// PERF (E36-FOLD, picture identical): the four texels are loaded first; when all four are black (no beam and no lamp's glow
+// reached any of them: the march's terms are never negative) the weighted sum is exactly 0 whatever the weights, as is the
+// cut's, so the pixel's depth is not read at all (SKIP_DARK; with the multisampled depth read in place of the second conversion
+// those are four samples per pixel)
+const SKIP_DARK: bool = SKIP_DARK_N;
+
 @fragment fn fs_comp(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let march_dims = vec2<i32>(textureDimensions(rays));
+    // this pixel's place in the march's texel space (texel centres at integer + 0.5)
+    let hp = pos.xy / MARCH_DIV - 0.5;
+    let base = vec2<i32>(floor(hp));
+    let f = hp - floor(hp);
+    var tx: array<vec4<f32>, 4>;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2<i32>(k & 1, k >> 1);
+        tx[k] = textureLoad(rays, clamp(base + o, vec2<i32>(0), march_dims - 1), 0);
+    }
+    if SKIP_DARK && all(max(max(tx[0].rgb, tx[1].rgb), max(tx[2].rgb, tx[3].rgb)) == vec3<f32>(0.0)) {
+        return vec4<f32>(0.0);
+    }
     let dims = vec2<f32>(depth_dims());
     let p = vec2<i32>(pos.xy);
     let dir = view_dir(pos.xy / dims);
@@ -168,17 +187,11 @@ fn phase(c: f32) -> f32 {
     if ts < NEAR_CUT {
         return vec4<f32>(0.0);
     }
-    let march_dims = vec2<i32>(textureDimensions(rays));
-    // this pixel's place in the march's texel space (texel centres at integer + 0.5)
-    let hp = pos.xy / MARCH_DIV - 0.5;
-    let base = vec2<i32>(floor(hp));
-    let f = hp - floor(hp);
     var acc = vec3<f32>(0.0);
     var wsum = 0.0;
     for (var k = 0; k < 4; k++) {
         let o = vec2<i32>(k & 1, k >> 1);
-        let q = clamp(base + o, vec2<i32>(0), march_dims - 1);
-        let tex = textureLoad(rays, q, 0);
+        let tex = tx[k];
         let bl = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
         let dd = abs(min(tex.a, MATCH_CAP) - min(ts, MATCH_CAP)) / (MATCH_REL * min(ts, MATCH_CAP) + MATCH_ABS);
         let w = bl * exp(-dd * dd) + 1e-4;

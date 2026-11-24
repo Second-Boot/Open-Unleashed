@@ -37,48 +37,6 @@ impl NearDebug {
     }
 }
 
-/// TEST GLUE `NFS_E14_PART=<part>` (ENHANCEMENT E14, E14-PERF): which parts of the corner shading run, to time them one at a
-/// time (`split`: the pass split and the depth conversion alone, no occlusion work; `ao`: also the occlusion pass; `blur`: also
-/// its two blur steps; none of the three applies anything) and the A/B of the apply's forms: unset / `fold` = E14's path since
-/// E14-PERF (the multiply drawn as the first draw of the split pass's blended half, the same picture as `pass`); `foldz`: the
-/// same, its draw kept by the depth test to the samples nearer than the fade's end (up to 1 LSB at the fade's end); `pass`: the
-/// multiply in a pass of its own, as before E14-PERF (kept for the A/B until decided).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum AoPart {
-    #[default]
-    Full,
-    Split,
-    Ao,
-    Blur,
-    Fold,
-    FoldZ,
-    Pass,
-}
-
-impl AoPart {
-    fn parse(v: Option<&str>) -> Self {
-        match v {
-            Some("split") => Self::Split,
-            Some("ao") => Self::Ao,
-            Some("blur") => Self::Blur,
-            Some("fold") => Self::Fold,
-            Some("foldz") => Self::FoldZ,
-            Some("pass") => Self::Pass,
-            _ => Self::Full,
-        }
-    }
-
-    /// The multiply drawn inside the blended half's pass (E14-PERF: the default; `pass` = the pass of its own, as before).
-    pub(crate) fn folded(self) -> bool {
-        matches!(self, Self::Full | Self::Fold | Self::FoldZ)
-    }
-
-    /// The folded multiply's draw bounded by the depth test to the samples nearer than the fade's end (E14-PERF candidate).
-    pub(crate) fn bounded(self) -> bool {
-        self == Self::FoldZ
-    }
-}
-
 /// The snapshot.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Flags {
@@ -110,8 +68,71 @@ pub(crate) struct Flags {
     /// the player's own layers keeps its distances, `gpu/refl.rs` `refl_dist`, layers [`crate::classes::NEAR_DIST_LAYER`]..; the
     /// coat finds the reflected hit in them, `shader.wgsl` `near_hit`)
     pub refl_depth: bool,
-    /// ENHANCEMENT E14 TEST GLUE `NFS_E14_PART=<part>` ([`AoPart`])
-    pub ao_part: AoPart,
+    /// TEST GLUE `NFS_TL_OLD=1` (ENHANCEMENT E23 / E15, TUNNEL-LIGHTS A/B): the lights' loops of the mesh shader over every light
+    /// of the frame, as before the per-item masks (`classes::tunnel_lights_variant`)
+    pub tl_old: bool,
+    /// TEST GLUE `NFS_TL_MASK=<bits>` (TUNNEL-LIGHTS A/B): which masks are narrowed per item (`gpu/light_mask.rs`): 1 the lamps', 2
+    /// the spots'; 3 (unset) both, 0 every item's masks hold every light of the frame
+    pub tl_mask: u32,
+    /// TEST GLUE `NFS_TL_ATTR=<bits>` (TUNNEL-LIGHTS attribution, `classes::tl_attr`): parts of the lights' loops cut; 0 = none
+    pub tl_attr: u32,
+    /// TEST GLUE `NFS_TL_STATS=1` (TUNNEL-LIGHTS): the receivers' mean mask sizes logged (`gpu/light_mask.rs`)
+    pub tl_stats: bool,
+    /// TEST GLUE `NFS_TL_VAR=0` (TUNNEL-LIGHTS A/B): no per-item shader variants by the lights' masks (`gpu/fill.rs` `ItemVariant`)
+    pub tl_var: bool,
+    /// TEST GLUE `NFS_TL_ENV=1` (TUNNEL-LIGHTS diagnosis): the masks narrowed in the environment faces' passes too (unset: every
+    /// light there; narrowed, the car's coat differed from the full lights' by up to 20 / 255 in one frame of monaco1's sequence)
+    pub tl_env: bool,
+    /// TEST GLUE `NFS_E13_PART=<parts>` (ENHANCEMENT E13, E13-RESOLVE A/B and attribution), [`E13Part`]
+    pub e13_part: E13Part,
+    /// TEST GLUE `NFS_E36_PART=<parts>` (ENHANCEMENT E36, E36-FOLD A/B and attribution), [`E36Part`]
+    pub e36_part: E36Part,
+}
+
+/// TEST GLUE `NFS_E36_PART=<comma-separated parts>` (ENHANCEMENT E36, E36-FOLD): `old` = the path before E36-FOLD (the second depth
+/// conversion run for the haze and read by it, the composite's depth read at every pixel); `conv` = the new path with the second
+/// conversion still run and read by the haze; `noskip` = the new path with the composite's depth read at every pixel (no skip of the
+/// pixels whose four march texels are all black); the attribution's cuts (the picture is wrong with them, only the time counts):
+/// `nomarch` the march pass only clears its image, `nocomp` the composite pass is recorded without its draw (its load / store kept),
+/// `nopass` no composite pass at all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct E36Part {
+    pub old: bool,
+    pub conv: bool,
+    pub noskip: bool,
+    pub nomarch: bool,
+    pub nocomp: bool,
+    pub nopass: bool,
+}
+
+impl E36Part {
+    fn parse(v: &str) -> Self {
+        let has = |t: &str| v.split(',').any(|p| p.trim() == t);
+        Self { old: has("old"), conv: has("conv"), noskip: has("noskip"), nomarch: has("nomarch"), nocomp: has("nocomp"), nopass: has("nopass") }
+    }
+}
+
+/// TEST GLUE `NFS_E13_PART=<comma-separated parts>` (ENHANCEMENT E13, E13-RESOLVE): `old` = the unfolded path (the light
+/// shafts' composite always in a pass of its own, the second depth conversion also where nothing read it, the rays' taps on the
+/// multisampled depth); `nomask` = the new path with the taps on the depth instead of the sky mask; the attribution's cuts (the
+/// picture is wrong with them, only the time counts): `norays` the rays pass only clears its image, `nocomp` the composite pass is
+/// recorded without its draw (its load / store / resolve kept), `nopass` no composite pass at all, `noconv` with `old`: the
+/// unread second depth conversion skipped.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct E13Part {
+    pub old: bool,
+    pub nomask: bool,
+    pub norays: bool,
+    pub nocomp: bool,
+    pub nopass: bool,
+    pub noconv: bool,
+}
+
+impl E13Part {
+    fn parse(v: &str) -> Self {
+        let has = |t: &str| v.split(',').any(|p| p.trim() == t);
+        Self { old: has("old"), nomask: has("nomask"), norays: has("norays"), nocomp: has("nocomp"), nopass: has("nopass"), noconv: has("noconv") }
+    }
 }
 
 impl Flags {
@@ -131,7 +152,14 @@ impl Flags {
             edr_headroom: std::env::var("NFS_EDR_HEADROOM").ok().and_then(|v| v.parse().ok()),
             eye_dt: std::env::var("NFS_EYE_DT").ok().and_then(|v| v.parse().ok()),
             refl_depth: !std::env::var("NFS_REFL_DEPTH").is_ok_and(|v| v.trim() == "0"),
-            ao_part: AoPart::parse(std::env::var("NFS_E14_PART").ok().as_deref()),
+            tl_old: std::env::var("NFS_TL_OLD").is_ok_and(|v| v.trim() == "1"),
+            tl_mask: std::env::var("NFS_TL_MASK").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(3),
+            tl_attr: std::env::var("NFS_TL_ATTR").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0),
+            tl_stats: std::env::var("NFS_TL_STATS").is_ok_and(|v| v.trim() == "1"),
+            tl_var: !std::env::var("NFS_TL_VAR").is_ok_and(|v| v.trim() == "0"),
+            tl_env: std::env::var("NFS_TL_ENV").is_ok_and(|v| v.trim() == "1"),
+            e13_part: std::env::var("NFS_E13_PART").map(|v| E13Part::parse(&v)).unwrap_or_default(),
+            e36_part: std::env::var("NFS_E36_PART").map(|v| E36Part::parse(&v)).unwrap_or_default(),
         }
     }
 }
