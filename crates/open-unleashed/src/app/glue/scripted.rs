@@ -1142,6 +1142,21 @@ impl App {
         if self.renderer.is_none() {
             return;
         }
+        // TEST GLUE `NFS_BENCH_DRAIN=1` (E9-RECV): frames are drawn (and waited for) until the pipeline builder thread has no set
+        // queued, at most 120 s, so no shader compile runs during the timing (a race's prewarm keeps it busy for a minute or more)
+        if nfs_game::config::cfg().nfs_bench_drain.is_set() {
+            let t0 = std::time::Instant::now();
+            let mut drawn = 0u32;
+            while t0.elapsed().as_secs() < 120 && self.renderer.as_mut().expect("renderer").bench_pipelines_pending() > 0 {
+                let cam = self.render_camera();
+                let r = self.renderer.as_mut().expect("renderer");
+                r.bench_frame(&self.scene, &cam, w, h);
+                r.bench_wait_idle();
+                drawn += 1;
+            }
+            let left = self.renderer.as_mut().expect("renderer").bench_pipelines_pending();
+            tracing::info!(ms = t0.elapsed().as_millis() as u64, frames = drawn, left, "PERF drain (pipeline builder idle)");
+        }
         // the throughput phase first (no marks): the frames back to back with at most two in flight, as a window's swap
         // chain runs them; a GPU-bound frame's real cost is the elapsed time per frame (the warm-up frames run ahead of it)
         let mut inflight = std::collections::VecDeque::new();

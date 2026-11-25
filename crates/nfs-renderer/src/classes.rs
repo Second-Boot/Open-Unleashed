@@ -171,6 +171,31 @@ pub(crate) fn wgsl_consts() -> String {
         let items: Vec<String> = t.iter().map(|v| format!("{v:?}")).collect();
         s += &format!("const {name}: array<f32, {n}> = array<f32, {n}>({});\n", items.join(", "), n = t.len());
     }
+    s += &e9_recv_wgsl(&crate::dbg::flags().e9_recv);
+    s
+}
+
+/// TEST GLUE `NFS_E9_RECV` (ENHANCEMENT E9, E9-RECV, `dbg::E9Recv`): the receiver's variant as the shader's `E9R_*` constants (unset:
+/// the values that keep the shader's own path; a constant condition the shader compiler folds away).
+pub(crate) fn e9_recv_wgsl(r: &crate::dbg::E9Recv) -> String {
+    let b = |v: bool| if v { 1.0f32 } else { 0.0 };
+    let band = if r.band == 0 { 0.0 } else { 1.0 / r.band as f32 };
+    let rows: [(&str, f32); 10] = [
+        ("E9R_NORECV", b(r.norecv)),
+        ("E9R_LIT_FROM", r.lit_from as f32),
+        ("E9R_NOCOVER", b(r.nocover)),
+        ("E9R_NOCAR", b(r.nocar)),
+        ("E9R_FOLSKIP", b(r.folskip)),
+        ("E9R_SOLIDSKIP", b(r.solidskip)),
+        ("E9R_ONE_FROM", r.one_from as f32),
+        ("E9R_C0FOUR", b(r.c0four)),
+        ("E9R_FOL1", b(r.fol1)),
+        ("E9R_BAND", band),
+    ];
+    let mut s = String::from("// TEST GLUE `NFS_E9_RECV`\n");
+    for (name, v) in rows {
+        s += &format!("const {name}: f32 = {v:?};\n");
+    }
     s
 }
 
@@ -206,7 +231,7 @@ struct Object {
     sky_v: vec4<f32>,
     sky_on: vec4<f32>,
     // ENHANCEMENT E8: .x the material's reflection class (REFL_NONE, REFL_PAINT, REFL_GLASS; E17 REFL_WATER, E26 REFL_WET_ROAD /
-    // REFL_SKID), .y its strength (not read; E15 / E23 TUNNEL-LIGHTS with both on: the item's light masks as bits, `gpu/light_mask.rs`), .z E16: 1 = the car ambient takes the probe, .w E26: the wetness / E49: 1 = the player's
+    // REFL_SKID), .y its strength (not read; E15 / E23 TUNNEL-LIGHTS with either on: the item's light masks as bits, `gpu/light_mask.rs`), .z E16: 1 = the car ambient takes the probe, .w E26: the wetness / E49: 1 = the player's
     // own faces
     refl: vec4<f32>,
     // ENHANCEMENT E12: .x the fade distance in metres (0 = none), .y SOFT_FADE_WHITE = the multiplying pair (fade toward white),
@@ -345,7 +370,7 @@ pub(crate) mod feat {
         /// frame never runs it)
         FOCUS = 16,
         /// ENHANCEMENT E15 / E23 (PERF, TUNNEL-LIGHTS): the per-item light masks' tests in the two loops (`refl.y`,
-        /// `gpu/light_mask.rs`); only with both switches on, so a frame with either at 0 keeps the shader it had before
+        /// `gpu/light_mask.rs`); with either switch on (`tl_masks_on`)
         TLMASK = 17,
     }
     /// The parts only an item with a reflection class runs (`object.refl.x`: `gpu/fill.rs` `ItemVariant::of`)
@@ -381,13 +406,22 @@ pub(crate) fn mesh_features(e: &crate::Enhancements) -> u32 {
         (e.is_on(crate::E9) && e.is_on(crate::E51), feat::CARSH),
         (e.is_on(crate::E49) && e.is_on(crate::E8), feat::NEAR),
         (e.is_on(crate::E9), feat::FOCUS),
-        (e.is_on(crate::E15) && e.is_on(crate::E23), feat::TLMASK),
+        (tl_masks_on(e), feat::TLMASK),
     ] {
         if on {
             f |= bit;
         }
     }
     f
+}
+
+/// ENHANCEMENT E23 / E15 (PERF, TUNNEL-LIGHTS): whether the items carry their light masks (`gpu/light_mask.rs`, `feat::TLMASK`): with
+/// either switch on (MONACO-LAMPS; TUNNEL-LIGHTS had both, so E15 at 0 took the masks from E23's loop: TEST GLUE `NFS_ML_ATTR` 64).
+pub(crate) fn tl_masks_on(e: &crate::Enhancements) -> bool {
+    if crate::dbg::flags().ml_attr & ml_attr::TL_BOTH != 0 {
+        return e.is_on(crate::E15) && e.is_on(crate::E23);
+    }
+    e.is_on(crate::E15) || e.is_on(crate::E23)
 }
 
 /// Whether a `//@if` condition holds for `feats`: names joined by `|` (any of them), or `!NAME`.
@@ -426,6 +460,11 @@ pub(crate) fn mesh_shader_source(feats: u32) -> String {
     if feats & (feat::SPOT | feat::LAMPS) != 0 {
         let d = crate::dbg::flags();
         kept = tunnel_lights_variant(kept, d.tl_old, d.tl_attr);
+    }
+    // TEST GLUE `NFS_ML_ATTR` (MONACO-LAMPS measurement): the lights' work patched (unset: the text as it is)
+    let ml = crate::dbg::flags().ml_attr;
+    if ml != 0 {
+        kept = monaco_lamps_variant(kept, ml);
     }
     // (`ign`: the front-end focus shadow's per-pixel turn, ENH-FE3D; the turns: the Vogel discs, the water's ripple)
     crate::wgsl::compose(&[&wgsl_consts(), crate::wgsl::IGN, crate::wgsl::ANGLES, crate::wgsl::BYTE, crate::wgsl::NDC_UV, crate::wgsl::LINEAR_Z, SH_LUMA, &faces_wgsl(), OBJECT_WGSL, &kept])
@@ -473,8 +512,77 @@ pub(crate) fn tunnel_lights_variant(src: String, old: bool, attr: u32) -> String
     s
 }
 
+/// TEST GLUE `NFS_ML_ATTR` bits (MONACO-LAMPS measurement, [`monaco_lamps_variant`]; the picture is wrong with most of them, only the
+/// time counts): the street lamps' loop kept but run 0 times (a count the compiler cannot know), E47's lookup kept but never taken,
+/// the spots' loop kept but run 0 times, the per-pixel view of the lights' work (R the lamps past the distance test, G E47's
+/// lookups, 0.2 each, B the entry: 0 `fs_opaque_solid`, 0.25 `fs_opaque_a2c`, 0.5 `fs_opaque`, 0.75 `fs_main`), E47's maps and E15's
+/// map cleared but not drawn (`gpu/lamps.rs`, `gpu/spot.rs`); the light masks only with both E15 and E23 on (before MONACO-LAMPS,
+/// `tl_masks_on`); the lamps' loop without its early exit above the cone (before MONACO-LAMPS); with the view, B the lamps past
+/// the cone's exit instead of the entry (0.2 each).
+pub(crate) mod ml_attr {
+    pub const LAMPS_RUN0: u32 = 1;
+    pub const LSHAD_NEVER: u32 = 2;
+    pub const SPOTS_RUN0: u32 = 4;
+    pub const VIEW: u32 = 8;
+    pub const NO_LAMP_MAPS: u32 = 16;
+    pub const NO_SPOT_MAP: u32 = 32;
+    pub const TL_BOTH: u32 = 64;
+    pub const NO_CONE_EXIT: u32 = 128;
+    pub const VIEW_CONE: u32 = 256;
+}
+
+/// TEST GLUE `NFS_ML_ATTR=<bits>` (ENHANCEMENT E23 / E15 / E47, MONACO-LAMPS measurement, `dbg::Flags`): `shader.wgsl`'s lights' work
+/// patched ([`ml_attr`]). A text the feature set cut is not there and is left alone; one that moved panics.
+pub(crate) fn monaco_lamps_variant(src: String, attr: u32) -> String {
+    let patch = |src: String, from: &str, to: &str| match src.matches(from).count() {
+        0 => src,
+        1 => src.replacen(from, to, 1),
+        _ => panic!("NFS_ML_ATTR: `{from}` is not unique in shader.wgsl"),
+    };
+    let mut s = src;
+    if attr & ml_attr::LAMPS_RUN0 != 0 {
+        s = patch(s, "    let count = i32(lamps.params.x);\n", "    let count = select(0, i32(lamps.params.x), lamps.params.x > 1.0e9);\n");
+    }
+    if attr & ml_attr::LSHAD_NEVER != 0 {
+        s = patch(s, "        if lamps.col[i].w > 0.5 && w > 0.0 && cone", "        if lamps.col[i].w > 1.0e9 && w > 0.0 && cone");
+    }
+    if attr & ml_attr::NO_CONE_EXIT != 0 {
+        s = patch(s, "        if l.y <= LAMP_CONE_START {\n            continue;\n        }\n", "");
+    }
+    if attr & ml_attr::SPOTS_RUN0 != 0 {
+        s = patch(s, "    let count = i32(spots.params.x);\n", "    let count = select(0, i32(spots.params.x), spots.params.x > 1.0e9);\n");
+    }
+    if attr & ml_attr::VIEW != 0 {
+        s = patch(s, "fn held(c0: vec4<f32>) -> vec4<f32> {\n    var c = c0;\n", "var<private> ml_reach: u32;\nvar<private> ml_look: u32;\nvar<private> ml_kind: u32;\nfn held(c0: vec4<f32>) -> vec4<f32> {\n    var c = vec4<f32>(f32(min(ml_reach, 5u)) * 0.2, f32(min(ml_look, 5u)) * 0.2, f32(ml_kind) * 0.25, c0.a);\n");
+        s = patch(s, "        if dist >= radius {\n            continue;\n        }\n", "        if dist >= radius {\n            continue;\n        }\n        ml_reach += 1u;\n");
+        s = patch(s, "    let info = lamps.sinfo[k];\n", "    ml_look += 1u;\n    let info = lamps.sinfo[k];\n");
+        for (entry, kind) in [("fs_opaque_a2c", 1), ("fs_opaque", 2), ("fs_main", 3)] {
+            s = patch(s, &format!("fn {entry}(in: VsOut) -> @location(0) vec4<f32> {{\n"), &format!("fn {entry}(in: VsOut) -> @location(0) vec4<f32> {{\n    ml_kind = {kind}u;\n"));
+        }
+        if attr & ml_attr::VIEW_CONE != 0 {
+            s = patch(s, "f32(ml_kind) * 0.25, c0.a);\n", "f32(min(ml_cone, 5u)) * 0.2, c0.a);\n");
+            s = patch(s, "var<private> ml_kind: u32;\n", "var<private> ml_kind: u32;\nvar<private> ml_cone: u32;\n");
+            s = patch(s, "        if l.y <= LAMP_CONE_START {\n            continue;\n        }\n", "        if l.y <= LAMP_CONE_START {\n            continue;\n        }\n        ml_cone += 1u;\n");
+        }
+    }
+    s
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
+    /// TEST GLUE `NFS_E9_RECV` (E9-RECV): unset, the emitted constants keep the shader's own path (no cascade lit or one-tap, the
+    /// shader's own blend band, no entry cut); the parts parse as documented.
+    #[test]
+    fn the_e9_recv_glue_unset_keeps_the_shader_path() {
+        let d = e9_recv_wgsl(&crate::dbg::E9Recv::default());
+        for want in ["const E9R_NORECV: f32 = 0.0;", "const E9R_LIT_FROM: f32 = 9.0;", "const E9R_ONE_FROM: f32 = 9.0;", "const E9R_FOL1: f32 = 0.0;", "const E9R_FOLSKIP: f32 = 0.0;", "const E9R_SOLIDSKIP: f32 = 0.0;", "const E9R_C0FOUR: f32 = 0.0;", "const E9R_NOCOVER: f32 = 0.0;", "const E9R_NOCAR: f32 = 0.0;"] {
+            assert!(d.contains(want), "{want}");
+        }
+        assert!(d.contains(&format!("const E9R_BAND: f32 = {CASCADE_BLEND:?};")));
+        let r = crate::dbg::E9Recv::parse("one2, lit3,band16,noblend,fol1,oldcpu");
+        assert_eq!((r.one_from, r.lit_from, r.band, r.fol1, r.oldcpu), (2, 3, 0, true, true));
+    }
+
     use super::*;
 
     /// The emitted constants are the Rust values exactly (a float literal WGSL reads back to the same bits), each name once,
@@ -542,6 +650,23 @@ pub(crate) mod tests {
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{o} {attr}: {e:?}"));
             }
         }
+    }
+
+    /// TEST GLUE (MONACO-LAMPS): every shader-text bit of `NFS_ML_ATTR` patches the full shader (and the view the original's) and
+    /// validates.
+    #[test]
+    fn the_monaco_lamps_variants_validate() {
+        let base = mesh_shader_source(feat::ALL);
+        let shader_bits = [ml_attr::LAMPS_RUN0, ml_attr::LSHAD_NEVER, ml_attr::SPOTS_RUN0, ml_attr::VIEW, ml_attr::NO_CONE_EXIT];
+        for attr in (1..512u32).filter(|a| a & (ml_attr::NO_LAMP_MAPS | ml_attr::NO_SPOT_MAP | ml_attr::TL_BOTH) == 0) {
+            let s = monaco_lamps_variant(base.clone(), attr);
+            assert!(shader_bits.iter().all(|&b| attr & b == 0 || monaco_lamps_variant(base.clone(), b) != base), "{attr} patched nothing");
+            let module = naga::front::wgsl::parse_str(&s).unwrap_or_else(|e| panic!("{attr}: {e}"));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{attr}: {e:?}"));
+        }
+        let off = monaco_lamps_variant(mesh_shader_source(0), ml_attr::VIEW);
+        assert!(off.contains("ml_kind = 1u;"));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&naga::front::wgsl::parse_str(&off).unwrap()).unwrap();
     }
 
     /// The size in bytes of the mesh shader's struct `name` (every part in: the layout naga gives it, the one the GPU reads).

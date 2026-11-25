@@ -840,6 +840,14 @@ impl Renderer {
         self.home().bench_frame_pipelined(inflight, depth);
     }
 
+    /// TEST GLUE (`--perf-bench`): see `Core::bench_pipelines_pending` (0 headless).
+    pub fn bench_pipelines_pending(&mut self) -> usize {
+        if self.headless {
+            return 0;
+        }
+        self.home().bench_pipelines_pending()
+    }
+
     /// TEST GLUE (`--perf-bench`): see `Core::bench_wait_idle`.
     pub fn bench_wait_idle(&mut self) {
         self.home().bench_wait_idle();

@@ -716,6 +716,18 @@ fn pcf_disc(layer: i32, uv: vec2<f32>, depth: f32, count: i32, texels: f32, step
     return sum;
 }
 
+// TEST GLUE `NFS_E9_RECV` (E9-RECV): what the entry asks of the receiver: 0 its own path, 1 one tap (`E9R_FOL1`), 2 no map read
+// (`E9R_FOLSKIP` / `E9R_SOLIDSKIP`); set by the entries from the constants
+var<private> e9r_entry: f32 = 0.0;
+
+fn e9r_cutout() {
+    e9r_entry = max(E9R_FOL1, E9R_FOLSKIP * 2.0);
+}
+
+fn e9r_opaque() {
+    e9r_entry = E9R_SOLIDSKIP * 2.0;
+}
+
 // ENHANCEMENT E9 (SHADOW-REFACTOR): whether this frame's cascades are of mode `m` (`SHADOW_*`, `gpu/csm/mode.rs` `ShadowMode`)
 fn csm_mode_is(m: f32) -> bool {
     return abs(csm.misc.y - m) < 0.5;
@@ -792,10 +804,18 @@ fn csm_tap(c: i32, world: vec3<f32>, n: vec3<f32>, ndl: f32) -> f32 {
         return soft;
     }
     //@endif
+    // TEST GLUE `NFS_E9_RECV` (E9-RECV): cascades from `E9R_LIT_FROM` read as lit; from `E9R_ONE_FROM` (or in a cut-out entry with
+    // `E9R_FOL1`) one hardware-bilinear compare at the centre
+    if f32(c) >= E9R_LIT_FROM {
+        return 1.0;
+    }
+    if f32(c) >= E9R_ONE_FROM || e9r_entry > 0.5 {
+        return textureSampleCompareLevel(t_shadow, s_shadow, uv, c, depth);
+    }
     // PERF: the four corner taps first; when they agree the other five would too
     let corners = pcf_corners(t_shadow, c, uv, step, depth);
     // the far cascades' texels are coarse and their shadows far: the four corners are the soft edge there
-    if taps_agree(corners) || c >= 1 {
+    if taps_agree(corners) || c >= 1 || E9R_C0FOUR > 0.5 {
         return corners * 0.25;
     }
     return pcf_cross(corners, t_shadow, c, uv, step, depth) / GRID_TAPS;
@@ -805,6 +825,9 @@ fn csm_tap(c: i32, world: vec3<f32>, n: vec3<f32>, ndl: f32) -> f32 {
 // interior, from the track's own overhead flags, `CoverBox`), whatever the camera is doing. The sun does not reach there and the
 // baked colour has its own light in it (the lamps' pools), so the sun's shadow must not darken it a second time.
 fn cover_at(world: vec3<f32>) -> f32 {
+    if E9R_NOCOVER > 0.5 {
+        return 0.0;
+    }
     let count = i32(csm.misc.x);
     var w = 0.0;
     // PERF (FOREST-E9PERF, picture identical): a point outside the world box round all the boxes (`cover_lo` / `cover_hi`) is in
@@ -850,6 +873,10 @@ fn csm_share(world: vec3<f32>) -> f32 {
 // y the share of the sun's light it is drawn for (`csm_share`, faded out toward the last cascade's end). The cascade is chosen by
 // the point's view depth, blended into the next over the last eighth of its range. A covered point reads no map at all.
 fn csm_split(world: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
+    // TEST GLUE `NFS_E9_RECV` (E9-RECV attribution): no map read at all, or none in this kind of entry
+    if E9R_NORECV > 0.5 || e9r_entry > 1.5 {
+        return vec2<f32>(1.0, 0.0);
+    }
     let count = i32(csm.dir.w);
     let vd = csm_view_depth(world);
     // (PERF, FOREST-E9PERF: beyond the cascades first, without the covered boxes' loop)
@@ -865,7 +892,11 @@ fn csm_split(world: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
     var v = csm_tap(c, world, n, ndl);
     if c + 1 < count {
         let end = csm.info[c].z;
-        let t = clamp((vd - end * CASCADE_BLEND_START) / (end * CASCADE_BLEND), 0.0, 1.0);
+        var t = clamp((vd - end * CASCADE_BLEND_START) / (end * CASCADE_BLEND), 0.0, 1.0);
+        // TEST GLUE `NFS_E9_RECV` (E9-RECV): another band (`E9R_BAND` of the range; 0 = none)
+        if E9R_BAND != CASCADE_BLEND {
+            t = select(0.0, clamp((vd - end * (1.0 - E9R_BAND)) / (end * E9R_BAND), 0.0, 1.0), E9R_BAND > 0.0);
+        }
         if t > 0.0 {
             v = mix(v, csm_tap(c + 1, world, n, ndl), t);
         }
@@ -885,6 +916,9 @@ fn csm_visibility(world: vec3<f32>, n: vec3<f32>) -> f32 {
 // of its kernel. Level 1 (`carsh.z`, CARSH-FADE): where that finds a car's shadow, it is drawn at the share of the sun the car
 // itself gets (`car_sun_share`: one value per car, measured on the map and eased in time - never cut texel by texel).
 fn car_visibility(world: vec3<f32>, n: vec3<f32>) -> f32 {
+    if E9R_NOCAR > 0.5 || E9R_NORECV > 0.5 {
+        return 1.0;
+    }
     let vd = csm_view_depth(world);
     let c = csm_cascade(vd);
     if c >= i32(csm.carsh.x) || vd >= csm.info[i32(csm.dir.w) - 1].z {
@@ -997,6 +1031,11 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, floor_: f32) -> vec4<f32> {
             continue;
         }
         let l = lv / max(dist, MIN_DIST);
+        // PERF (MONACO-LAMPS): a point not under the lamp's downward cone (`cone` is exactly 0 there: no light, no lookup) is left
+        // here; in monaco1's tunnel the ceiling and the walls' upper parts are within 3-4 lamps' radius but above them
+        if l.y <= LAMP_CONE_START {
+            continue;
+        }
         let cone = smoothstep(LAMP_CONE_START, LAMP_CONE_END, l.y);
         let r = 1.0 - dist / radius;
         let fall = r * r * (3.0 - 2.0 * r);
@@ -1167,6 +1206,7 @@ fn shade_tested(in: VsOut) -> vec4<f32> {
 @fragment
 fn fs_opaque(in: VsOut) -> @location(0) vec4<f32> {
     object = objects[in.obj];
+    e9r_opaque();
     let c = shade_tested(in);
     return held(vec4<f32>(fogged(in, c).rgb, 1.0));
 }
@@ -1178,6 +1218,7 @@ fn fs_opaque(in: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_opaque_a2c(in: VsOut) -> @location(0) vec4<f32> {
     object = objects[in.obj];
+    e9r_cutout();
     // (FOREST-E9PERF: no early discard here: a `discard` in this entry, which has none, cost more than it saved — measured 0.3-0.4 ms
     // slower in the open and under the canopy alike; the GPU's early depth test is worth more than the cut-out texels' shading)
     let c = shade(in, false);
@@ -1197,6 +1238,7 @@ fn fs_opaque_a2c(in: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_opaque_solid(in: VsOut) -> @location(0) vec4<f32> {
     object = objects[in.obj];
+    e9r_opaque();
     let c = shade(in, false);
     return held(vec4<f32>(fogged(in, c).rgb, 1.0));
 }
@@ -1204,6 +1246,7 @@ fn fs_opaque_solid(in: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     object = objects[in.obj];
+    e9r_cutout();
     let c = shade_tested(in);
     return held(soften(in, particle_fx(in, fogged(in, c))));
 }
@@ -1760,6 +1803,7 @@ fn layers_color(in: VsOut) -> vec4<f32> {
 @fragment
 fn fs_layers(in: VsOut) -> @location(0) vec4<f32> {
     object = objects[in.obj];
+    e9r_cutout();
     return held(layers_color(in));
 }
 

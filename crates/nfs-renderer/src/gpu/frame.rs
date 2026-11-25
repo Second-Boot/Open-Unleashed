@@ -480,8 +480,9 @@ impl Core {
             let (csm, contact) = (|it: &crate::DrawItem| self.csm_receive(it), Core::contact_receive);
             let rx = fill::Receivers { csm: &csm, contact: &contact };
             // ENHANCEMENT E23 / E15 (PERF, TUNNEL-LIGHTS): the lights that can reach each item
-            // (only with both switches on: with either at 0 the items keep every light and the variants they had, the shader its loops)
-            let tl = self.enhancements.is_on(crate::E15) && self.enhancements.is_on(crate::E23);
+            // (with either switch on: with E15 at 0, E23's loop would
+            // otherwise run without masks. TEST GLUE `NFS_ML_ATTR` 64: both)
+            let tl = crate::classes::tl_masks_on(&self.enhancements);
             // (the environment faces' passes: every light in every mask, the shader still reads them; narrowed there (TEST GLUE
             // `NFS_TL_ENV=1`) a face of monaco1's sequence lost a spot the full lights drew: `RE/notes/ENHANCEMENTS.md` TUNNEL-LIGHTS)
             let env_full = !crate::dbg::flags().tl_env && self.env.building;
@@ -490,7 +491,14 @@ impl Core {
                 let mat = self.res.materials.get(item.material.0 as usize);
                 let mut o = fill::object_uniform(&of, i, item, mat.map(GpuMaterial::fill), draws[i].sky_on, &rx);
                 let masks = cull.as_ref().map(|c| {
-                    let m = c.masks(self.item_sphere(item).filter(|_| !env_full));
+                    let mut m = c.masks(self.item_sphere(item).filter(|_| !env_full));
+                    // (MONACO-LAMPS: a kind of light the frame does not draw has no bit: its loop is not in the shader, or runs 0 times)
+                    if lights.spot.is_none() {
+                        m[1] = 0;
+                    }
+                    if !lights.lamps_on {
+                        m[0] = 0;
+                    }
                     // (`refl.y`, unread by the shaders: the masks' bits)
                     o.refl[1] = light_mask::pack(m);
                     if crate::dbg::flags().tl_stats && f.depth_far == VIEW_FAR && !f.with_sprites {

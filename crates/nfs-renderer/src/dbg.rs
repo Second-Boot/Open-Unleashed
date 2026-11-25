@@ -83,10 +83,79 @@ pub(crate) struct Flags {
     /// TEST GLUE `NFS_TL_ENV=1` (TUNNEL-LIGHTS diagnosis): the masks narrowed in the environment faces' passes too (unset: every
     /// light there; narrowed, the car's coat differed from the full lights' by up to 20 / 255 in one frame of monaco1's sequence)
     pub tl_env: bool,
+    /// TEST GLUE `NFS_ML_ATTR=<bits>` (ENHANCEMENT E23 / E15 / E47, MONACO-LAMPS attribution and diagnosis, `classes::ml_attr`):
+    /// parts of the lights' work cut or kept but never run, the shadow maps' draws skipped, or the per-pixel light-count view; 0 = none
+    pub ml_attr: u32,
     /// TEST GLUE `NFS_E13_PART=<parts>` (ENHANCEMENT E13, E13-RESOLVE A/B and attribution), [`E13Part`]
     pub e13_part: E13Part,
     /// TEST GLUE `NFS_E36_PART=<parts>` (ENHANCEMENT E36, E36-FOLD A/B and attribution), [`E36Part`]
     pub e36_part: E36Part,
+    /// TEST GLUE `NFS_E9_RECV=<parts>` (ENHANCEMENT E9, E9-RECV A/B and attribution), [`E9Recv`]
+    pub e9_recv: E9Recv,
+    /// TEST GLUE `NFS_E9_RECV_STATS=1` (ENHANCEMENT E9, E9-RECV): the casters per cascade pass logged every 60 frames
+    pub e9_recv_stats: bool,
+}
+
+/// TEST GLUE `NFS_E9_RECV=<comma-separated parts>` (ENHANCEMENT E9, E9-RECV): the sun shadow's receiver (`shader.wgsl` `csm_split` /
+/// `csm_tap`) cut or cheapened, emitted as the shader's `E9R_*` constants (`classes::e9_recv_wgsl`; unset = the constants that keep
+/// the shader's own path). Attribution cuts (the picture is wrong with them, only the time counts): `norecv` no receiver reads the
+/// map, `lit<k>` cascades `k..` read as lit without a tap, `nocover` no covered box, `nocar` E51's cars-only lookup lit, `folskip` /
+/// `solidskip` the cut-out entries (`fs_opaque_a2c`, `fs_main`, `fs_layers`) / the opaque ones (`fs_opaque_solid`, `fs_opaque`) read
+/// no map. Cheaper variants (a picture change): `one<k>` cascades `k..` one hardware-bilinear compare at the centre instead of the
+/// four corners, `c0four` cascade 0 the four corners alone (no 3 x 3 where they disagree), `fol1` the cut-out entries one tap,
+/// `noblend` no blend band, `band<n>` the band over the last 1/n of a cascade (8 = the shader's own). CPU side: `oldcpu` the shadow
+/// passes as before E9-RECV (every caster the cascade's box reaches, one draw per caster with its own buffer slices bound), for
+/// attribution: the default since E9-RECV culls the casters to the cascade's readers (`gpu/csm/recv.rs`) and draws them with an
+/// arena's buffers bound once and consecutive casters of one mesh in one instanced draw (`shadowmap.rs`), the same picture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct E9Recv {
+    pub norecv: bool,
+    pub lit_from: u32,
+    pub nocover: bool,
+    pub nocar: bool,
+    pub folskip: bool,
+    pub solidskip: bool,
+    pub one_from: u32,
+    pub c0four: bool,
+    pub fol1: bool,
+    pub band: u32,
+    pub oldcpu: bool,
+}
+
+impl Default for E9Recv {
+    fn default() -> Self {
+        Self { norecv: false, lit_from: 9, nocover: false, nocar: false, folskip: false, solidskip: false, one_from: 9, c0four: false, fol1: false, band: 8, oldcpu: false }
+    }
+}
+
+impl E9Recv {
+    pub(crate) fn parse(v: &str) -> Self {
+        let mut r = Self::default();
+        for p in v.split(',').map(str::trim) {
+            let num = |pre: &str| p.strip_prefix(pre).and_then(|n| n.parse::<u32>().ok());
+            match p {
+                "norecv" => r.norecv = true,
+                "nocover" => r.nocover = true,
+                "nocar" => r.nocar = true,
+                "folskip" => r.folskip = true,
+                "solidskip" => r.solidskip = true,
+                "c0four" => r.c0four = true,
+                "fol1" => r.fol1 = true,
+                "noblend" => r.band = 0,
+                "oldcpu" => r.oldcpu = true,
+                _ => {
+                    if let Some(k) = num("lit") {
+                        r.lit_from = k;
+                    } else if let Some(k) = num("one") {
+                        r.one_from = k;
+                    } else if let Some(n) = num("band") {
+                        r.band = n;
+                    }
+                }
+            }
+        }
+        r
+    }
 }
 
 /// TEST GLUE `NFS_E36_PART=<comma-separated parts>` (ENHANCEMENT E36, E36-FOLD): `old` = the path before E36-FOLD (the second depth
@@ -158,8 +227,11 @@ impl Flags {
             tl_stats: std::env::var("NFS_TL_STATS").is_ok_and(|v| v.trim() == "1"),
             tl_var: !std::env::var("NFS_TL_VAR").is_ok_and(|v| v.trim() == "0"),
             tl_env: std::env::var("NFS_TL_ENV").is_ok_and(|v| v.trim() == "1"),
+            ml_attr: std::env::var("NFS_ML_ATTR").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0),
             e13_part: std::env::var("NFS_E13_PART").map(|v| E13Part::parse(&v)).unwrap_or_default(),
             e36_part: std::env::var("NFS_E36_PART").map(|v| E36Part::parse(&v)).unwrap_or_default(),
+            e9_recv: std::env::var("NFS_E9_RECV").map(|v| E9Recv::parse(&v)).unwrap_or_default(),
+            e9_recv_stats: std::env::var("NFS_E9_RECV_STATS").is_ok_and(|v| v.trim() == "1"),
         }
     }
 }

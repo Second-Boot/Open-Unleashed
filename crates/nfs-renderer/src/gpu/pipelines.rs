@@ -292,7 +292,7 @@ const BASE_MASK: u64 = (1 << FEATS_SHIFT) - 1;
 
 /// PERF (PERF-D): the parts of item variant `v` of the parts `feats` (`fill::ItemVariant`: bit 0 the surface parts, bit 1 the
 /// effect parts; ENHANCEMENT E15 / E23, TUNNEL-LIGHTS: bit 2 the spots, bit 3 the street lamps and E47's lookup inside their loop).
-/// Bits 2 / 3 only split a family with the masks (`feat::TLMASK`: E15 and E23 on); without, every variant keeps both (no set is built
+/// Bits 2 / 3 only split a family with the masks (`feat::TLMASK`: E15 or E23 on); without, every variant keeps both (no set is built
 /// that a frame without the masks would not have).
 fn variant_feats(feats: u32, v: usize) -> u32 {
     use crate::classes::feat;
@@ -499,6 +499,13 @@ impl Core {
         }
         self.pipes.var_set = var_set;
         self.pipes.cur = chosen;
+    }
+
+    /// TEST GLUE (`--perf-bench`, `NFS_BENCH_DRAIN=1`): how many pipeline sets are queued or being built (the finished ones taken in
+    /// first), so a bench can start once the builder thread is idle.
+    pub fn bench_pipelines_pending(&mut self) -> usize {
+        self.take_built_sets();
+        self.pipes.builder.queued.len()
     }
 
     /// PERF (PERF-D): take in the sets the builder thread has finished.

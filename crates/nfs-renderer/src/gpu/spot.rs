@@ -197,7 +197,10 @@ impl Core {
         let map = &self.spot.map.as_ref().expect("spot map made").layer_views[0];
         let mut pass = super::shadowmap::depth_pass(encoder, "headlight shadow pass", "headlight shadow", map);
         pass.set_bind_group(0, self.spot.light.bind_group(0), &[]);
-        self.draw_shadow_casters(&mut pass, scene, &list);
+        // (TEST GLUE `NFS_ML_ATTR` 32, MONACO-LAMPS attribution: the map cleared, not drawn)
+        if crate::dbg::flags().ml_attr & crate::classes::ml_attr::NO_SPOT_MAP == 0 {
+            self.draw_shadow_casters(&mut pass, scene, &list);
+        }
         drop(pass);
         self.spot.list = list;
     }

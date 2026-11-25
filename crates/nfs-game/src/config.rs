@@ -81,6 +81,8 @@ macro_rules! switches {
 switches! {
     // the save-data directory override (`save::save_dir`, `Career::legacy_json_path`, `diag`)
     nfs_ai_trace = "NFS_AI_TRACE",
+    // TEST GLUE (`--perf-bench`, E9-RECV): the bench waits until the pipeline builder thread is idle
+    nfs_bench_drain = "NFS_BENCH_DRAIN",
     nfs_camera = "NFS_CAMERA",
     nfs_cam_at = "NFS_CAM_AT",
     // TEST GLUE (ENHANCEMENTS E9 / E51, comparison stills only): a hand-set data sun (`data_sun.rs`)

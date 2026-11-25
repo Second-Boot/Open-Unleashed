@@ -433,7 +433,7 @@ pub(super) fn object_uniform(f: &ObjectFrame, i: usize, item: &DrawItem, mat: Op
 /// (`feat::LAMPS` with E47's `LSHAD` inside it): a light receiver (`soft.z`) with some spot / lamp in its masks
 /// (`gpu/light_mask.rs`). Without the bit the item's loop over those lights adds exactly 0, so a shader without the part draws it
 /// the same (the Metal compiler may order the rest of `shade` differently: 1/255 on some pixels, `RE/notes/ENHANCEMENTS.md`
-/// TUNNEL-LIGHTS). Only with `masks` (the item's lamps and spots, when the frame's items carry them: E15 and E23 on,
+/// TUNNEL-LIGHTS). Only with `masks` (the item's lamps and spots, when the frame's items carry them: E15 or E23 on,
 /// `Core::write_objects`); else, and with TEST GLUE `NFS_TL_VAR=0`, bits 2 and 3 are always set (the four variants before).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ItemVariant(pub u8);

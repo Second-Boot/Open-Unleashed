@@ -217,19 +217,23 @@ impl Core {
         }
     }
 
-    /// Draw `casters` (indices into `scene.items`) into a depth-only shadow pass whose light group (0) is set: E9's opaque /
-    /// cut-out pipelines, the object buffer as group 1 (E9's cascades, E15's headlight map and E47's lamp maps).
-    pub(super) fn draw_shadow_casters(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Scene, casters: &[u32]) {
+    /// Whether caster `idx` (item `item`, material `mat`) takes the alpha test: the cut-out pipeline and the material's texture.
+    /// ENHANCEMENT E9 / E15 / E47 (FOLIAGE-OVERDRAW): not for a draw whose test can never fail (`Core::solid_draws`): `fs_cut` would
+    /// keep every fragment, so the depth is the opaque pipeline's, which the GPU draws without running a fragment stage.
+    fn shadow_cut(&self, mat: &GpuMaterial, item: &crate::DrawItem, idx: u32) -> bool {
+        (mat.alpha_blend || mat.device_states || item.alpha_test) && !self.solid.get(idx as usize).copied().unwrap_or(false)
+    }
+
+    /// TEST GLUE `NFS_E9_RECV=oldcpu` (E9-RECV attribution): [`Core::draw_shadow_casters`] as before E9-RECV, one draw per caster
+    /// with its mesh's own buffer slices bound.
+    fn draw_shadow_casters_old(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Scene, casters: &[u32]) {
         pass.set_bind_group(1, &self.object_bg, &[]);
         let (mut cur_pipe, mut cur_mat, mut cur_mesh) = (None, u32::MAX, u32::MAX);
         let mut material_bound = false;
         for &idx in casters {
             let item = &scene.items[idx as usize];
             let mat = &self.res.materials[item.material.0 as usize];
-            // the alpha test: the cut-out pipeline and the material's texture
-            // ENHANCEMENT E9 / E15 / E47 (FOLIAGE-OVERDRAW): not for a draw whose test can never fail (`Core::solid_draws`): `fs_cut`
-            // would keep every fragment, so the depth is the opaque pipeline's, which the GPU draws without running a fragment stage
-            let cut = (mat.alpha_blend || mat.device_states || item.alpha_test) && !self.solid.get(idx as usize).copied().unwrap_or(false);
+            let cut = self.shadow_cut(mat, item, idx);
             if cur_pipe != Some(cut) {
                 pass.set_pipeline(if cut { &self.csm.pipe_cut } else { &self.csm.pipe_opaque });
                 cur_pipe = Some(cut);
@@ -249,6 +253,74 @@ impl Core {
             }
             crate::prof::count_draw(u64::from(mesh.index_count / 3));
             pass.draw_indexed(0..mesh.index_count, 0, idx..idx + 1);
+        }
+    }
+
+    /// Draw `casters` (indices into `scene.items`) into a depth-only shadow pass whose light group (0) is set: E9's opaque /
+    /// cut-out pipelines, the object buffer as group 1 (E9's cascades, E15's headlight map and E47's lamp maps).
+    /// PERF (E9-RECV, picture identical): an arena's whole buffers are bound once and each mesh is addressed by its first index and
+    /// base vertex (the main pass's [`Core::draw_run`], when the adapter has a base vertex), and the casters that follow one another
+    /// in the items (consecutive indices) with one mesh and one pipeline / material go in one instanced draw: the same vertices,
+    /// indices and objects as one draw per caster, at a fraction of the CPU (the passes' draws were most of E9's CPU cost).
+    pub(super) fn draw_shadow_casters(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Scene, casters: &[u32]) {
+        if crate::dbg::flags().e9_recv.oldcpu {
+            return self.draw_shadow_casters_old(pass, scene, casters);
+        }
+        let base_vertex = self.base_vertex;
+        pass.set_bind_group(1, &self.object_bg, &[]);
+        let (mut cur_pipe, mut cur_mat, mut cur_mesh, mut cur_vb, mut cur_ib) = (None, u32::MAX, u32::MAX, u32::MAX, u32::MAX);
+        let mut material_bound = false;
+        let mut i = 0;
+        while i < casters.len() {
+            let idx = casters[i];
+            let item = &scene.items[idx as usize];
+            let mat = &self.res.materials[item.material.0 as usize];
+            let cut = self.shadow_cut(mat, item, idx);
+            // the run: the next casters at idx + 1, idx + 2, .. with the same mesh, material and pipeline
+            let mut n = 1u32;
+            while let Some(&next) = casters.get(i + n as usize) {
+                if next != idx + n {
+                    break;
+                }
+                let it = &scene.items[next as usize];
+                let m2 = &self.res.materials[it.material.0 as usize];
+                let cut2 = self.shadow_cut(m2, it, next);
+                if it.mesh.0 != item.mesh.0 || cut2 != cut || (cut && it.material.0 != item.material.0) {
+                    break;
+                }
+                n += 1;
+            }
+            if cur_pipe != Some(cut) {
+                pass.set_pipeline(if cut { &self.csm.pipe_cut } else { &self.csm.pipe_opaque });
+                cur_pipe = Some(cut);
+                cur_mat = u32::MAX;
+            }
+            if (cut && cur_mat != item.material.0) || !material_bound {
+                pass.set_bind_group(2, &mat.bind_group, &[]);
+                cur_mat = item.material.0;
+                material_bound = true;
+            }
+            let mesh = &self.res.meshes[item.mesh.0 as usize];
+            crate::prof::count_draw(u64::from(mesh.index_count / 3) * u64::from(n));
+            if base_vertex {
+                if cur_vb != mesh.vb_serial {
+                    pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
+                    cur_vb = mesh.vb_serial;
+                }
+                if cur_ib != mesh.ib_serial {
+                    pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                    cur_ib = mesh.ib_serial;
+                }
+                let first_index = (mesh.index_offset / 4) as u32;
+                pass.draw_indexed(first_index..first_index + mesh.index_count, (mesh.vertex_offset / VERTEX_STRIDE) as i32, idx..idx + n);
+            } else {
+                if cur_mesh != item.mesh.0 {
+                    mesh.bind(pass);
+                    cur_mesh = item.mesh.0;
+                }
+                pass.draw_indexed(0..mesh.index_count, 0, idx..idx + n);
+            }
+            i += n as usize;
         }
     }
 }

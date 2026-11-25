@@ -36,6 +36,7 @@ use glam::{Mat4, Vec3, Vec4};
 mod cover;
 mod fit;
 mod mode;
+mod recv;
 mod shape;
 
 pub(super) use fit::*;
@@ -134,6 +135,8 @@ pub(super) struct CsmState {
     ours: Vec<Caster>,
     /// ENHANCEMENT E9 (ENH-TUNPOOL): the covered boxes in reach this frame, (distance squared, index), kept between frames
     cover_near: Vec<(f32, usize)>,
+    /// TEST GLUE `NFS_E9_RECV_STATS=1` (E9-RECV): frames counted, casters per pass summed, the passes' CPU time summed (µs)
+    stats: (u32, [u64; 8], [u64; 8], u64),
 }
 
 /// What a frame with shadows needs, from [`Core::csm_frame`].
@@ -147,6 +150,8 @@ pub(super) struct CsmFrame {
     /// ENHANCEMENT E51: the cars-only layers and how many near cascades have one
     car_layers: CarLayers,
     car_cascades: usize,
+    /// the aspect the cascades were fitted with (E9-RECV: the readers' view slices, `recv.rs`)
+    aspect: f32,
 }
 
 impl CsmFrame {
@@ -226,7 +231,7 @@ impl CsmState {
         });
         let lights = LightMats::new(device, &light_layout, "shadow light vp", MAX_CASCADES);
         let dummy_view = DepthArray::placeholder(device, "shadow map placeholder");
-        Self { pipe_opaque, pipe_cut, light_layout, sampler, uniform: UniformSlot::new(device, "csm uniform"), lights, dummy_view, map: None, gate: 1.0, gate_at: None, focus: false, list: Vec::new(), ours: Vec::new(), cover_near: Vec::new() }
+        Self { pipe_opaque, pipe_cut, light_layout, sampler, uniform: UniformSlot::new(device, "csm uniform"), lights, dummy_view, map: None, gate: 1.0, gate_at: None, focus: false, list: Vec::new(), ours: Vec::new(), cover_near: Vec::new(), stats: (0, [0; 8], [0; 8], 0) }
     }
 
     /// The view the main shader binds (the placeholder until a map exists).
@@ -305,7 +310,7 @@ impl Core {
             self.csm.map = Some(DepthArray::new(&self.device, "sun shadow map (ENHANCEMENT E9)", size, layers));
             self.rebuild_globals_bg();
         }
-        Some(CsmFrame { cascades, dir: shadow_dir, orig, gate, mode, car_layers, car_cascades })
+        Some(CsmFrame { cascades, dir: shadow_dir, orig, gate, mode, car_layers, car_cascades, aspect })
     }
 
     /// An item the shadow passes draw: a car's opaque part (its own light's direction is the sun's),
@@ -357,6 +362,7 @@ impl Core {
             return;
         };
         let cascades = &frame.cascades;
+        let stats_t0 = crate::dbg::flags().e9_recv_stats.then(std::time::Instant::now);
         let mut u = fill_uniform(frame, &scene.shadows);
         // ENHANCEMENT E51: the cars-only layers follow the cascades' own in the map (CORSICA-SUN: the cars-only frame's cascades are
         // the cars-only layers: the shader's `car_visibility` reads them from 0)
@@ -402,10 +408,22 @@ impl Core {
         ours.clear();
         ours.extend(casters.iter().copied().filter(|k| part_casts(rule, k.radius, k.shape)));
         let mut list = std::mem::take(&mut self.csm.list);
+        // PERF (E9-RECV, picture identical): a caster only where a reader of the cascade can sample its silhouette (`recv.rs`); not
+        // for the moon's / the focus kernels (wider, and the focus cascade is read everywhere); TEST GLUE `NFS_E9_RECV=oldcpu`: every
+        // caster the box reaches, as before
+        let readers = (!crate::dbg::flags().e9_recv.oldcpu && matches!(frame.mode, ShadowMode::Sun { .. } | ShadowMode::CarsOnly { .. })).then(|| {
+            let cars: Vec<([f32; 3], f32)> = u.carsh_cars[..sun_cars].iter().map(|c| ([c[0], c[1], c[2]], c[3])).collect();
+            recv::Readers::of(cascades, camera, frame.aspect, (axes.0, axes.1), &cars)
+        });
         for (ci, layer, cars_only) in passes {
             let c = &cascades[ci];
             list.clear();
-            list.extend(ours.iter().filter(|k| (k.car || !cars_only || small) && c.reaches(axes, k)).map(|k| k.idx));
+            let rd = readers.as_ref().map(|r| &r[ci]);
+            list.extend(
+                ours.iter()
+                    .filter(|k| (k.car || !cars_only || small) && c.reaches(axes, k) && rd.is_none_or(|r| r.reads(axes.0.dot(k.centre), axes.1.dot(k.centre), k.radius)))
+                    .map(|k| k.idx),
+            );
             let map = self.csm.map.as_mut().expect("shadow map made");
             // PERF (SHADOW-REFACTOR): a layer the last frame left cleared, with no caster now, holds what this pass would write
             // (E51's far cars-only layer with no car in it, most frames)
@@ -413,6 +431,10 @@ impl Core {
                 continue;
             }
             let map = &*map;
+            if stats_t0.is_some() {
+                self.csm.stats.1[layer.min(7)] += list.len() as u64;
+                self.csm.stats.2[layer.min(7)] += 1;
+            }
             let (label, prof) = if cars_only { ("sun shadow cars-only pass", ["csm cars 0", "csm cars 1+"][ci.min(1)]) } else { ("sun shadow pass", ["csm cascade 0", "csm cascade 1", "csm cascade 2", "csm cascade 3+"][ci.min(3)]) };
             let mut pass = super::shadowmap::depth_pass(encoder, label, prof, &map.layer_views[layer]);
             pass.set_bind_group(0, self.csm.lights.bind_group(ci), &[]);
@@ -420,6 +442,17 @@ impl Core {
         }
         self.csm.list = list;
         self.csm.ours = ours;
+        // TEST GLUE `NFS_E9_RECV_STATS=1` (E9-RECV): the mean casters per layer's pass and the CPU time of this function, every 60 frames
+        if let Some(t0) = stats_t0 {
+            let st = &mut self.csm.stats;
+            st.0 += 1;
+            st.3 += t0.elapsed().as_micros() as u64;
+            if st.0 == 60 {
+                let mean: Vec<String> = (0..8).filter(|&l| st.2[l] > 0).map(|l| format!("L{l}={:.0}/{}", st.1[l] as f64 / st.2[l] as f64, st.2[l])).collect();
+                tracing::info!("E9RSTATS frames=60 casters={} csm_pass_us={:.0} per_layer(mean casters/passes) {}", self.csm.ours.len(), st.3 as f64 / 60.0, mean.join(" "));
+                *st = (0, [0; 8], [0; 8], 0);
+            }
+        }
         // ENHANCEMENT E51 (CARSH-FADE): the cars' shares of the sun, from the map just drawn, into the uniform the main pass reads
         if sun_cars > 0
             && let (Some(cs), Some(map)) = (self.car_sun.as_mut(), self.csm.map.as_ref())
@@ -479,7 +512,7 @@ mod tests {
     #[test]
     fn the_uniform_follows_the_frame() {
         let cascade = fit_focus(Vec3::new(1.0, 0.0, 2.0), 3.0, Vec3::new(0.0, -1.0, 0.2), 1024, 12.0);
-        let frame = |mode| CsmFrame { cascades: vec![cascade], dir: Vec3::new(0.0, -1.0, 0.0), orig: Vec3::new(0.1, -0.9, 0.0), gate: 0.75, mode, car_layers: CarLayers::None, car_cascades: 0 };
+        let frame = |mode| CsmFrame { cascades: vec![cascade], dir: Vec3::new(0.0, -1.0, 0.0), orig: Vec3::new(0.1, -0.9, 0.0), gate: 0.75, mode, car_layers: CarLayers::None, car_cascades: 0, aspect: 1.0 };
         let none = crate::ShadowLights::NONE;
         let u = fill_uniform(&frame(ShadowMode::Moon { level: 2 }), &none);
         assert_eq!(u.dir, [0.0, -1.0, 0.0, 1.0], "the light and the cascade count");

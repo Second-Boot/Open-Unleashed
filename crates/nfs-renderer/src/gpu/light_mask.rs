@@ -1,6 +1,6 @@
-//! ENHANCEMENT E23 / E15 (PERF, TUNNEL-LIGHTS): per-item light masks. With both switches on, each item's object uniform carries
-//! (packed in `refl.y`, [`pack`]) the street lamps (E23) and the headlight spots (E15) that can light some point of it; the mesh
-//! shader's `lamp_light` / `spot_light` skip the others (`feat::TLMASK`), and an item with no spot / no lamp draws with a shader
+//! ENHANCEMENT E23 / E15 (PERF, TUNNEL-LIGHTS): per-item light masks. With either switch on, each item's object
+//! uniform carries (packed in `refl.y`, [`pack`]) the street lamps (E23) and the headlight spots (E15) that can light some point of it;
+//! the mesh shader's `lamp_light` / `spot_light` skip the others (`feat::TLMASK`), and an item with no spot / no lamp draws with a shader
 //! without that loop (`fill::ItemVariant`).
 //!
 //! The test is conservative and the skipped lights add exactly 0 there, so the picture is the one the full loops make:
