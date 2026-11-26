@@ -11,6 +11,8 @@ mod carsun;
 mod spot;
 mod lamps;
 mod light_mask;
+mod lamp_low;
+mod folvar;
 /// ENHANCEMENT E15 / E23 (TUNNEL-LIGHTS): the lamps' share of the packed light masks (the shader's `TL_LAMP_BITS`)
 #[cfg(test)]
 pub(crate) const TL_LAMP_BITS: usize = light_mask::LAMP_BITS;
@@ -503,6 +505,15 @@ pub(crate) struct Core {
     soft_globals: Option<(wgpu::TextureView, wgpu::BindGroup, wgpu::BindGroup)>,
     /// ENHANCEMENT E14: the corner-shading passes (built on first use)
     ssao: Option<crate::ao::Ssao>,
+    /// TEST GLUE (ENHANCEMENT E23, E23-LOWRES): the reduced-size lamps' light pass (built on first use)
+    lamp_low: Option<lamp_low::LampLowPass>,
+    /// TEST GLUE (E23-LOWRES): the pass's gate (open, hysteresis)
+    lamp_gate: lamp_low::LampGate,
+    lamp_gate_was: bool,
+    /// TEST GLUE (E23-LOWRES): the sets the open gate draws with are built (`Core::prewarm_lamp_low`)
+    lamp_low_sets: bool,
+    /// TEST GLUE (E23-LOWRES): the pass's pipelines being built on their own thread (for this set of parts)
+    lamp_low_build: Option<(u32, std::sync::mpsc::Receiver<lamp_low::LampLowPass>)>,
     /// ENHANCEMENT E13: the light-shafts pass (built on first use)
     shafts: Option<crate::shafts::ShaftsPass>,
     /// ENHANCEMENT E36: the haze pass (built on first use)
@@ -537,6 +548,8 @@ pub(crate) struct Core {
     scale_blit_mirror: Option<ScaleBlit>,
     /// PERF (PERF-B): per item of the frame, its variant ([`fill::ItemVariant::of`])
     item_var: Vec<fill::ItemVariant>,
+    /// TEST GLUE (E23-LOWRES): the frame's items drawn into the reduced-size prepass (`gpu/lamp_low.rs`)
+    lamp_low_items: Vec<u32>,
     /// ENHANCEMENT E1 (FOLIAGE-OVERDRAW): per item of the frame, whether its alpha test can never fail ([`Core::solid_draws`])
     solid: Vec<bool>,
     /// ENHANCEMENT E1: multisampled colour + depth targets by (width, height, samples)

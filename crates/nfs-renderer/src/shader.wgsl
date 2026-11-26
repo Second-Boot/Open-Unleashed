@@ -144,6 +144,14 @@ struct Lamps {
 @group(0) @binding(B_LAMPS) var<uniform> lamps: Lamps;
 // ENHANCEMENT E47: the lamps' car shadow maps (`gpu/lamps.rs`), one layer per slot
 @group(0) @binding(B_LAMP_SHADOW) var t_lamp_shadow: texture_depth_2d_array;
+//@if LAMPTEX
+// TEST GLUE (ENHANCEMENT E23, E23-LOWRES, `gpu/lamp_low.rs`): the lamps' light of the opaque track items at 1 / `globals.soft.w` of the
+// view's size (rgb the light, w the baked share: `lamp_light`'s result)
+@group(0) @binding(B_LAMP_LOW) var t_lamp_low: texture_2d<f32>;
+// the light pass's own inputs: the prepass's surface (xyz the world point, w 1 = a track item drawn) and normal
+@group(1) @binding(10) var t_lg_pos: texture_2d<f32>;
+@group(1) @binding(11) var t_lg_nrm: texture_2d<f32>;
+//@endif
 
 // ENHANCEMENT E43: the near cars' contact shadow (`gpu/contact.rs`). `params.x` is the car count, 0 = off (the shading is then the
 // original's); `params.y` the strength (weaker where E9's sun shadow is drawn).
@@ -863,9 +871,12 @@ fn cover_at(world: vec3<f32>) -> f32 {
 // road slice's box: a tunnel ends at its mouth in space, not when the camera leaves it)
 fn csm_share(world: vec3<f32>) -> f32 {
     var share = csm.orig.w;
+    // (ENHANCEMENT E9, E9-FOLVAR: `LEANC`, an item whose bounds miss every covered box handed to the shader, `cover_at` 0 everywhere)
+    //@if !LEANC
     if csm.misc.x > 0.5 {
         share = share * (1.0 - cover_at(world));
     }
+    //@endif
     return share;
 }
 
@@ -890,6 +901,8 @@ fn csm_split(world: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
     let ndl = dot(n, -csm.dir.xyz);
     let c = csm_cascade(vd);
     var v = csm_tap(c, world, n, ndl);
+    // (ENHANCEMENT E9, E9-FOLVAR: `LEANB`, an item whose view depths miss every blend band, `t` 0 everywhere)
+    //@if !LEANB
     if c + 1 < count {
         let end = csm.info[c].z;
         var t = clamp((vd - end * CASCADE_BLEND_START) / (end * CASCADE_BLEND), 0.0, 1.0);
@@ -901,6 +914,7 @@ fn csm_split(world: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
             v = mix(v, csm_tap(c + 1, world, n, ndl), t);
         }
     }
+    //@endif
     return vec2<f32>(v, share * (1.0 - csm_far_fade(vd)));
 }
 
@@ -1086,6 +1100,69 @@ fn lamp_visibility(k: i32, lamp: vec3<f32>, world: vec3<f32>, n: vec3<f32>) -> f
     let sum = pcf_corners(t_lamp_shadow, k, q.xy, st, q.z) * 0.25;
     return mix(1.0, persp_visibility(sum, q.w), info.w);
 }
+
+//@if LAMPTEX
+// TEST GLUE (E23-LOWRES): the reduced-size light at the fragment (`clip` its framebuffer position): one hardware-bilinear read
+fn lamp_low_fetch(clip: vec2<f32>) -> vec4<f32> {
+    return textureSampleLevel(t_lamp_low, s_proj, clip / (globals.soft.w * vec2<f32>(textureDimensions(t_lamp_low))), 0.0);
+}
+
+// TEST GLUE (E23-LOWRES): the prepass of the opaque track items at the reduced size: the world point and the normal per texel
+struct LampGbuf {
+    @location(0) pos: vec4<f32>,
+    @location(1) nrm: vec4<f32>,
+};
+
+@fragment
+fn fs_lamp_gbuf(in: VsOut) -> LampGbuf {
+    return LampGbuf(vec4<f32>(in.world, 1.0), vec4<f32>(normalize(in.normal), 1.0));
+}
+
+// (the alpha-tested items: the base alpha's test, as `shade_tested`'s early one)
+@fragment
+fn fs_lamp_gbuf_cut(in: VsOut) -> LampGbuf {
+    object = objects[in.obj];
+    let a = textureSampleBias(t_diffuse, s_diffuse, in.uv, object.shadow_on.z).a * in.color.a * object.light.a * BYTE;
+    if object.shadow_on.w > 0.0 && a < object.shadow_on.w {
+        discard;
+    }
+    return LampGbuf(vec4<f32>(in.world, 1.0), vec4<f32>(normalize(in.normal), 1.0));
+}
+
+// TEST GLUE (E23-LOWRES): the light pass, one full-screen triangle at the reduced size: `lamp_light` (built without the per-item masks)
+// at each texel's prepass point with the track's floor
+@vertex
+fn vs_lamp_low(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let x = f32((i << 1u) & 2u);
+    let y = f32(i & 2u);
+    return vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_lamp_low(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    var c = vec2<i32>(p.xy);
+    var g = textureLoad(t_lg_pos, c, 0);
+    // (a texel the prepass left empty takes a drawn neighbour's surface, so the bilinear read at a silhouette does not mix in a zero
+    // light)
+    if g.w < 0.5 {
+        let hi = vec2<i32>(textureDimensions(t_lg_pos)) - vec2<i32>(1);
+        for (var k = 0; k < 4; k = k + 1) {
+            let o = select(vec2<i32>(select(-1, 1, k == 1), 0), vec2<i32>(0, select(-1, 1, k == 3)), k >= 2);
+            let c2 = clamp(c + o, vec2<i32>(0), hi);
+            let g2 = textureLoad(t_lg_pos, c2, 0);
+            if g2.w > 0.5 {
+                c = c2;
+                g = g2;
+                break;
+            }
+        }
+    }
+    if g.w < 0.5 {
+        return vec4<f32>(0.0);
+    }
+    return lamp_light(g.xyz, normalize(textureLoad(t_lg_nrm, c, 0).xyz), FLOOR_TRACK);
+}
+//@endif
 
 // ENHANCEMENT E15 (MONACO-TUNNEL): the headlight's foreground taper, `spot_light`. APPROXIMATION (by the stills: the patch over the
 // bonnet in monaco1's tunnel, `RE/notes/ENHANCEMENTS.md` E15 MONACO-TUNNEL)
@@ -1503,12 +1580,40 @@ fn near_dist(v: vec3<f32>, face: i32) -> f32 {
 // distance the ray's own face shows along `r`), the point `h = p + r t` is looked up from the eye of the face that sees it, and `t`
 // becomes the ray's exit from the sphere of that distance round that eye; a fixed `DIST_STEPS`. Each face keeps its own eye, so a
 // face drawn frames ago is read where the car's displacement since then moved its picture. 1 + `DIST_STEPS` texel loads.
+// ENHANCEMENT E49 (PERF, E8-FACE): the last `near_hit` of this invocation, its inputs and result; TEST GLUE `overnohit`: the
+// sphere-map overlay's lookup is running (its `near_env4` call)
+var<private> near_hit_p: vec3<f32>;
+var<private> near_hit_r: vec3<f32>;
+var<private> near_hit_v: vec4<f32>;
+var<private> near_hit_ok: bool = false;
+var<private> near_in_overlay: bool = false;
+
+// ENHANCEMENT E49 (PERF, E8-FACE): `near_hit`, reused when this invocation already ran it for the same point and ray (the sphere-map
+// overlay's reflected view vector and the coat's are the same one: the player's paint ran the search twice); the same inputs give the
+// same result, so the picture is unchanged (-0.08..-0.14 ms at 2560 x 1600). TEST GLUE `NFS_E8_CUT=nohitcache` (`E8F_HITCACHE` 0): the
+// search every call, as before
+fn near_hit_cached(p: vec3<f32>, r: vec3<f32>) -> vec4<f32> {
+    if E8F_HITCACHE < 0.5 {
+        return near_hit(p, r);
+    }
+    if near_hit_ok && all(p == near_hit_p) && all(r == near_hit_r) {
+        return near_hit_v;
+    }
+    let h = near_hit(p, r);
+    near_hit_p = p;
+    near_hit_r = r;
+    near_hit_v = h;
+    near_hit_ok = true;
+    return h;
+}
+
 fn near_hit(p: vec3<f32>, r: vec3<f32>) -> vec4<f32> {
     let rn = normalize(r);
     let s0 = near_dist(rn, face_of(rn));
     var t = select(DIST_SKY, s0, s0 > 0.0);
     var change = 0.0;
-    for (var i = 0; i < DIST_STEPS; i++) {
+    // (TEST GLUE E8-FACE `NFS_E8_CUT=steps<n>`: unset `E8F_STEPS` is 3, `DIST_STEPS`)
+    for (var i = 0; i < E8F_STEPS; i++) {
         let h = p + rn * t;
         let f = face_of(h - globals.near_eye[face_of(h - globals.near_eye[6].xyz)].xyz);
         let e = globals.near_eye[f].xyz;
@@ -1553,8 +1658,9 @@ fn near_env4(p: vec3<f32>, r: vec3<f32>, lod: f32, own: bool) -> vec4<f32> {
     // the reflected point in the faces' own distances (`near_hit`) and reads each face toward it from the eye that face was drawn
     // from; a ray into the sky or a disagreeing hit (a disocclusion) keeps the lookup before it
     var dist_hit = false;
-    if own && globals.near.y > 0.5 && globals.near_eye[0].w > NEAR_EYE_DIST - 0.5 && w < 1.0 {
-        let hd = near_hit(p, r);
+    // (TEST GLUE E8-FACE `NFS_E8_CUT=overnohit`: not for the overlay)
+    if own && globals.near.y > 0.5 && globals.near_eye[0].w > NEAR_EYE_DIST - 0.5 && w < 1.0 && !(E8F_OVER_NOHIT > 0.5 && near_in_overlay) {
+        let hd = near_hit_cached(p, r);
         if hd.w > 0.5 {
             hit = mix(hd.xyz, hit, w);
             w = 1.0;
@@ -2043,16 +2149,22 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
             moon_frame = csm_mode_is(SHADOW_MOON);
             //@endif
             var sh = 1.0;
+            // (ENHANCEMENT E9, E9-FOLVAR: `LEANL`, an item that is not a car receiver, has no probe role, no projector and no decal role:
+            // these blocks and the two below never run for it)
+            //@if !LEANL
             if csm.dir.w > 0.5 && car_rx && !moon_frame && dot(normalize(object.lit_dir.xyz), csm.orig.xyz) > SUN_SAME_COS {
                 // never fully black: the mode's floor of the direct term (`params.w`: a quarter in the sun, the sky's own scatter)
                 sh = csm.params.w + (1.0 - csm.params.w) * csm_visibility(in.world, n);
             }
+            //@endif
             // ENHANCEMENT E16: the ambient slot's colour takes the surroundings' direction and colour (`mix` towards
             // the probe by `globals.refl.z`; the probe's mean luminance is 1, so the slot's level stays the original's)
             var amb = object.lit_a.rgb;
+            //@if !LEANL
             if globals.refl.z > 0.0 && object.refl.z > 0.5 {
                 amb = amb * max(mix(vec3<f32>(1.0), sh_irradiance(n), globals.refl.z), vec3<f32>(0.0));
             }
+            //@endif
             light = min(amb + object.lit_d.rgb * (d * sh), vec3<f32>(1.0));
             //@if MOON
             // ENHANCEMENT E50: the moon's weak cold direct term on the cars (its own shadow: the cascades), added to the original's light
@@ -2209,7 +2321,9 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
         // car instead (the up face's coarsest mip): in the open they keep the original's sky, under a roof they show the road.
         if globals.near.x > 0.0 && object.refl.w > 0.5 && env_over.a > 0.0 {
             let rv = reflect(normalize(in.world - globals.cam_pos.xyz), n);
+            near_in_overlay = true;
             let seen = near_env4(in.world, rv, NEAR_OVER_LOD, true);
+            near_in_overlay = false;
             let up = textureSampleLevel(t_refl, s_proj, vec2<f32>(0.5, 0.5), select(NEAR_UP_FACE, NEAR_UP_FACE + i32(NEAR_OWN_LAYER), globals.near.y > 0.5), f32(NEAR_OVER_UP_MIP)).a;
             let cover = clamp(mix(up, seen.a, smoothstep(-0.25, 0.0, rv.y)), 0.0, 1.0);
             let live = clamp(seen.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -2300,7 +2414,7 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
     }
     // ENHANCEMENT E15: the headlight spots on top of what the original made (its beam, the `HEAD` decal),
     // under the car's blob shadow; `soft.z` 1 a car (a small floor), 2 a track item (a larger one)
-    //@if SPOT|LAMPS
+    //@if SPOT|LAMPS|LAMPTEX
     if object.soft.z > RECV_NONE + 0.5 && (spots.params.x > 0.5 || lamps.params.x > 0.5) {
         // (`layered`: the lights add to the premultiplied sum by the coverage)
         var tcov = 1.0;
@@ -2327,6 +2441,16 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
             }
         }
         //@endif
+        // TEST GLUE (E23-LOWRES): an opaque track item drawn into the prepass (its variant has no loop) reads the reduced-size light
+        //@if LAMPTEX
+        //@if !LAMPS
+        if lamps.params.x > 0.5 && globals.soft.w > 0.5 && object.soft.z > RECV_CAR + 0.5 {
+            let ll = lamp_low_fetch(in.clip.xy);
+            lamp_add = tex.rgb * ll.rgb * tcov;
+            lit = lit * (1.0 - ll.w);
+        }
+        //@endif
+        //@endif
         //@if SPOT
         if spots.params.x > 0.5 {
             lit = lit + tex.rgb * spot_light(in.world, n, floor_) * SPOT_GAIN * tcov;
@@ -2335,6 +2459,7 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
         lit = lit + lamp_add;
     }
     //@endif
+    //@if !LEANL
     if object.shadow_on.x > 0.5 {
         let uv = vec2<f32>(dot(object.shadow_u.xyz, in.world) + object.shadow_u.w, dot(object.shadow_v.xyz, in.world) + object.shadow_v.w);
         // `sh80`'s material asks for a LOD bias of −1 (`mt+0x40`, `RE/notes/thrash.md` §7)
@@ -2374,6 +2499,7 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
             }
         }
     }
+    //@endif
     // (`layered`: `lit` stays the premultiplied sum of the layers and `alpha` is their coverage; the enhancements below that
     // work on a straight colour take it out and put it back)
     var alpha = base_a;
@@ -2381,6 +2507,7 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
         alpha = cov;
     }
     //@if CSM
+    //@if !LEANL
     // ENHANCEMENT ENH-DBLSH (`lit_d.w` 3): a track's `sh80` ground-shadow decal gives way to the sun's shadow of the object
     // over it where the cascades cover it (open sky; fades back in toward the last cascade's end, where there is no shadow)
     if csm.dir.w > 0.5 && object.lit_d.w > RECV_DECAL - 0.5 {
@@ -2392,6 +2519,7 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
         }
         alpha = alpha * (1.0 - g * (1.0 - f));
     }
+    //@endif
     //@endif
     // ENHANCEMENT E8 / ENH-COAT: the car paint's clear coat (a physically based one, Filament / Unreal style) and the glass.
     // Paint (class 1: a `CarExtEnv` material with a reflection strength) is two layers: the base paint (`lit`: the original's

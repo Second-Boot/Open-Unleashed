@@ -43,7 +43,7 @@ pub(super) use fit::*;
 pub(super) use mode::*;
 pub(super) use shape::{mesh_bounds, MeshShape};
 pub(crate) use shape::{part_casts, part_casts_vertices};
-pub(super) use cover::MAX_COVER;
+pub(super) use cover::{COVER_REACH, COVER_VIEW_SLACK, MAX_COVER};
 use cover::{COVER_BYTES, COVER_VEC4S};
 
 /// How far toward the sun a caster may stand and still shade a cascade (m), beyond the cascade's sphere.
@@ -168,6 +168,12 @@ impl CsmFrame {
     /// ENHANCEMENT ENH-FE3D: whether this is a front-end car's focus frame (the mesh shader's FOCUS part runs)
     pub(super) fn is_focus(&self) -> bool {
         matches!(self.mode, ShadowMode::Focus(_))
+    }
+
+    /// TEST GLUE (E9-FOLVAR, `gpu/folvar.rs`): in a sun frame, the cascades' ends (view depth), the direction toward the shadow's
+    /// light and how many near cascades have a cars-only layer; `None` in any other mode
+    pub(super) fn lean_view(&self) -> Option<(Vec<f32>, Vec3, usize)> {
+        matches!(self.mode, ShadowMode::Sun { .. }).then(|| (self.cascades.iter().map(|c| c.split).collect(), -self.dir, if matches!(self.car_layers, CarLayers::Extra { .. }) { self.car_cascades } else { 0 }))
     }
 
     /// ENHANCEMENT E51: whether this frame has the cars-only layers (the mesh shader's CARSH part runs)

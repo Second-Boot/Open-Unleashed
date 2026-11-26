@@ -83,6 +83,7 @@ impl Core {
             refl: &refl_dummy_view,
             csm: &csm_state,
             soft: &soft_dummy_view,
+            lamp_low: &proj_default_view,
             probe_sh: &probe_dummy,
             spot: &spot_state,
             lamp: &lamp_state,
@@ -184,6 +185,12 @@ impl Core {
             compute_supported,
             soft: None,
             soft_globals: None,
+            lamp_low: None,
+            lamp_low_items: Vec::new(),
+            lamp_gate: Default::default(),
+            lamp_gate_was: false,
+            lamp_low_sets: false,
+            lamp_low_build: None,
             ssao: None,
             shafts: None,
             haze: None,
@@ -281,6 +288,8 @@ impl Core {
                 lamps::shadow_layout_entry(),
                 // ENHANCEMENT E43: the cars' contact shadow
                 contact::layout_entry(),
+                // TEST GLUE (ENHANCEMENT E23, E23-LOWRES): the reduced-size lamps' light (one bilinear read)
+                gfx::bgl_float(b::LAMP_LOW, true),
             ],
         });
         let object_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

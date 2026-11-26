@@ -86,6 +86,8 @@ pub(crate) struct Flags {
     /// TEST GLUE `NFS_ML_ATTR=<bits>` (ENHANCEMENT E23 / E15 / E47, MONACO-LAMPS attribution and diagnosis, `classes::ml_attr`):
     /// parts of the lights' work cut or kept but never run, the shadow maps' draws skipped, or the per-pixel light-count view; 0 = none
     pub ml_attr: u32,
+    /// ENHANCEMENT E23 (E23-LOWRES) at level 2, [`LampLow`]; TEST GLUE `NFS_E23_LOWRES=0` = off (the lamps' loop everywhere)
+    pub lamp_low: LampLow,
     /// TEST GLUE `NFS_E13_PART=<parts>` (ENHANCEMENT E13, E13-RESOLVE A/B and attribution), [`E13Part`]
     pub e13_part: E13Part,
     /// TEST GLUE `NFS_E36_PART=<parts>` (ENHANCEMENT E36, E36-FOLD A/B and attribution), [`E36Part`]
@@ -94,6 +96,125 @@ pub(crate) struct Flags {
     pub e9_recv: E9Recv,
     /// TEST GLUE `NFS_E9_RECV_STATS=1` (ENHANCEMENT E9, E9-RECV): the casters per cascade pass logged every 60 frames
     pub e9_recv_stats: bool,
+    /// ENHANCEMENT E9 (E9-FOLVAR): the lean receiver variant, on by default; TEST GLUE `NFS_E9_FOLVAR=<parts>` (`0` the path before it,
+    /// and the attribution), [`E9FolVar`]
+    pub e9_folvar: E9FolVar,
+    /// TEST GLUE `NFS_E8_CUT=<parts>` (ENHANCEMENT E8 / E49, E8-FACE attribution), the renderer's parts, [`E8Cut`]
+    pub e8_cut: E8Cut,
+}
+
+/// TEST GLUE `NFS_E9_FOLVAR=<comma-separated parts>` (ENHANCEMENT E9, E9-FOLVAR): a smaller mesh shader for the foliage / cut-out
+/// items. Attribution cuts (`c<part>`, the picture is wrong where the part would act, only the time counts): the part's code
+/// compiled out of the cut-out entries (`fs_opaque_a2c`, `fs_main`, `fs_layers`) by a text patch (`classes::folvar_attr_variant`;
+/// unset = the shader text as it is): `cnolayer` the layer light's per-pixel block (E9's car receiver, E16's probe), `cnocover` the
+/// covered boxes (every `cover_at`), `cnoband` the cascades' blend band (the second lookup), `cnocarsh` E51's cars-only lookup,
+/// `cnocontact` E43's contact shadow, `cnoblob` the car blob's give-way to E9, `cnodecal` ENH-DBLSH's decal fade, `cnofogsun` E19's
+/// sun glow in the fog; `call` = all of them. Bits in [`E9FolVar::cut`] ([`crate::classes::folvar`]).
+/// The lean variant (the default since E9-FOLVAR, picture-identical by construction; `0` as the first part = off, the path before
+/// it; `var` = on, as unset): an item whose uniform and bounds keep the cut parts from running
+/// draws with a set compiled without them (`fill::ItemVariant::LEAN`, `gpu/folvar.rs`): the lean cuts of [`crate::classes::lean`]
+/// plus E43's contact part and E51's cars-only part; `keeplayer` / `keepcover` / `keepband` / `keepcontact` / `keepcarsh` keep
+/// that part in the lean sets (and drop its test on the CPU), `cutonly` gives the variant only to the items drawn by the cut-out
+/// entries, `stats` logs the lean items and why the others are not, every 120 main-view frames.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct E9FolVar {
+    pub cut: u32,
+    /// the lean cuts the lean sets have ([`crate::classes::lean`]; 0 = no lean variant)
+    pub lean: u32,
+    /// the parts ([`crate::classes::feat`]) the lean sets leave out
+    pub drop: u32,
+    pub cut_only: bool,
+    pub stats: bool,
+}
+
+impl E9FolVar {
+    pub(crate) fn parse(v: &str) -> Self {
+        use crate::classes::{feat, folvar as f, lean};
+        let mut r = Self::DEFAULT;
+        let (mut keep_lean, mut keep_feat) = (0, 0);
+        for p in v.split(',').map(str::trim) {
+            r.cut |= match p {
+                "0" => {
+                    (r.lean, r.drop) = (0, 0);
+                    0
+                }
+                "var" => {
+                    r.lean = lean::ALL;
+                    r.drop = feat::CONTACT | feat::CARSH;
+                    0
+                }
+                "keeplayer" | "keepcover" | "keepband" | "keepcontact" | "keepcarsh" | "cutonly" | "stats" => {
+                    match p {
+                        "keeplayer" => keep_lean |= lean::LEANL,
+                        "keepcover" => keep_lean |= lean::LEANC,
+                        "keepband" => keep_lean |= lean::LEANB,
+                        "keepcontact" => keep_feat |= feat::CONTACT,
+                        "keepcarsh" => keep_feat |= feat::CARSH,
+                        "cutonly" => r.cut_only = true,
+                        _ => r.stats = true,
+                    }
+                    0
+                }
+                "cnolayer" => f::LAYER,
+                "cnocover" => f::COVER,
+                "cnoband" => f::BAND,
+                "cnocarsh" => f::CARSH,
+                "cnocontact" => f::CONTACT,
+                "cnoblob" => f::BLOB,
+                "cnodecal" => f::DECAL,
+                "cnofogsun" => f::FOGSUN,
+                "call" => f::ALL,
+                "" => 0,
+                _ => {
+                    tracing::warn!(part = p, "NFS_E9_FOLVAR: unknown part");
+                    0
+                }
+            };
+        }
+        r.lean &= !keep_lean;
+        r.drop &= !keep_feat;
+        r
+    }
+
+    /// Unset: the lean variant on (every lean cut, E43's and E51's parts left out), no attribution cut.
+    pub(crate) const DEFAULT: Self = Self { cut: 0, lean: crate::classes::lean::ALL, drop: crate::classes::feat::CONTACT | crate::classes::feat::CARSH, cut_only: false, stats: false };
+
+    /// Whether the lean variant is on.
+    pub(crate) fn var_on(&self) -> bool {
+        self.lean != 0 || self.drop != 0
+    }
+}
+
+/// TEST GLUE `NFS_E8_CUT=<comma-separated parts>` (ENHANCEMENT E8 / E49, E8-FACE), the renderer's parts (the app reads the others of
+/// the same variable, `app/reflections.rs`); attribution cuts, the picture is wrong with them, only the time counts: `noprefilter` the
+/// coat's mips of the faces drawn are not filtered again, `noprobe` E16's projection of the cube is not run, `nodist` no REFL-DEPTH
+/// distances written, `nomask` no E49 geometry mask written, `nonear` the main view reads the cube without E49's lookup (the
+/// near-frame globals off: the plain cube as with E49 off), `stats` the faces' draws counted in the log every 120 faces. Variants
+/// (the shader's `E8F_*` constants, `classes::e8_face_wgsl`): `nohitcache` the path before E8-FACE (the player's coat runs REFL-DEPTH's
+/// hit search again where the sphere-map overlay already ran it for the same point and ray; the default reuses it, `shader.wgsl`
+/// `near_hit_cached`: the same inputs, the same result, the picture byte-identical); `overnohit` the
+/// overlay's lookup without the REFL-DEPTH hit (the box-projected / plain one); `pfevery2` the coat's mips filtered only every other
+/// frame (the faces drawn meanwhile wait one frame for theirs); `steps<n>` REFL-DEPTH's fixed-point iteration `n` steps (the shader's
+/// own: 3). Unset = the default path (with the hit reused).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct E8Cut {
+    pub noprefilter: bool,
+    pub noprobe: bool,
+    pub nodist: bool,
+    pub nomask: bool,
+    pub nonear: bool,
+    pub stats: bool,
+    pub nohitcache: bool,
+    pub overnohit: bool,
+    pub pfevery2: bool,
+    pub steps: Option<u32>,
+}
+
+impl E8Cut {
+    pub(crate) fn parse(v: &str) -> Self {
+        let has = |t: &str| v.split(',').any(|p| p.trim() == t);
+        Self { noprefilter: has("noprefilter"), noprobe: has("noprobe"), nodist: has("nodist"), nomask: has("nomask"), nonear: has("nonear"), stats: has("stats"), nohitcache: has("nohitcache"), overnohit: has("overnohit"), pfevery2: has("pfevery2"), steps: v.split(',').find_map(|p| p.trim().strip_prefix("steps").and_then(|n| n.parse::<u32>().ok())).map(|n| n.min(8)) }
+    }
 }
 
 /// TEST GLUE `NFS_E9_RECV=<comma-separated parts>` (ENHANCEMENT E9, E9-RECV): the sun shadow's receiver (`shader.wgsl` `csm_split` /
@@ -228,11 +349,50 @@ impl Flags {
             tl_var: !std::env::var("NFS_TL_VAR").is_ok_and(|v| v.trim() == "0"),
             tl_env: std::env::var("NFS_TL_ENV").is_ok_and(|v| v.trim() == "1"),
             ml_attr: std::env::var("NFS_ML_ATTR").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0),
+            lamp_low: std::env::var("NFS_E23_LOWRES").map(|v| LampLow::parse(&v)).unwrap_or(LampLow::DEFAULT),
             e13_part: std::env::var("NFS_E13_PART").map(|v| E13Part::parse(&v)).unwrap_or_default(),
             e36_part: std::env::var("NFS_E36_PART").map(|v| E36Part::parse(&v)).unwrap_or_default(),
             e9_recv: std::env::var("NFS_E9_RECV").map(|v| E9Recv::parse(&v)).unwrap_or_default(),
             e9_recv_stats: std::env::var("NFS_E9_RECV_STATS").is_ok_and(|v| v.trim() == "1"),
+            e9_folvar: std::env::var("NFS_E9_FOLVAR").map(|v| E9FolVar::parse(&v)).unwrap_or(E9FolVar::DEFAULT),
+            e8_cut: std::env::var("NFS_E8_CUT").map(|v| E8Cut::parse(&v)).unwrap_or_default(),
         }
+    }
+}
+
+/// ENHANCEMENT E23 (E23-LOWRES, at level 2): the lamps' light of the opaque track items at quarter size, read with one bilinear sample
+/// (`gpu/lamp_low.rs`), in a frame whose gate is open (the lamps' share of the view, with hysteresis). TEST GLUE `NFS_E23_LOWRES=0[,..]`
+/// off (the loop everywhere), `1[,<parts>]` on (the default) with parts: `nogate` the gate always open (every frame with lamps),
+/// `on<pct>` / `off<pct>` the gate's thresholds (the lamps' estimated share of the view in per cent), `div<n>` another divisor (2
+/// half), `gatelog` the gate's measure logged every 60 frames
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LampLow {
+    /// 0 = off
+    pub div: u32,
+    pub no_gate: bool,
+    pub on_pct: Option<u32>,
+    pub off_pct: Option<u32>,
+    pub gate_log: bool,
+}
+
+impl LampLow {
+    /// unset: on, quarter size, the gate as measured
+    pub(crate) const DEFAULT: Self = Self { div: 4, no_gate: false, on_pct: None, off_pct: None, gate_log: false };
+
+    pub(crate) fn parse(v: &str) -> Self {
+        let mut l = Self::DEFAULT;
+        for (i, p) in v.split(',').map(str::trim).enumerate() {
+            match p {
+                _ if i == 0 => l.div = if p == "1" { 4 } else { 0 },
+                "nogate" => l.no_gate = true,
+                "gatelog" => l.gate_log = true,
+                _ if p.starts_with("div") => l.div = p[3..].parse().ok().filter(|d| [2, 3, 4].contains(d)).unwrap_or(l.div),
+                _ if p.starts_with("on") => l.on_pct = p[2..].parse().ok(),
+                _ if p.starts_with("off") => l.off_pct = p[3..].parse().ok(),
+                _ => tracing::warn!(part = p, "NFS_E23_LOWRES: unknown part"),
+            }
+        }
+        l
     }
 }
 

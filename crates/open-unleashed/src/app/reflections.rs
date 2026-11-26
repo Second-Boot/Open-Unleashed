@@ -42,7 +42,8 @@ const FACES_PER_FRAME: u32 = 1;
 pub(super) fn level_params(level: u8) -> Option<(u32, u32)> {
     match level {
         0 => None,
-        _ => Some((FACE_SIZE, refl_faces_override().unwrap_or(FACES_PER_FRAME))),
+        // (TEST GLUE E8-FACE `NFS_E8_CUT=size<px>`: another face size)
+        _ => Some((e8_cut().size.unwrap_or(FACE_SIZE), refl_faces_override().unwrap_or(FACES_PER_FRAME))),
     }
 }
 
@@ -154,6 +155,58 @@ fn refl_view_skip() -> bool {
     *ON.get_or_init(|| !nfs_game::config::cfg().nfs_refl_view.as_str().is_some_and(|v| v.trim() == "0"))
 }
 
+/// **TEST GLUE** (E8-FACE, not in the original) `NFS_E8_CUT=<comma-separated parts>`: the environment faces' parts cut (attribution:
+/// the picture is wrong with them, only the time counts) or cheapened (variants: a picture change). Unset = the plain faces exactly.
+/// App side (the renderer reads its own parts of the same variable, `nfs_renderer` `dbg::E8Cut`): `freeze` no face once the cube is
+/// complete (the faces, their prefilter, E16's projection and E49's distances all stop); `nolamps` the faces without E23's lamps and
+/// E15's spots; `noflares` without the lamp flares; `nocars` no near cars over the player's faces; `notrack` the sky alone (no track
+/// geometry); `nolookup` the main view does not take the cube (`Scene::refl` 0: no coat, no E16 ambient); `reach<m>` the faces draw
+/// the track to `m` metres in place of [`NEAR_DRAW`]; `size<px>` the faces `px` square in place of [`FACE_SIZE`]; `cars<m>` the near
+/// cars within `m` metres in place of [`NEAR_CARS`]; `carlod<k>` the near cars' models picked for a face `k` times smaller (coarser).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct E8Cut {
+    freeze: bool,
+    nolamps: bool,
+    noflares: bool,
+    nocars: bool,
+    notrack: bool,
+    nolookup: bool,
+    reach: Option<f32>,
+    size: Option<u32>,
+    cars: Option<f32>,
+    carlod: Option<f32>,
+}
+
+/// TEST GLUE (E8-FACE): `NFS_E8_CUT` read once ([`E8Cut`]).
+fn e8_cut() -> &'static E8Cut {
+    static C: std::sync::OnceLock<E8Cut> = std::sync::OnceLock::new();
+    C.get_or_init(|| {
+        let mut c = E8Cut::default();
+        for p in nfs_game::config::cfg().nfs_e8_cut.as_str().unwrap_or("").split(',').map(str::trim) {
+            match p {
+                "freeze" => c.freeze = true,
+                "nolamps" => c.nolamps = true,
+                "noflares" => c.noflares = true,
+                "nocars" => c.nocars = true,
+                "notrack" => c.notrack = true,
+                "nolookup" => c.nolookup = true,
+                _ => {
+                    if let Some(v) = p.strip_prefix("reach").and_then(|v| v.parse::<f32>().ok()) {
+                        c.reach = Some(v.max(1.0));
+                    } else if let Some(v) = p.strip_prefix("size").and_then(|v| v.parse::<u32>().ok()) {
+                        c.size = Some(v.clamp(16, 1024));
+                    } else if let Some(v) = p.strip_prefix("carlod").and_then(|v| v.parse::<f32>().ok()) {
+                        c.carlod = Some(v.max(1.0));
+                    } else if let Some(v) = p.strip_prefix("cars").and_then(|v| v.parse::<f32>().ok()) {
+                        c.cars = Some(v.max(1.0));
+                    }
+                }
+            }
+        }
+        c
+    })
+}
+
 impl App {
     /// Draws this frame's faces of the environment map and says whether the main scene takes it
     /// (`Scene::refl`). Called after the mirror pass, before the main view is rendered.
@@ -209,6 +262,10 @@ impl App {
         } else {
             self.refl.refl_frame = 0;
         }
+        // TEST GLUE (E8-FACE `NFS_E8_CUT=freeze`): a complete cube is not drawn again
+        if self.refl.refl_done == 0x3F && !refresh && e8_cut().freeze {
+            n = 0;
+        }
         let motion = refl_order_motion() && self.refl.refl_done == 0x3F && !refresh;
         // TEST GLUE (REFL-VIEW `NFS_REFL_ORDER=view`): the faces the visible coat reflects into (none seen: all equal)
         let view = refl_order_view().filter(|_| self.refl.refl_done == 0x3F && !refresh).map(|max_age| {
@@ -254,7 +311,8 @@ impl App {
         if own && n == 6 {
             self.refl.own_fresh = true;
         }
-        self.scene.refl = 1.0;
+        // (TEST GLUE E8-FACE `NFS_E8_CUT=nolookup`: the faces drawn, the main view not taking them)
+        self.scene.refl = if e8_cut().nolookup { 0.0 } else { 1.0 };
         // ENHANCEMENT E49: a night track (the original's night flag) shows the live sky in the sphere-map overlay (NEAR-REFL3),
         // every other track the live sky's hue at the painted sky's strength (NEAR-REFL4)
         self.scene.near_sky = if self.track.is_night() { nfs_renderer::NearSky::Night } else { nfs_renderer::NearSky::Hue };
@@ -269,7 +327,9 @@ impl App {
         let cam = Camera { position: eye, target: eye + forward, up, fov_y_radians: 2.0 * tan.atan(), near: 0.3, far: self.camera.far };
         let right = forward.cross(up).normalize_or_zero();
         let reach = self.enh_reach();
-        let draw = if near.is_some() { NEAR_DRAW } else { (self.draw_distance * reach * 0.5).max(100.0) };
+        let cut = *e8_cut();
+        // (TEST GLUE E8-FACE `NFS_E8_CUT=reach<m>`: another reach)
+        let draw = if near.is_some() { cut.reach.unwrap_or(NEAR_DRAW) } else { (self.draw_distance * reach * 0.5).max(100.0) };
         let cull = nfs_game::world::CullView { eye, forward, right, up: right.cross(forward).normalize_or_zero(), tan_h: tan, tan_v: tan, near: cam.near, draw, reach };
         // the frame's options as the main pass read them (`RenderOptions`)
         let opts = self.dyn_pose.map_or_else(|| crate::app::render_scene::RenderOptions::read(self), |p| p.opts);
@@ -283,7 +343,8 @@ impl App {
             items.extend(sun);
             items.extend(s.draw_items(&view, true));
         }
-        if let Some(world) = self.world.as_ref() {
+        // (TEST GLUE E8-FACE `NFS_E8_CUT=notrack`: the sky alone)
+        if let Some(world) = self.world.as_ref().filter(|_| !cut.notrack) {
             let sc = &mut self.scratch;
             let mut draws = std::mem::take(&mut sc.mirror_draws);
             draws.clear();
@@ -301,7 +362,8 @@ impl App {
             sc.mirror_draws = draws;
         }
         // ENHANCEMENT E49: the track's lit flares (the lamp heads) of this face's walk, laid out toward the face's eye
-        if near.is_some() {
+        // (TEST GLUE E8-FACE `NFS_E8_CUT=noflares`: none)
+        if near.is_some() && !cut.noflares {
             let mut flares = std::mem::take(&mut self.scratch.effects);
             flares.clear();
             let saved = std::mem::replace(&mut self.camera, cam);
@@ -323,7 +385,8 @@ impl App {
         scene.shadows = nfs_renderer::ShadowLights::NONE;
         // ENHANCEMENT E17: no water reflection inside the environment faces (it would reflect the previous map)
         scene.water = None;
-        if near.is_some() {
+        // (TEST GLUE E8-FACE `NFS_E8_CUT=nolamps`: as without E49)
+        if near.is_some() && !cut.nolamps {
             // ENHANCEMENT E49: the main view's lamps and headlight spots light the face (no spot shadow map: a pass per face)
             scene.spots.shadowed = 0;
         } else {
@@ -348,7 +411,8 @@ impl App {
                 }
             }
             Some(pose) => {
-                let cars = self.near_car_items(&cam, &cull, pose, size);
+                // (TEST GLUE E8-FACE `NFS_E8_CUT=nocars`: no near car)
+                let cars = if cut.nocars { Vec::new() } else { self.near_car_items(&cam, &cull, pose, size) };
                 let cars = scene.clone_header(cars);
                 if let Some(r) = self.renderer.as_mut() {
                     r.render_refl_face_near(&scene, &cars, &cam, nfs_renderer::EnvFace { face, size, clear, depth_far: nfs_renderer::VIEW_FAR });
@@ -369,7 +433,10 @@ impl App {
     /// (the main view's pick of the next frame starts from its own).
     fn near_car_items(&mut self, cam: &Camera, cull: &nfs_game::world::CullView, pose: crate::app::car_lights::DynPose, size: u32) -> Vec<nfs_renderer::DrawItem> {
         // no car in reach (the cars' own spheres are tested by the walk): nothing to draw, and the walk over every car is not run
-        let reach = (NEAR_CARS + 8.0).powi(2);
+        // (TEST GLUE E8-FACE `NFS_E8_CUT=cars<m>` / `carlod<k>`: another reach, coarser models)
+        let near_cars = e8_cut().cars.unwrap_or(NEAR_CARS);
+        let lod = size as f32 / e8_cut().carlod.unwrap_or(1.0);
+        let reach = (near_cars + 8.0).powi(2);
         let near = |p: Vec3| p.distance_squared(cam.position) < reach;
         let any = self.road.opponents.iter().any(|o| near(o.vehicle.position))
             || self.road.traffic.as_ref().is_some_and(|t| t.cars.iter().any(|c| c.active && near(c.position)))
@@ -378,7 +445,7 @@ impl App {
             return Vec::new();
         }
         let render_w = self.renderer.as_ref().map_or(640.0, |r| r.size().0.max(1) as f32);
-        let p = crate::app::car_lights::DynPose { pass: crate::app::car_lights::PassKind::EnvFace, cull: Some(nfs_game::world::CullView { draw: NEAR_CARS, reach: 1.0, ..*cull }), lod: (size as f32, size as f32), ref_width: render_w, ..pose };
+        let p = crate::app::car_lights::DynPose { pass: crate::app::car_lights::PassKind::EnvFace, cull: Some(nfs_game::world::CullView { draw: near_cars, reach: 1.0, ..*cull }), lod: (lod, lod), ref_width: render_w, ..pose };
         let lods = (self.road.opponent_lods.clone(), self.road.traffic_lods.clone(), self.road.police_lods.clone());
         let saved_cam = std::mem::replace(&mut self.camera, *cam);
         let mut pools = self.pool_used;

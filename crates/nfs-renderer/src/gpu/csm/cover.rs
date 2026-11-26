@@ -9,10 +9,10 @@ pub(super) const COVER_VEC4S: usize = 5;
 pub(super) const COVER_BYTES: usize = COVER_VEC4S * std::mem::size_of::<[f32; 4]>();
 /// Covered boxes farther than this from the camera are left out (m); past it a tunnel's interior is shaded as open ground, which
 /// E9's own far fade has reached (the last cascade ends at 400 m / 520 m).
-pub(super) const COVER_REACH: f32 = 420.0;
+pub(in crate::gpu) const COVER_REACH: f32 = 420.0;
 /// PERF (FOREST-E9PERF): how far outside the view volume (m) a covered box may stand and still be handed to the shader: a
 /// particle's light reads E9 at the particle's centre (`particle_fx`), which may be off the screen while its sprite is on it.
-pub(super) const COVER_VIEW_SLACK: f32 = 30.0;
+pub(in crate::gpu) const COVER_VIEW_SLACK: f32 = 30.0;
 /// PERF (FOREST-E9PERF): how much wider than its boxes' corners (m) the world box round the covered boxes is: room for the
 /// rounding of the corners and of the shader's own tests.
 pub(super) const COVER_BOUND_PAD: f32 = 0.05;

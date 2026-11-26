@@ -440,7 +440,15 @@ pub(super) struct ItemVariant(pub u8);
 
 impl ItemVariant {
     /// How many variants there are (the sets `Core::pipes` keeps per frame state).
-    pub(super) const COUNT: usize = 16;
+    pub(super) const COUNT: usize = 64;
+    /// TEST GLUE (ENHANCEMENT E23, E23-LOWRES): bit 4, the read of the reduced-size lamps' light (`classes::feat::LAMPTEX`) in place of
+    /// the lamps' loop; set only by `Core::write_objects` with the gate open, on an item without bit 3 and bit 1 (so the sets it adds
+    /// are the four of bits 0 and 2), and only meaningful with the glue (without it the part is not in the family: the same set)
+    pub(super) const LAMP_LOW: u8 = 16;
+    /// ENHANCEMENT E9 (E9-FOLVAR, PERF, picture identical): bit 5, the lean receiver (`classes::lean` cut, E43's contact and E51's
+    /// cars-only parts left out): set only by `Core::write_objects` on an item without bits 0 / 1 whose uniform and bounds keep those
+    /// parts from running (`gpu/folvar.rs`); with TEST GLUE `NFS_E9_FOLVAR=0` no item has it and it changes no key (`variant_feats`)
+    pub(super) const LEAN: u8 = 32;
     /// Every per-item part (an item whose variant is not known).
     pub(super) const ALL: Self = Self(Self::COUNT as u8 - 1);
 

@@ -118,6 +118,11 @@ impl Core {
     /// The globals bind group; `soft` is ENHANCEMENT E12's depth image of the pass about to be drawn
     /// (`None`: the 1 x 1 dummy).
     pub(super) fn make_globals_bg(&self, soft: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
+        self.make_globals_bg_with(soft, None)
+    }
+
+    /// [`Self::make_globals_bg`] with TEST GLUE E23-LOWRES's reduced-size light bound (`None`: the dummy).
+    pub(super) fn make_globals_bg_with(&self, soft: Option<&wgpu::TextureView>, lamp_low: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
         let pick = |t: Option<TextureId>| match t.and_then(|t| self.res.textures.get(t.0 as usize)) {
             Some(t) => &t.view,
             None => &self.dummies.proj_default_view,
@@ -131,6 +136,7 @@ impl Core {
             refl: self.env.cube.as_ref().map_or(&self.dummies.refl_view, |c| &c.array_view),
             csm: &self.csm,
             soft: soft.unwrap_or(&self.dummies.soft_view),
+            lamp_low: lamp_low.unwrap_or(&self.dummies.proj_default_view),
             probe_sh: self.env.probe.as_ref().map_or(&self.dummies.probe, |p| &p.uniform),
             spot: &self.spot,
             lamp: &self.lamp,
@@ -281,6 +287,8 @@ pub(super) struct GlobalsSet<'a> {
     pub refl: &'a wgpu::TextureView,
     pub csm: &'a csm::CsmState,
     pub soft: &'a wgpu::TextureView,
+    /// TEST GLUE (E23-LOWRES): the reduced-size light
+    pub lamp_low: &'a wgpu::TextureView,
     pub probe_sh: &'a wgpu::Buffer,
     pub spot: &'a spot::SpotState,
     pub lamp: &'a lamps::LampState,
@@ -319,6 +327,7 @@ impl GlobalsSet<'_> {
                 buf(b::LAMPS, &self.lamp.uniform.buf),
                 view(b::LAMP_SHADOW, self.lamp.view()),
                 buf(b::CONTACTS, self.contacts),
+                view(b::LAMP_LOW, self.lamp_low),
             ],
         })
     }

@@ -440,6 +440,11 @@ impl Core {
             temporal: f.tcur.as_ref().map(|t| (t.jitter_ndc, t.size)),
             near: f.near,
         });
+        // TEST GLUE (E23-LOWRES): `soft.w` the reduced-size light's divisor (0 when the pass does not run)
+        let mut globals = globals;
+        if f.lamp_low > 0 {
+            globals.soft[3] = f.lamp_low as f32;
+        }
         let size = wgpu::BufferSize::new(std::mem::size_of::<GlobalsUniform>() as u64).expect("globals size");
         self.belt.write_buffer(encoder, &self.globals_buf, 0, size).copy_from_slice(bytemuck::bytes_of(&globals));
     }
@@ -454,7 +459,10 @@ impl Core {
         let (mut item_var, mut solid) = (std::mem::take(&mut self.item_var), std::mem::take(&mut self.solid));
         item_var.clear();
         solid.clear();
+        let mut low_items = std::mem::take(&mut self.lamp_low_items);
+        low_items.clear();
         if n == 0 {
+            self.lamp_low_items = low_items;
             (self.item_var, self.solid) = (item_var, solid);
             return;
         }
@@ -487,6 +495,12 @@ impl Core {
             // `NFS_TL_ENV=1`) a face of monaco1's sequence lost a spot the full lights drew: `RE/notes/ENHANCEMENTS.md` TUNNEL-LIGHTS)
             let env_full = !crate::dbg::flags().tl_env && self.env.building;
             let cull = (tl && (lights.spot.is_some() || lights.lamps_on)).then(|| light_mask::LightCull::new(f.scene));
+            // ENHANCEMENT E9 (E9-FOLVAR): the lean receiver's tests (the main view only: the mirror's and the faces' families have no use
+            // for it; `ensure_pipelines` asks for the lean sets under the same condition)
+            let fv = crate::dbg::flags().e9_folvar;
+            let main_view = !f.with_sprites && f.depth_far == VIEW_FAR && !self.modes.no_reflections && !self.env.building;
+            // (the view's clip transform: jittered in a temporal view, the boxes' slack covers that)
+            let mut lean = lights.csm.as_ref().filter(|_| fv.var_on() && main_view).and_then(|c| folvar::LeanFrame::new(self, f.scene, n, camera, f.vp_j, c));
             for (i, item) in f.scene.items.iter().take(n).enumerate() {
                 let mat = self.res.materials.get(item.material.0 as usize);
                 let mut o = fill::object_uniform(&of, i, item, mat.map(GpuMaterial::fill), draws[i].sky_on, &rx);
@@ -507,13 +521,47 @@ impl Core {
                     m
                 });
                 // PERF (PERF-B): which items draw with the set that has the per-item parts
-                item_var.push(fill::ItemVariant::of(&o, masks));
+                let mut var = fill::ItemVariant::of(&o, masks);
+                // TEST GLUE (E23-LOWRES): with the gate open, an opaque track receiver (no effect part) goes into the prepass and draws
+                // with its variant without the lamps' loop and with the read of the reduced-size light (bit 4); every other item keeps
+                // its variant without the read
+                if f.lamp_low > 0 && o.soft[2] > crate::classes::RECV_CAR + 0.5 && var.0 & 2 == 0 && f.lamp_cand.get(i).copied().unwrap_or(false) {
+                    var.0 = (var.0 & !8) | fill::ItemVariant::LAMP_LOW;
+                    low_items.push(i as u32);
+                }
+                // ENHANCEMENT E9 (E9-FOLVAR): an item whose uniform and bounds keep the lean cuts from running takes the lean variant (bit 5)
+                if let Some(l) = lean.as_mut() {
+                    let cut = matches!(draws[i].group.group, pipelines::Group::AlphaToCoverage | pipelines::Group::Blend { .. } | pipelines::Group::Layered { .. });
+                    if (cut || !fv.cut_only) && l.item(&o, var, self.item_sphere(item)) {
+                        var.0 |= fill::ItemVariant::LEAN;
+                    }
+                }
+                item_var.push(var);
                 solid.push(mat.is_some_and(|m| self.alpha_test_never_fails(m, &o, &draws[i])));
                 objects.push(o);
             }
+            // TEST GLUE (E9-FOLVAR, `stats`): the lean items and why the others are not, every 120 main-view frames
+            if let Some(l) = lean.as_ref().filter(|_| fv.stats) {
+                use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+                static FRAMES: AtomicU32 = AtomicU32::new(0);
+                if FRAMES.fetch_add(1, Relaxed) % 120 == 0 {
+                    l.log();
+                }
+            }
         }
         self.belt.write_buffer(encoder, &self.object_buf, 0, size).copy_from_slice(bytemuck::cast_slice(objects));
+        // TEST GLUE (E23-LOWRES, `NFS_TL_STATS=1`): how many track receivers went into the prepass, by stage
+        if f.lamp_low > 0 && crate::dbg::flags().tl_stats {
+            use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+            static FRAMES: AtomicU32 = AtomicU32::new(0);
+            if FRAMES.fetch_add(1, Relaxed) % 120 == 0 {
+                let recv = objects.iter().filter(|o| o.soft[2] > crate::classes::RECV_CAR + 0.5).count();
+                let cand = f.lamp_cand.iter().filter(|&&c| c).count();
+                tracing::info!(items = n, track_receivers = recv, opaque_candidates = cand, prepass = low_items.len(), "E23 lamp light items (TEST GLUE)");
+            }
+        }
         (self.item_var, self.solid) = (item_var, solid);
+        self.lamp_low_items = low_items;
     }
 
     /// ENHANCEMENT E1 (FOLIAGE-OVERDRAW): whether the alpha test of an item (material `m`, object uniform `o`, draw record `d`) can
@@ -812,10 +860,22 @@ impl Core {
         };
         // PERF (PERF-B): the parts whose light is off this frame (their uniform is cleared: the code would run for nothing)
         let shut = lights.shut_mask();
+        // TEST GLUE (E23-LOWRES): the reduced-size lamps' light pass this frame (its gate); a frame without it (the gate closed, not the
+        // main view, no lamps) wants the sets without the read only, and with the lamps on the main view queues the sets the open gate will want,
+        // in the background (the gate opens only once they are built: no frame waits for them)
+        let lamp_low = self.lamp_low_div(scene, camera, aspect, with_sprites, depth_far, tcur.is_some(), lights.lamps_on, n);
+        let shut_low = shut;
+        let shut = if lamp_low > 0 { shut } else { shut | crate::classes::feat::LAMPTEX };
         // PERF (PERF-D): a frame without a 3-D item (a loading screen, a 2-D front-end screen) draws no mesh: it needs no set (its
         // family, the 8-bit one of a sprite-only scene, was built in such a frame for nothing)
         if n > 0 {
-            self.ensure_pipelines(ms.map_or(1, |m| m.samples), self.cur_hdr.is_some(), tcur.is_some(), shut);
+            // ENHANCEMENT E9 (E9-FOLVAR): whether items can take the lean receiver variant this frame (as `write_objects` decides)
+            let lean = crate::dbg::flags().e9_folvar.var_on() && !with_sprites && depth_far == VIEW_FAR && !self.modes.no_reflections && !self.env.building && lights.csm.as_ref().is_some_and(|c| c.lean_view().is_some());
+            self.ensure_pipelines(ms.map_or(1, |m| m.samples), self.cur_hdr.is_some(), tcur.is_some(), shut, lean);
+            let main_view = !with_sprites && depth_far == VIEW_FAR && tcur.is_none() && !self.modes.no_reflections && !self.env.building;
+            if lamp_low == 0 && main_view && lights.lamps_on && crate::classes::mesh_features(&self.enhancements) & crate::classes::feat::LAMPTEX != 0 {
+                self.lamp_low_sets = self.prewarm_lamp_low(ms.map_or(1, |m| m.samples), self.cur_hdr.is_some(), shut_low);
+            }
         }
         let vp = camera.view_projection_mirrored(aspect, scene.mirror);
         // ENHANCEMENT ENH-TEMPORAL: the main view's clip transform carries the sub-pixel jitter (`vp` stays the un-jittered one:
@@ -827,9 +887,36 @@ impl Core {
         // particles' HDR / sun lighting and the HDR boost (on the float scene only)
         let env = fill::FrameEnv::new(scene, &self.enhancements, self.cur_hdr);
         let near = self.near_frame(scene);
-        let f = FrameIn { scene, with_sprites, depth_far, n, tcur, vp_j, soft_split, env, near };
+        // TEST GLUE (E23-LOWRES): the items that can be drawn into the prepass
+        let mut lamp_cand = Vec::new();
+        if lamp_low > 0 {
+            lamp_cand.resize(n, false);
+            for &i in &buckets[DrawStage::Opaque as usize] {
+                let d = &scratch.draws[i as usize];
+                lamp_cand[i as usize] = !d.twice && d.group.depth_test && matches!(d.group.group, pipelines::Group::Opaque | pipelines::Group::AlphaToCoverage);
+            }
+        }
+        let f = FrameIn { scene, with_sprites, depth_far, n, tcur, vp_j, soft_split, env, near, lamp_low, lamp_cand: &lamp_cand };
         self.write_globals(&mut encoder, &f, camera);
         self.write_objects(&mut encoder, &f, camera, &lights, &mut scratch);
+        // TEST GLUE (E23-LOWRES, `NFS_TL_STATS=1`): the track receivers by stage and pipeline group
+        if f.lamp_low > 0 && crate::dbg::flags().tl_stats {
+            use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+            static FRAMES: AtomicU32 = AtomicU32::new(0);
+            if FRAMES.fetch_add(1, Relaxed) % 120 == 0 {
+                let mut h: std::collections::BTreeMap<String, u32> = Default::default();
+                for (st, list) in buckets.iter().enumerate() {
+                    for &i in list {
+                        let o = &scratch.objects[i as usize];
+                        if o.soft[2] > crate::classes::RECV_CAR + 0.5 {
+                            let d = &scratch.draws[i as usize];
+                            *h.entry(format!("stage{st} {:?} depth={} twice={}", d.group.group, d.group.depth_test, d.twice)).or_default() += 1;
+                        }
+                    }
+                }
+                tracing::info!(?h, "E23 lamp light track receivers (TEST GLUE)");
+            }
+        }
         // ENHANCEMENT E1 (FOLIAGE-OVERDRAW): an alpha-tested opaque draw whose test can never fail takes the plain opaque pipeline
         // instead of the alpha-to-coverage one: the same picture, the GPU's hidden-surface removal kept. The draw order is the original's.
         if self.pipes.multisampled && self.enhancements.is_on(crate::E1) {
@@ -884,7 +971,17 @@ impl Core {
             self.lens_copy(&mut encoder, target, p, true);
             crate::prof::mark(&mut encoder, Stage::LensReference);
         }
-        self.stage_pass(&mut encoder, &cx, StageRole::Main, &self.globals_bg, None);
+        // TEST GLUE (E23-LOWRES): the reduced-size prepass and lamps' light, and the main pass's globals with the light bound
+        let main_bg = if f.lamp_low > 0 {
+            let items = std::mem::take(&mut self.lamp_low_items);
+            let bg = self.lamp_low_pass(&mut encoder, &scratch.draws, &items, (target.width(), target.height()), f.lamp_low);
+            self.lamp_low_items = items;
+            crate::prof::mark(&mut encoder, Stage::StreetLamps);
+            bg
+        } else {
+            self.globals_bg.clone()
+        };
+        self.stage_pass(&mut encoder, &cx, StageRole::Main, &main_bg, None);
         crate::prof::mark(&mut encoder, Stage::MainPass);
         // ENHANCEMENT E12: the opaque part's depth into a readable image, then the blended stage in a
         // second pass over the same colour and depth (loaded), the soft sprites reading that image;
@@ -1006,6 +1103,10 @@ struct FrameIn<'a> {
     env: fill::FrameEnv<'a>,
     /// ENHANCEMENT E49: the near lookup of this frame (`None` = off)
     near: Option<fill::NearFrame>,
+    /// TEST GLUE (E23-LOWRES): the reduced-size lamps' light pass's divisor this frame (0 = off) and the items that can go into its
+    /// prepass (opaque stage, depth test, a single draw; `write_objects` keeps the track receivers among them)
+    lamp_low: u32,
+    lamp_cand: &'a [bool],
 }
 
 /// ENHANCEMENTS E9 / E15 / E23 / E43: this frame's sun-shadow cascades, headlight spots, street lamps and contact shadows.
@@ -1021,7 +1122,7 @@ impl Lights {
     fn shut_mask(&self) -> u32 {
         use crate::classes::feat;
         let csm = self.csm.as_ref();
-        (if csm.is_none() { feat::CSM } else { 0 }) | (if self.spot.is_none() { feat::SPOT } else { 0 }) | (if self.lamps_on { 0 } else { feat::LAMPS | feat::LSHAD }) | (if self.contact_on { 0 } else { feat::CONTACT })
+        (if csm.is_none() { feat::CSM } else { 0 }) | (if self.spot.is_none() { feat::SPOT } else { 0 }) | (if self.lamps_on { 0 } else { feat::LAMPS | feat::LSHAD | feat::LAMPTEX }) | (if self.contact_on { 0 } else { feat::CONTACT })
             // ENHANCEMENT E50 / E51: the moon's part only in a moon frame, the cars-only layers' only in a frame that has them
             | (if csm.is_some_and(|c| c.is_moon()) { 0 } else { feat::MOON })
             | (if csm.is_some_and(|c| c.has_car_layers()) { 0 } else { feat::CARSH })
