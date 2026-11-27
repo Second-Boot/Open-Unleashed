@@ -343,6 +343,8 @@ impl App {
         self.scene.dof = None;
         self.scene.drops = None; // ENHANCEMENT E40
         self.scene.sprites.clear();
+        // ENHANCEMENT E53: only a front-end screen's frame says so (`fe_scene`)
+        self.scene.fe_screen = false;
         self.scene.mirror = self.mirror && self.vehicle.is_some();
         // the sky's own colour, from the track's `Sky/<Track>.bin` (`RE/RENDERING.md`): black on the
         // Monaco circuits, sunset on coastal, plain blue on forest. It shows wherever the sky layers
@@ -639,6 +641,11 @@ impl App {
             u.set_overlay(room);
         }
         self.scene.sprites = self.fe_sprites();
+        // ENHANCEMENT E53: the screens' sprites are drawn at the window's pixels; the loading / start-up pictures below are not
+        self.scene.fe_screen = true;
+        if self.fe.loading_still.is_some() || self.fe.startup_still.is_some() || self.fe.race_loading_still.is_some() {
+            self.scene.fe_screen = false;
+        }
         if let Some(step) = self.fe.loading_still {
             self.scene.items.clear();
             self.scene.sprites = self.fe_loading_sprites(step);

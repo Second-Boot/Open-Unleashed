@@ -425,6 +425,7 @@ impl Window {
     pub fn fullscreen_state(&self) -> String {
         // SAFETY: a live window
         let flags = unsafe { SDL_GetWindowFlags(self.raw) }.0;
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))] // only the macOS block below appends
         let mut s = format!("sdl_fullscreen={} sdl_hidden={} sdl_focus={}", flags & SDL_WINDOW_FULLSCREEN.0 != 0, flags & SDL_WINDOW_HIDDEN.0 != 0, flags & sdl3_sys::video::SDL_WINDOW_INPUT_FOCUS.0 != 0);
         #[cfg(target_os = "macos")]
         {

@@ -173,6 +173,10 @@ pub(super) struct PipelineCache {
 
 /// ENHANCEMENT E8 / E16 / E49 / ENH-COAT: the environment cube and what is made from it (the car-ambient probe, the clear-coat
 /// prefilter, the near-car lookup's mask).
+/// ENHANCEMENT E49 (PERF, E8-FUSE): a face resolve pass's variant: the cube's format, the face camera's near / far planes (their bits),
+/// whether it also writes the face's layer of every car (a second copy) and its distances.
+pub(super) type ResolveKey = (wgpu::TextureFormat, u32, u32, bool, bool);
+
 pub(super) struct ReflState {
     /// ENHANCEMENT E8: the six environment faces (a `D2` array of `refl_size`²), the 1 × 1 black array
     /// the binding holds while there is none, and the render target a face is drawn into before it is
@@ -190,6 +194,10 @@ pub(super) struct ReflState {
     /// ENHANCEMENT E49 (REFL-DEPTH): the pass that writes a face's distances into its distance layer
     /// (`refl::refl_dist_source`), made on first use for the cube's format and the face camera's near / far planes (their bits)
     pub(super) dist_pass: Option<(wgpu::TextureFormat, u32, u32, wgpu::RenderPipeline, wgpu::BindGroupLayout)>,
+    /// ENHANCEMENT E49 (PERF, E8-FUSE): the pass that ends a face of the float cube in one (`refl::face_resolve_source`): its geometry
+    /// mask, its distances and its copies into the cube's layers, made on first use per (format, near / far bits, targets)
+    pub(super) resolve_pass: Vec<(ResolveKey, wgpu::RenderPipeline)>,
+    pub(super) resolve_layout: Option<wgpu::BindGroupLayout>,
     /// ENHANCEMENT E16: the SH projection of the faces (built on first use; `None` without compute
     /// shaders), and the zero uniform the binding holds until then
     pub(super) probe: Option<crate::probe::Probe>,

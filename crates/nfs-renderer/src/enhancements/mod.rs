@@ -241,6 +241,9 @@ switches! {
     E51,
     /// ENHANCEMENT E52 the track room's picture wall without seams: 0 off (the original), 1 on (registered after E51)
     E52,
+    /// ENHANCEMENT E53 the front end's letters and pictures at the window's pixels: 0 off (the original), 1 letters, 2 letters and
+    /// pictures (registered after E52)
+    E53,
 }
 
 /// ENH-LITE: the «лёгкий» (light) preset — the levels a weak (integrated) GPU runs the enhanced game on.

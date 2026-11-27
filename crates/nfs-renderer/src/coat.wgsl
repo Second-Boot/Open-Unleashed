@@ -27,8 +27,8 @@ const HELPER_TURN: f32 = 0.99;
 const TAP_MAX: f32 = 60.0;
 const MIN_DIV: f32 = 0.0001;
 
-// the same face pick and projection as `refl_sample` in shader.wgsl
-fn cube_sample(d: vec3<f32>) -> vec4<f32> {
+// the same face pick and projection as `refl_sample` in shader.wgsl (`tex`: the layer set's source mip)
+fn cube_sample(tex: texture_2d_array<f32>, d: vec3<f32>) -> vec4<f32> {
     let face = face_of(d);
     let fwd = face_fwd(face);
     let up = face_up(face);
@@ -36,7 +36,7 @@ fn cube_sample(d: vec3<f32>) -> vec4<f32> {
     let z = max(dot(d, fwd), MIN_DIV);
     let u = 0.5 + 0.5 * dot(d, right) / z * p.a.w;
     let v = 0.5 - 0.5 * dot(d, up) / z * p.a.w;
-    return textureSampleLevel(src, smp, vec2<f32>(u, v), face, 0.0);
+    return textureSampleLevel(tex, smp, vec2<f32>(u, v), face, 0.0);
 }
 
 fn radical_inverse(i0: u32) -> f32 {
@@ -49,8 +49,8 @@ fn radical_inverse(i0: u32) -> f32 {
     return f32(i) * INV_2_POW_32;
 }
 
-@fragment
-fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+// one texel of the filtered mip from the layer set's source mip `tex`
+fn filter_texel(tex: texture_2d_array<f32>, pos: vec4<f32>) -> vec4<f32> {
     let face = i32(p.a.x);
     let size = p.a.y;
     let alpha = p.a.z;
@@ -83,7 +83,7 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let l = 2.0 * dot(n, h) * h - n;
         let nl = dot(n, l);
         if nl > 0.0 {
-            let s = cube_sample(l);
+            let s = cube_sample(tex, l);
             let c = min(max(s.rgb, vec3<f32>(0.0)), vec3<f32>(TAP_MAX));
             asum += s.a * nl;
             acc += pow(c, vec3<f32>(GAMMA)) * nl;
@@ -92,4 +92,17 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let lin = acc / max(wsum, MIN_DIV);
     return vec4<f32>(pow(lin, vec3<f32>(1.0 / GAMMA)), asum / max(wsum, MIN_DIV));
+}
+
+@fragment
+fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return filter_texel(src, pos);
+}
+
+// ENHANCEMENT E49 (PERF, E8-FUSE): the same texel into the second target of a two-target pass (`coat.rs` `CoatFilter::record_sets`:
+// one pass draws E8's face with `fs` into the first, then the player's face with this into the second; each draw is `fs`'s code
+// alone, so its texels are the single pass's to the bit)
+@fragment
+fn fs_second(@builtin(position) pos: vec4<f32>) -> @location(1) vec4<f32> {
+    return filter_texel(src, pos);
 }

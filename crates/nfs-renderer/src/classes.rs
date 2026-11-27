@@ -181,7 +181,7 @@ pub(crate) fn wgsl_consts() -> String {
 pub(crate) fn e8_face_wgsl(c: &crate::dbg::E8Cut) -> String {
     let b = |v: bool| if v { 1.0f32 } else { 0.0 };
     let steps = c.steps.unwrap_or(3);
-    format!("// TEST GLUE `NFS_E8_CUT` (E8-FACE)\nconst E8F_HITCACHE: f32 = {:?};\nconst E8F_OVER_NOHIT: f32 = {:?};\nconst E8F_STEPS: i32 = {steps};\n", b(!c.nohitcache), b(c.overnohit))
+    format!("// TEST GLUE `NFS_E8_CUT` (E8-FACE, E8-FUSE)\nconst E8F_HITCACHE: f32 = {:?};\nconst E8F_OVER_NOHIT: f32 = {:?};\nconst E8F_STEPS: i32 = {steps};\nconst E8F_FACESTAT: i32 = {};\n", b(!c.nohitcache), b(c.overnohit), c.facestat)
 }
 
 /// TEST GLUE `NFS_E9_RECV` (ENHANCEMENT E9, E9-RECV, `dbg::E9Recv`): the receiver's variant as the shader's `E9R_*` constants (unset:
@@ -664,7 +664,7 @@ pub(crate) mod tests {
     #[test]
     fn the_e8_face_glue_unset_reuses_the_hit() {
         let d = e8_face_wgsl(&crate::dbg::E8Cut::default());
-        for want in ["const E8F_HITCACHE: f32 = 1.0;", "const E8F_OVER_NOHIT: f32 = 0.0;", "const E8F_STEPS: i32 = 3;"] {
+        for want in ["const E8F_HITCACHE: f32 = 1.0;", "const E8F_OVER_NOHIT: f32 = 0.0;", "const E8F_STEPS: i32 = 3;", "const E8F_FACESTAT: i32 = 0;"] {
             assert!(d.contains(want), "{want}");
         }
         let c = crate::dbg::E8Cut::parse("nohitcache, steps1");

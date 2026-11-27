@@ -82,7 +82,8 @@ impl GlyphAtlas {
 impl BitmapFont {
     pub fn upload(r: &mut Renderer, font: Font) -> Self {
         let mut atlas = GlyphAtlas::build(&font);
-        let texture = r.upload_texture(&TextureData::single(atlas.width as u32, atlas.height as u32, std::mem::take(&mut atlas.rgba)));
+        // ENHANCEMENT E53: marked as a glyph atlas (an ordinary texture to everything but E53 on a front-end screen)
+        let texture = r.upload_glyph_atlas(&TextureData::single(atlas.width as u32, atlas.height as u32, std::mem::take(&mut atlas.rgba)));
         Self { font, atlas, texture, aspect: 4.0 / 3.0 }
     }
 

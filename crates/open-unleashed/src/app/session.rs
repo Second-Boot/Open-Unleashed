@@ -192,6 +192,8 @@ impl App {
             nfs_game::camera::set_mode(w, h);
             self.renderer = Some(renderer);
             self.window = Some(window);
+            // `Graphics.Resolutions`' stored pick, committed before any race as the `.sav` load leaves it (D11, `display.json`)
+            self.restore_race_mode();
             self.pace.last_frame = Instant::now();
             self.pace.fps_timer = Instant::now();
             // `--layout serverlist` and friends start straight on a network screen, which needs a
@@ -502,6 +504,11 @@ impl App {
                 self.rebuild_scene();
                 let scene = self.scene.clone();
                 self.sync_gamma();
+                // **TEST GLUE** `--perf-bench <frames>`: the front end's frame timed too, before the still (the race's in `take_screenshot`)
+                let bench = crate::app::glue::scripted::PERF_BENCH.load(std::sync::atomic::Ordering::Relaxed);
+                if bench > 0 {
+                    self.run_perf_bench(bench);
+                }
                 let rgba = self
                     .renderer
                     .as_mut()

@@ -195,7 +195,16 @@ impl E9FolVar {
 /// `near_hit_cached`: the same inputs, the same result, the picture byte-identical); `overnohit` the
 /// overlay's lookup without the REFL-DEPTH hit (the box-projected / plain one); `pfevery2` the coat's mips filtered only every other
 /// frame (the faces drawn meanwhile wait one frame for theirs); `steps<n>` REFL-DEPTH's fixed-point iteration `n` steps (the shader's
-/// own: 3). Unset = the default path (with the hit reused).
+/// own: 3). E8-FUSE: `nofuse` the faces' passes as before E8-FUSE (the geometry mask, the distances and the copies of a face as separate
+/// passes, the coat's mips one pass per layer set and face, E16's probe before the mips; the default fuses them, the same picture;
+/// one part alone: `nfresolve` the face's end, `nfpair` the mips as before, `nfcs` the mips as render passes with both layer sets per
+/// pass (`coat.rs` `record_sets`) in place of the default's one compute pass (`record_sets_cs`), `nfprobe` the probe's order);
+/// `facestat<k>` (attribution of
+/// the downward face's readers, a picture change) paints the clear coat by the face its lookup reads: `1` the player's coat by the
+/// face it finally reads, `2` the player's coat by the face of its reflected ray, `3` the player's coat magenta where any face read
+/// of its lookup (the ray's, the REFL-DEPTH steps', the last) is the downward one and green elsewhere, `4` the other cars' coats by
+/// the face they read (`classes::E8F_FACESTAT`, colours in `shader.wgsl` `e8f_face_colour`).
+/// Unset = the default path (with the hit reused).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct E8Cut {
     pub noprefilter: bool,
@@ -208,12 +217,17 @@ pub(crate) struct E8Cut {
     pub overnohit: bool,
     pub pfevery2: bool,
     pub steps: Option<u32>,
+    pub nf_resolve: bool,
+    pub nf_pair: bool,
+    pub nf_probe: bool,
+    pub nf_cs: bool,
+    pub facestat: u32,
 }
 
 impl E8Cut {
     pub(crate) fn parse(v: &str) -> Self {
         let has = |t: &str| v.split(',').any(|p| p.trim() == t);
-        Self { noprefilter: has("noprefilter"), noprobe: has("noprobe"), nodist: has("nodist"), nomask: has("nomask"), nonear: has("nonear"), stats: has("stats"), nohitcache: has("nohitcache"), overnohit: has("overnohit"), pfevery2: has("pfevery2"), steps: v.split(',').find_map(|p| p.trim().strip_prefix("steps").and_then(|n| n.parse::<u32>().ok())).map(|n| n.min(8)) }
+        Self { noprefilter: has("noprefilter"), noprobe: has("noprobe"), nodist: has("nodist"), nomask: has("nomask"), nonear: has("nonear"), stats: has("stats"), nohitcache: has("nohitcache"), overnohit: has("overnohit"), pfevery2: has("pfevery2"), steps: v.split(',').find_map(|p| p.trim().strip_prefix("steps").and_then(|n| n.parse::<u32>().ok())).map(|n| n.min(8)), nf_resolve: has("nofuse") || has("nfresolve"), nf_pair: has("nofuse") || has("nfpair"), nf_probe: has("nofuse") || has("nfprobe"), nf_cs: has("nofuse") || has("nfpair") || has("nfcs"), facestat: v.split(',').find_map(|p| p.trim().strip_prefix("facestat").and_then(|n| n.parse::<u32>().ok())).map_or(0, |n| n.min(4)) }
     }
 }
 

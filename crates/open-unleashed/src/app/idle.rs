@@ -13,8 +13,9 @@ pub(crate) struct Presented {
     fog: Option<Fog>,
     sky_fog: Option<Fog>,
     /// the render target `(physical W, physical H, scale)`, the mip promotion and the fake-sort
-    /// mode — every renderer state the front end's frame depends on besides the scene
-    target: (u32, u32, u32, bool, FakeSortMode),
+    /// mode — every renderer state the front end's frame depends on besides the scene — and the sprites' sampling (ENHANCEMENT E53's
+    /// level on a front-end screen)
+    target: (u32, u32, u32, bool, FakeSortMode, u8),
 }
 
 /// Whether two sprites are the same draw, field by field, floats by their bits (so a NaN or a
@@ -190,8 +191,9 @@ impl App {
         }
         let (w, h, s) = self.hud_geometry();
         // the front end has no `SPECIALFX` level: no mip promotion, the fake-sort mode of level `None`
-        let target = (w, h, s.to_bits(), false, self.fakesort_mode(None));
-        let Scene { items: _, sprites, clear_color, sun_direction, ambient, mirror, headlight, headlight_decal, headlight_gain: _, beacon, fog, sky_fog, lens_probe: _, refl: _, shadows: _, spots: _, lamps: _, shafts: _, water: _, ao: _, eye: _, motion: _, rain: _, dof: _, haze: _, drops: _, contacts: _, sun_cars: _, cover: _, lbeam: _, near_sky: _ } = &self.scene;
+        let sharp = if self.scene.fe_screen { self.renderer.as_ref().map_or(0, |r| r.enhancements().level(nfs_renderer::E53)) } else { 0 };
+        let target = (w, h, s.to_bits(), false, self.fakesort_mode(None), sharp);
+        let Scene { items: _, sprites, fe_screen: _, clear_color, sun_direction, ambient, mirror, headlight, headlight_decal, headlight_gain: _, beacon, fog, sky_fog, lens_probe: _, refl: _, shadows: _, spots: _, lamps: _, shafts: _, water: _, ao: _, eye: _, motion: _, rain: _, dof: _, haze: _, drops: _, contacts: _, sun_cars: _, cover: _, lbeam: _, near_sky: _ } = &self.scene;
         let plain = !mirror && headlight.is_none() && !headlight_decal && beacon.is_none();
         if plain
             && let Some(p) = &self.presented

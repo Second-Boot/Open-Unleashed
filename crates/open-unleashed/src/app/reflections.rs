@@ -162,7 +162,9 @@ fn refl_view_skip() -> bool {
 /// E15's spots; `noflares` without the lamp flares; `nocars` no near cars over the player's faces; `notrack` the sky alone (no track
 /// geometry); `nolookup` the main view does not take the cube (`Scene::refl` 0: no coat, no E16 ambient); `reach<m>` the faces draw
 /// the track to `m` metres in place of [`NEAR_DRAW`]; `size<px>` the faces `px` square in place of [`FACE_SIZE`]; `cars<m>` the near
-/// cars within `m` metres in place of [`NEAR_CARS`]; `carlod<k>` the near cars' models picked for a face `k` times smaller (coarser).
+/// cars within `m` metres in place of [`NEAR_CARS`]; `carlod<k>` the near cars' models picked for a face `k` times smaller (coarser);
+/// E8-FUSE: `ydown<k>` the downward face (-Y) of a complete cube at its round-robin turns: `ydown0` never drawn again, `ydown2` drawn
+/// at every other turn (a turn it skips draws no face that frame; the other faces keep their cadence).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct E8Cut {
     freeze: bool,
@@ -175,6 +177,7 @@ struct E8Cut {
     size: Option<u32>,
     cars: Option<f32>,
     carlod: Option<f32>,
+    ydown: Option<u32>,
 }
 
 /// TEST GLUE (E8-FACE): `NFS_E8_CUT` read once ([`E8Cut`]).
@@ -197,6 +200,8 @@ fn e8_cut() -> &'static E8Cut {
                         c.size = Some(v.clamp(16, 1024));
                     } else if let Some(v) = p.strip_prefix("carlod").and_then(|v| v.parse::<f32>().ok()) {
                         c.carlod = Some(v.max(1.0));
+                    } else if let Some(v) = p.strip_prefix("ydown").and_then(|v| v.parse::<u32>().ok()) {
+                        c.ydown = Some(v);
                     } else if let Some(v) = p.strip_prefix("cars").and_then(|v| v.parse::<f32>().ok()) {
                         c.cars = Some(v.max(1.0));
                     }
@@ -298,6 +303,17 @@ impl App {
                 self.refl.refl_next = (face + 1) % 6;
                 face
             };
+            // (TEST GLUE E8-FUSE `NFS_E8_CUT=ydown<k>`: the downward face of a complete cube at some of its turns left out)
+            if let Some(k) = e8_cut().ydown.filter(|_| face == 5 && self.refl.refl_done == 0x3F && !refresh) {
+                static TURNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                let t = TURNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if t == 0 {
+                    tracing::info!(k, "the downward face at some turns left out (TEST GLUE ydown)");
+                }
+                if k == 0 || t % k != 0 {
+                    continue;
+                }
+            }
             self.render_refl_face(eye, face, size, near.then_some(pose), own);
             self.refl.refl_done |= 1 << face;
             self.refl.refl_eyes[face as usize] = eye;

@@ -10,8 +10,10 @@ use crate::prof::Stage;
 /// Build the two triangles of a sprite in clip space (y up), rotating about its pivot in screen space.
 fn sprite_quad(sp: &Sprite, aspect: f32) -> [SpriteVertex; 6] {
     let (z, alpha_ref) = sp.depth.map_or((0.0, 0.0), |d| (d.z, d.alpha_test.map_or(-1.0, f32::from)));
+    // ENHANCEMENT E53: the texel rectangle the sharp sampling stays in (read only by E53's pipelines)
+    let rect = [sp.uv_min[0], sp.uv_min[1], sp.uv_max[0], sp.uv_max[1]];
     if let Some((t, col)) = sp.tri {
-        let v = |p: [f32; 2], c: [f32; 4]| SpriteVertex { pos: [p[0] * 2.0 - 1.0, 1.0 - p[1] * 2.0, z], uv: sp.uv_min, color: c, alpha_ref };
+        let v = |p: [f32; 2], c: [f32; 4]| SpriteVertex { pos: [p[0] * 2.0 - 1.0, 1.0 - p[1] * 2.0, z], uv: sp.uv_min, color: c, alpha_ref, rect };
         let (a, b, c) = (v(t[0], col[0]), v(t[1], col[1]), v(t[2], col[2]));
         return [a, b, c, c, c, c];
     }
@@ -36,6 +38,7 @@ fn sprite_quad(sp: &Sprite, aspect: f32) -> [SpriteVertex; 6] {
                 (false, true) => k[3],
             }),
             alpha_ref,
+            rect,
         }
     };
     let (a, b, c, d) = (corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0));
@@ -261,7 +264,17 @@ impl Core {
             }
             self.belt.write_buffer(encoder, &self.sprite_buf, 0, size).copy_from_slice(bytemuck::cast_slice(verts));
         }
+        // ENHANCEMENT E53: the front end's sharp-sampling pipelines, made at the first front-end frame that asks for them
+        if n_sprites > 0 && self.fe_sharp_level(scene) > 0 && self.sprite_sharp.is_none() {
+            self.sprite_sharp = Some(super::fe_sharp::SharpPipelines::new(&self.device, &self.layouts.sprite, self.sprite_format));
+        }
         n_sprites
+    }
+
+    /// ENHANCEMENT E53: the level the frame's sprites are sampled at — E53's on a front-end screen's frame, else 0 (the original's
+    /// bilinear sample: the HUD, the loading pictures, every 2D draw of a race).
+    fn fe_sharp_level(&self, scene: &Scene) -> u8 {
+        if scene.fe_screen { self.enhancements.level(crate::E53) } else { 0 }
     }
 
     /// The 2D sprite pass over `view` (drawn into a 1-sample target with its own `depth_view`).
@@ -304,20 +317,27 @@ impl Core {
         // HUD sprites; consecutive ones on one texture and one pipeline are one draw (their
         // vertices are contiguous in the buffer, in order)
         pass.set_vertex_buffer(0, self.sprite_buf.slice(..));
-        let mut bound_pipeline: Option<Option<SpriteCompare>> = None;
+        // ENHANCEMENT E53: a front-end screen's sprites at the window's pixels (level 0, or no pipelines yet: the original's)
+        let sharp_level = if self.sprite_sharp.is_some() { self.fe_sharp_level(scene) } else { 0 };
+        let mut bound_pipeline: Option<(Option<SpriteCompare>, Option<super::fe_sharp::Sharp>)> = None;
         let mut bound_tex = u32::MAX;
         let mut run: Option<(usize, usize, u32, Option<SpriteCompare>)> = None;
         let mut flush = |pass: &mut wgpu::RenderPass<'_>, r: (usize, usize, u32, Option<SpriteCompare>)| {
             let (first, end, tex, pipeline) = r;
-            let Some(bg) = self.res.textures[tex as usize].sprite_bg.as_ref() else { return };
-            if bound_pipeline != Some(pipeline) {
-                pass.set_pipeline(match pipeline {
-                    None if !depth => &self.sprite_flat_pipeline,
-                    None => &self.sprite_pipeline,
-                    Some(SpriteCompare::LessEqual) => &self.sprite_depth_pipelines[0],
-                    Some(SpriteCompare::GreaterEqual) => &self.sprite_depth_pipelines[1],
+            let t = &self.res.textures[tex as usize];
+            let Some(bg) = t.sprite_bg.as_ref() else { return };
+            let sharp = super::fe_sharp::Sharp::of(sharp_level, t.glyphs, !crate::point_filter());
+            if bound_pipeline != Some((pipeline, sharp)) {
+                pass.set_pipeline(match (sharp, self.sprite_sharp.as_ref()) {
+                    (Some(kind), Some(p)) => p.get(kind, depth, pipeline),
+                    _ => match pipeline {
+                        None if !depth => &self.sprite_flat_pipeline,
+                        None => &self.sprite_pipeline,
+                        Some(SpriteCompare::LessEqual) => &self.sprite_depth_pipelines[0],
+                        Some(SpriteCompare::GreaterEqual) => &self.sprite_depth_pipelines[1],
+                    },
                 });
-                bound_pipeline = Some(pipeline);
+                bound_pipeline = Some((pipeline, sharp));
             }
             if bound_tex != tex {
                 pass.set_bind_group(0, bg, &[]);

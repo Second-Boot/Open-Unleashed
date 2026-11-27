@@ -152,7 +152,7 @@ impl Core {
                 shaders: std::collections::HashMap::new(),
                 multisampled: false,
             },
-            env: state::ReflState { cube: None, building: false, near_pass: None, pre_copy: None, near_mask: None, dist_pass: None, probe: None, coat: None },
+            env: state::ReflState { cube: None, building: false, near_pass: None, pre_copy: None, near_mask: None, dist_pass: None, resolve_pass: Vec::new(), resolve_layout: None, probe: None, coat: None },
             samplers: state::Samplers {
                 scene: samplers,
                 point: point_samplers,
@@ -225,6 +225,8 @@ impl Core {
             sprite_pipeline,
             sprite_flat_pipeline,
             sprite_depth_pipelines,
+            sprite_format: format,
+            sprite_sharp: None,
             offscreen: std::collections::HashMap::new(),
             sprite_buf,
             belt,
@@ -396,7 +398,7 @@ impl Core {
         let sprite_shader = gfx::wgsl_module(device, "sprite", include_str!("../sprite.wgsl"));
         let sprite_layout = gfx::bgl(device, "sprite", &[gfx::bgl_float(0, true), gfx::bgl_sampler(1, wgpu::SamplerBindingType::Filtering)]);
         let sprite_pl = gfx::pipeline_layout(device, "sprite", &[&sprite_layout]);
-        let sprite_vertex = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<SpriteVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32] })];
+        let sprite_vertex = [Some(SPRITE_VERTEX_LAYOUT)];
         let make_sprite_pipeline = |label: &str, fs: &str, depth: Option<wgpu::DepthStencilState>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),

@@ -5,6 +5,17 @@ use crate::gfx;
 use super::kit;
 use super::*;
 
+/// MEM-FOOT: the most an emptied byte queue (the command list's payloads, the queued vertex / texture writes) keeps allocated for the
+/// next frame; a queue that grew past it once (a burst of uploads) gives the rest back instead of holding it for the whole run.
+const SPARE_QUEUE_BYTES: usize = 64 << 20;
+
+/// MEM-FOOT: give an emptied queue's capacity above [`SPARE_QUEUE_BYTES`] back.
+fn shrink_spare(v: &mut Vec<u8>) {
+    if v.capacity() > SPARE_QUEUE_BYTES {
+        v.shrink_to(SPARE_QUEUE_BYTES);
+    }
+}
+
 /// BC7's block: 4 x 4 texels in 16 bytes.
 const BC_BLOCK: u32 = 4;
 const BC_BLOCK_BYTES: u32 = 16;
@@ -37,7 +48,13 @@ impl Core {
                 self.submit_frame();
             }
             match c {
-                Cmd::WriteMesh { mesh, start, len } => self.defer_mesh_write(MeshId(mesh), &bytes[start..start + len]),
+                Cmd::WriteMesh { mesh, start, len, merged, merged_alpha_one } => {
+                    // MEM-FOOT: the writes the front merged into this one count as written, as they did one by one
+                    let m = &mut self.res.meshes[mesh as usize];
+                    m.writes = m.writes.wrapping_add(merged);
+                    m.alpha_one &= merged_alpha_one;
+                    self.defer_mesh_write(MeshId(mesh), &bytes[start..start + len]);
+                }
                 Cmd::UpdateTextureLevel { texture, level, width, height, start, len } => self.queue_texture_level(TextureId(texture), level, width, height, &bytes[start..start + len]),
                 Cmd::HeadlightMap(map) => self.set_headlight_map(&map),
                 Cmd::Projector(t) => self.set_projector_texture(t),
@@ -51,7 +68,7 @@ impl Core {
                 Cmd::ExactPipelines(on) => self.pipes.exact = on,
                 Cmd::ModeFrame(size) => {
                     if self.mode_frame != size {
-                        tracing::info!(mode = ?size, "race mode in a full-screen window: the 3D image at the mode's height (D11)");
+                        tracing::info!(mode = ?size, "race mode: the 3D image at the mode's height (D11)");
                     }
                     self.mode_frame = size;
                 }
@@ -99,6 +116,7 @@ impl Core {
             }
         }
         bytes.clear();
+        shrink_spare(bytes);
     }
 
     pub(crate) fn white(&self) -> TextureId {
@@ -178,6 +196,7 @@ impl Core {
         }
         self.res.pending_writes.clear();
         self.res.pending_bytes.clear();
+        shrink_spare(&mut self.res.pending_bytes);
     }
 
     /// The start of a frame, before its commands are applied: the previous frame's last
@@ -334,6 +353,14 @@ impl Core {
         self.add_texture(t)
     }
 
+    /// ENHANCEMENT E53: [`Self::upload_texture`] of a bitmap font's glyph atlas (alpha = a glyph's coverage), which E53 samples as
+    /// letters on a front-end screen; everywhere else it is an ordinary texture.
+    pub fn upload_glyph_atlas(&mut self, tex: &TextureData) -> TextureId {
+        let mut t = self.tex_maker().rgba(tex.width, tex.height, &tex.mips, None);
+        t.glyphs = true;
+        self.add_texture(t)
+    }
+
     /// Several textures at once, the ids in the order given (the next free ones, as the same
     /// number of [`Self::upload_texture_mips`] calls would hand them). The device and the queue
     /// are thread-safe, so the textures are built on worker threads and pushed in order.
@@ -433,6 +460,7 @@ impl Core {
         }
         self.res.pending_textures.clear();
         self.res.pending_texture_bytes.clear();
+        shrink_spare(&mut self.res.pending_texture_bytes);
     }
 
     /// ENHANCEMENT ENH-LIVETEX: the texture a material shows for `t` - `t`'s HD twin while E41 is above 0 and it has one, else `t`.
@@ -588,7 +616,7 @@ impl TexMaker<'_> {
         let view = texture.create_view(&Default::default());
         let sprite_bg = Some(gfx::tex_sampler_bg(device, "sprite tex", sprite_layout, &view, sprite_sampler));
         tracing::debug!(w = width, h = height, "texture uploaded");
-        GpuTexture { _texture: texture, view, sprite_bg, generated, size: (width, height), min_alpha: crate::solid::rgba_levels_min_alpha(mips) }
+        GpuTexture { _texture: texture, view, sprite_bg, generated, size: (width, height), min_alpha: crate::solid::rgba_levels_min_alpha(mips), glyphs: false }
     }
 
     /// A BC7 texture of `levels` (`Core::upload_textures_bc7`).
@@ -611,6 +639,6 @@ impl TexMaker<'_> {
         });
         let view = texture.create_view(&Default::default());
         let sprite_bg = Some(gfx::tex_sampler_bg(device, "sprite tex bc7", sprite_layout, &view, sprite_sampler));
-        GpuTexture { _texture: texture, view, sprite_bg, generated: None, size: (width, height), min_alpha: crate::solid::bc7_levels_min_alpha(levels) }
+        GpuTexture { _texture: texture, view, sprite_bg, generated: None, size: (width, height), min_alpha: crate::solid::bc7_levels_min_alpha(levels), glyphs: false }
     }
 }

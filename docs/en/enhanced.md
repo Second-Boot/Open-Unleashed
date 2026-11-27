@@ -33,7 +33,7 @@ The settings are kept in `enhancements.json` in the saves folder.
 | Cars | clear coat on the body with reflections of the nearby surroundings, lamps and cars, rounded wheels and details, the track-selection picture wall without seams between its strips |
 | Camera | motion blur, depth of field in replays, lens dirt, camera shake, a steady chase camera on slopes |
 | Textures | HD textures (see below) |
-| Display | HDR output on HDR screens (macOS EDR) |
+| Display | HDR output on HDR screens (macOS EDR); sharp menus: the menu letters drawn at the window's own pixels from the original fonts and the menu pictures enlarged with a sharper filter (the art itself stays the original 640x480 art) |
 
 ## Photo mode extras
 

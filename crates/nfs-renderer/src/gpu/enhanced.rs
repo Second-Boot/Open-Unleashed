@@ -96,7 +96,7 @@ impl Core {
         let up = if fsr.is_some() { None } else { self.enh_upscale(scene) };
         self.up.upscale_active = up.is_some();
         let (samples, scale) = (if temporal { 1 } else { self.enh_samples(hdr.is_some()) }, fsr.or(up).unwrap_or_else(|| self.enh_scale()));
-        // PORT-DEVIATION D11: a full-screen race at a picked mode draws its 3D image at the mode's height (`set_mode_frame`);
+        // PORT-DEVIATION D11: a race at a picked mode draws its 3D image at the mode's height (`set_mode_frame`);
         // an upscaler (E34 / E37) keeps its own internal size
         let scale = if fsr.is_none() && up.is_none() { scale * self.mode_frame_scale(out.height, scene) } else { scale };
         // ENHANCEMENT E35: SMAA needs the tone-mapped image of the scaled path (the 3D image, then the blit)
@@ -278,7 +278,7 @@ impl Core {
         None
     }
 
-    /// PORT-DEVIATION D11: the 3D image's scale for the race's mode in a full-screen window — the mode's height over the
+    /// PORT-DEVIATION D11: the 3D image's scale for the race's mode (a window or full screen) — the mode's height over the
     /// frame's (`out_height`), at most 1; 1 without a mode, for a frame with no 3D view (the front end, a 2D screen).
     pub(super) fn mode_frame_scale(&self, out_height: u32, scene: &Scene) -> f32 {
         match self.mode_frame {

@@ -1587,6 +1587,11 @@ var<private> near_hit_r: vec3<f32>;
 var<private> near_hit_v: vec4<f32>;
 var<private> near_hit_ok: bool = false;
 var<private> near_in_overlay: bool = false;
+// TEST GLUE (E8-FUSE `NFS_E8_CUT=facestat<k>`): the face the last `near_env4` read, the face of its ray, and whether any face read of
+// the lookup was the downward one (5)
+var<private> e8f_face: i32 = 0;
+var<private> e8f_ray_face: i32 = 0;
+var<private> e8f_down: bool = false;
 
 // ENHANCEMENT E49 (PERF, E8-FACE): `near_hit`, reused when this invocation already ran it for the same point and ray (the sphere-map
 // overlay's reflected view vector and the coat's are the same one: the player's paint ran the search twice); the same inputs give the
@@ -1618,6 +1623,9 @@ fn near_hit(p: vec3<f32>, r: vec3<f32>) -> vec4<f32> {
         let f = face_of(h - globals.near_eye[face_of(h - globals.near_eye[6].xyz)].xyz);
         let e = globals.near_eye[f].xyz;
         let s = near_dist(normalize(h - e + rn * RAY_NUDGE), f);
+        if E8F_FACESTAT > 0 && f == 5 {
+            e8f_down = true;
+        }
         var tn = DIST_SKY;
         if s > 0.0 {
             let q = p - e;
@@ -1674,6 +1682,11 @@ fn near_env4(p: vec3<f32>, r: vec3<f32>, lod: f32, own: bool) -> vec4<f32> {
     }
     let d = mix(r, normalize(hit - globals.near_eye[face].xyz + r * RAY_NUDGE), w);
     let uv = face_uv(d, face);
+    if E8F_FACESTAT > 0 {
+        e8f_face = face;
+        e8f_ray_face = face_of(r);
+        e8f_down = e8f_down || face == 5 || face_of(r) == 5;
+    }
     var layer = face;
     if own && globals.near.y > 0.5 {
         layer = face + i32(NEAR_OWN_LAYER);
@@ -1980,12 +1993,34 @@ fn shade_coat(in: VsOut, layered: bool, n: vec3<f32>, tex: vec4<f32>, dwx: vec3<
             }
             let lin = pow(max(straight, vec3<f32>(0.0)), vec3<f32>(COAT_GAMMA)) * (1.0 - fc) + pow(env, vec3<f32>(COAT_GAMMA)) * fc;
             lit = pow(lin, vec3<f32>(1.0 / COAT_GAMMA));
+            //@if NEAR
+            // TEST GLUE (E8-FUSE `NFS_E8_CUT=facestat<k>`): the paint by the face its lookup read (attribution of the faces' readers)
+            if E8F_FACESTAT > 0 && globals.near.x > 0.0 && (object.refl.w > 0.5) == (E8F_FACESTAT < 4) {
+                lit = e8f_face_colour();
+            }
+            //@endif
             if layered {
                 lit = lit * alpha;
             }
         }
     }
     return vec4<f32>(lit, alpha);
+}
+//@endif
+
+//@if NEAR
+// TEST GLUE (E8-FUSE `NFS_E8_CUT=facestat<k>`): the face colours, bright so the post chain keeps the hue: +X red, -X green, +Z blue,
+// -Z yellow, +Y cyan, -Y magenta; level 3 magenta where a read of the lookup was the downward face, else green
+fn e8f_face_colour() -> vec3<f32> {
+    var f = e8f_face;
+    if E8F_FACESTAT == 2 {
+        f = e8f_ray_face;
+    }
+    if E8F_FACESTAT == 3 {
+        f = select(1, 5, e8f_down);
+    }
+    var c = array<vec3<f32>, 6>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 1.0, 0.0), vec3<f32>(0.0, 1.0, 1.0), vec3<f32>(1.0, 0.0, 1.0));
+    return c[clamp(f, 0, 5)] * 4.0;
 }
 //@endif
 

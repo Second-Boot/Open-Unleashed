@@ -25,6 +25,7 @@ mod refl;
 mod readback;
 mod enhanced;
 mod frame;
+mod fe_sharp;
 mod pipelines;
 mod post;
 mod chain;
@@ -48,7 +49,7 @@ use frame::FrameDesc;
 #[cfg(test)]
 pub(crate) use post::{blit_source, gamma_source};
 #[cfg(test)]
-pub(crate) use refl::{near_mask_source, refl_dist_source};
+pub(crate) use refl::{face_resolve_source, near_mask_source, refl_dist_source};
 #[cfg(test)]
 pub(crate) use carsun::source as carsun_source;
 #[cfg(test)]
@@ -364,6 +365,8 @@ struct GpuTexture {
     /// ENHANCEMENT E1 (FOLIAGE-OVERDRAW): the smallest alpha (bytes) any texel of any level has, or a bound below it (`solid.rs`; 0
     /// when not known)
     min_alpha: u8,
+    /// ENHANCEMENT E53: a bitmap font's glyph atlas ([`crate::Renderer::upload_glyph_atlas`]): its alpha is a glyph's coverage
+    glyphs: bool,
 }
 
 #[repr(C)]
@@ -376,7 +379,17 @@ struct SpriteVertex {
     /// the alpha test's reference (`SpriteDepth::alpha_test`); −1 when the test is off (every
     /// pixel's alpha passes), 0 for a plain sprite (unused there)
     alpha_ref: f32,
+    /// ENHANCEMENT E53: the sprite's texel rectangle (`uv_min`, `uv_max`), which its bicubic taps stay inside; the original's
+    /// pipelines do not read it
+    rect: [f32; 4],
 }
+
+/// The sprite pipelines' vertex buffer: [`SpriteVertex`] (the original's pipelines read locations 0..=3, E53's also 4).
+const SPRITE_VERTEX_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: std::mem::size_of::<SpriteVertex>() as u64,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32, 4 => Float32x4],
+};
 
 #[derive(Clone)]
 struct GpuMaterial {
@@ -556,7 +569,7 @@ pub(crate) struct Core {
     ms_cache: std::collections::HashMap<(u32, u32, u32), (wgpu::TextureView, wgpu::TextureView)>,
     /// ENHANCEMENT E3: the scaled 3D image and the blit that lays it over the window-sized image
     scale_blit: Option<ScaleBlit>,
-    /// PORT-DEVIATION D11: the race's video mode in a full-screen window (`Renderer::set_mode_frame`)
+    /// PORT-DEVIATION D11: the race's video mode (a window or full screen; `Renderer::set_mode_frame`)
     mode_frame: Option<(u32, u32)>,
     /// ENHANCEMENT ENH-TEMPORAL: the temporal foundation (jitter, motion vectors, masks, the debug pass), made when
     /// `NFS_TEMPORAL_DEBUG` is set or a temporal upscaler is on ([`Self::temporal_want`]); `None` = off, master's frame
@@ -586,6 +599,10 @@ pub(crate) struct Core {
     /// The front end's depth-state sprites (`Sprite::depth`): depth writes on, the alpha test, the
     /// compare `LESSEQUAL` \[0\] / `GREATEREQUAL` \[1\].
     sprite_depth_pipelines: [wgpu::RenderPipeline; 2],
+    /// ENHANCEMENT E53: the colour format the sprite pipelines are made for, and the front end's sharp-sampling pipelines (made at
+    /// their first use)
+    sprite_format: wgpu::TextureFormat,
+    sprite_sharp: Option<fe_sharp::SharpPipelines>,
     /// offscreen render targets handed out by [`Core::render_offscreen`], by texture index
     offscreen: std::collections::HashMap<u32, (u32, u32)>,
     sprite_buf: wgpu::Buffer,

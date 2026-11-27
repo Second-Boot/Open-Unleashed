@@ -120,8 +120,10 @@ mode is never switched). **Alt+Enter** switches between full screen and a window
 movies; on macOS the system's own full-screen control does the same (the green button, **Cmd+Ctrl+F**). The choice is
 remembered for the next start (`display.json` in the saves folder, beside `enhancements.json`).
 
-The race resolution picked in Options → Graphics: in a window the race window takes that size, as before; in full screen it
-is the size the 3D scene is drawn at, scaled to the screen (the HUD and the menus stay at the screen's own sharpness).
+The race resolution picked in Options → Graphics is the size the 3D scene is drawn at, scaled to the window or the screen
+(the HUD and the menus stay at their own sharpness); the window keeps its size. The
+pick is remembered for the next start in the same `display.json`, as a size: on a display that does not list that size the
+largest one that fits inside it is taken (else the smallest).
 
 ## Menus
 

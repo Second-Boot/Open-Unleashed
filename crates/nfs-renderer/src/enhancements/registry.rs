@@ -568,4 +568,23 @@ pub const REGISTRY: &[Entry] = &[
         default_level: 1,
         platforms: Platforms::All,
     },
+    // ENHANCEMENT E53: the front end's letters and pictures drawn at the window's pixels (registered after E52; FE-HIRES). The
+    // original's front end is a 640x480 mode drawn texel for pixel (0x4D3440 -> 0x467FC0(640, 480)) and the display enlarges the
+    // finished frame; the port already draws every widget's geometry at the window's size (PORT-DEVIATION D14) but magnifies the
+    // 640x480-era textures with the bilinear filter, so the bitmap-font letters (mostly 7-14 texels high) and the art look soft. Level 1:
+    // the glyphs of the `.ffn` fonts are reconstructed at the window's pixels (bicubic coverage, an edge one window pixel wide): the
+    // same letters at the same places, crisp. Level 2: also every other front-end picture sampled bicubic instead of bilinear.
+    // Front-end screens only (not the HUD, not the loading pictures); a sprite drawn at 1:1 or smaller keeps the original sample.
+    // Off = the original's frame.
+    Entry {
+        token: "E53",
+        name: ["sharp menus", "чёткие меню"],
+        help: [
+            "the menus were made for a 640x480 screen: most of their letters are 7 to 14 pixels high and the pictures are 640x480 art, and on a large window they are enlarged with a soft filter, so the text looks blurred. «letters»: the menu letters are drawn at the window's own pixels from the original fonts - the same letters at the same places, with sharp edges; «letters and pictures»: also the menu pictures (buttons, backgrounds, icons) are enlarged with a sharper filter. Nothing is repainted: the art stays the original's, so a picture cannot show more detail than it has. The race's display and the loading pictures are not changed. Only the picture changes",
+            "меню рассчитаны на экран 640x480: большинство букв в них высотой 7-14 точек, картинки - графика 640x480, и в большом окне они увеличиваются мягким фильтром, поэтому текст выглядит размытым. «буквы»: буквы меню рисуются в точках самого окна по шрифтам оригинала - те же буквы на тех же местах, с чёткими краями; «буквы и картинки»: картинки меню (кнопки, фоны, значки) тоже увеличиваются более чётким фильтром. Ничего не перерисовано: графика остаётся оригинальной, поэтому картинка не покажет больше деталей, чем в ней есть. Приборы гонки и экраны загрузки не меняются. Меняется только картинка",
+        ],
+        levels: &[["off", "выкл"], ["letters", "буквы"], ["letters and pictures", "буквы и картинки"]],
+        default_level: 0,
+        platforms: Platforms::All,
+    },
 ];

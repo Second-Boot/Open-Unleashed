@@ -186,7 +186,7 @@ impl App {
         if base == "Graphics.Resolutions" {
             let n = self.resolution_list().len();
             self.fe.resolution_sel = (self.fe.resolution_sel as i32 + delta).clamp(0, n.saturating_sub(1) as i32) as usize;
-            self.apply_resolution();
+            self.pick_resolution();
             return;
         }
         // `zMergedList.Car`'s step over both lists (0x4BC690 wraps over `A.count + B.count`, the

@@ -214,6 +214,7 @@ mod tests {
             ("mesh shader".into(), crate::classes::mesh_shader_source(crate::classes::feat::ALL)),
             ("mesh shader (all off)".into(), crate::classes::mesh_shader_source(0)),
             ("sprite".into(), include_str!("sprite.wgsl").into()),
+            ("fe sharp sprites (E53)".into(), include_str!("gpu/fe_sharp.wgsl").into()),
             ("shadow".into(), crate::gpu::shadow_source()),
             ("probe".into(), crate::probe::source()),
             ("carsun".into(), crate::gpu::carsun_source()),
@@ -222,6 +223,7 @@ mod tests {
             ("ao".into(), crate::ao::source()),
             ("bloom".into(), crate::bloom::source()),
             ("coat prefilter".into(), crate::coat::source()),
+            ("coat prefilter cs".into(), crate::coat::cs_source()),
             ("smaa".into(), crate::smaa::source()),
             ("sharpen".into(), crate::sharpen::source()),
             ("soft depth".into(), crate::soft::source()),
@@ -230,6 +232,10 @@ mod tests {
             ("near mask".into(), crate::gpu::near_mask_source()),
             ("refl dist".into(), crate::gpu::refl_dist_source(0.3, 3000.0)),
         ];
+        // ENHANCEMENT E49 (PERF, E8-FUSE): the face resolve pass's variants
+        for (two, dist) in [(false, false), (true, false), (false, true), (true, true)] {
+            v.push((format!("face resolve two={two} dist={dist}"), crate::gpu::face_resolve_source(0.3, 3000.0, two, dist)));
+        }
         for ms in [false, true] {
             v.push((format!("motion blur ms={ms}"), crate::camfx::blur_source(ms)));
             v.push((format!("dof ms={ms}"), crate::dof::source(ms)));

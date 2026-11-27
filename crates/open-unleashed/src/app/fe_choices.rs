@@ -526,32 +526,59 @@ impl App {
     /// next 0x4D3440 ([`App::leave_race_mode`]).
     pub(crate) fn apply_resolution(&mut self) {
         let Some((w, h, _)) = self.resolution_list().get(self.fe.resolution_sel).copied() else { return };
-        let saved = self.fe.resolution_race.and_then(|(_, s)| s);
-        self.fe.resolution_race = Some(((w, h), saved));
+        self.fe.resolution_race = Some((w, h));
     }
 
-    /// `SetMode(0x657A48, 0x657A4C, 0x657A50, 2)` at a race's set-up (0x41562E, 0x4B6CB9): the
-    /// window takes the picked size (a mode never picked keeps the current one — 0x467FF5 falls
-    /// back to the current mode when the width is 0). **PORT-DEVIATION D11**: a full-screen window
-    /// (D67) switches no display mode — the race's 3D image is drawn at the mode's height and
-    /// scaled to the screen (`Renderer::set_mode_frame`), the HUD at the screen's pixels.
-    pub(crate) fn enter_race_mode(&mut self, renderer: &mut Renderer) {
-        let Some(((w, h), saved)) = self.fe.resolution_race.as_mut() else { return };
-        let Some(window) = self.window.as_ref() else { return };
-        if window.is_fullscreen() {
-            renderer.set_mode_frame(Some((*w, *h)));
+    /// The player's pick (the combo's step): committed ([`Self::apply_resolution`]) and kept for the next start. The original
+    /// keeps the row in the profile (`Graphics.Resolutions`' `.sav` payload is the `u32` selection, 0x4B8D70 with `this+0x34`
+    /// = 1); **PORT-DEVIATION D11**: the port keeps the row's size in `display.json` (`fullscreen::store_race_mode`), the
+    /// list being the display's own.
+    pub(crate) fn pick_resolution(&mut self) {
+        self.apply_resolution();
+        if let Some(mode) = self.resolution_list().get(self.fe.resolution_sel).copied() {
+            super::fullscreen::store_race_mode(mode);
+        }
+    }
+
+    /// The stored pick back at start, as the original's `.sav` load restores the row (0x4B8E00 → 0x4BC480: the dword into
+    /// `this+0x18`, then `SetSelection` 0x4BC240, clamped to `count − 1`, then 0) so that the next launch's stream carries it
+    /// (0x4ED653 → 0x4B7F10 calls every accessor's slot 1, 0x4BC850 writes ids 0x3E / 0x3F / 0x40 → `[0x657A48/4C/50]`, and
+    /// `SetMode` runs at the race's set-up, 0x41562E). The row is re-found by its size (D11, [`super::fullscreen::pick_row`]).
+    /// Once, with the window up (the list is its display's); nothing for a scripted run (`stored_race_mode`) or once a pick
+    /// is made.
+    pub(crate) fn restore_race_mode(&mut self) {
+        if self.fe.resolution_race.is_some() {
             return;
         }
-        renderer.set_mode_frame(None);
-        if saved.is_none() {
-            *saved = Some(window.inner_size());
+        let Some(want) = super::fullscreen::stored_race_mode() else { return };
+        let modes = self.resolution_list();
+        if modes.is_empty() {
+            return;
         }
-        let _ = window.request_inner_size(nfs_window::dpi::PhysicalSize::new(*w, *h));
+        self.fe.resolution_sel = super::fullscreen::pick_row(&modes, want);
+        self.apply_resolution();
+        tracing::info!(
+            stored = format!("{}x{}x{}", want.0, want.1, want.2).as_str(),
+            row = self.fe.resolution_sel,
+            mode = ?modes[self.fe.resolution_sel],
+            "race mode from display.json (D11)"
+        );
     }
 
-    /// The race's mode again after the window went full screen or back mid-race (D67): full screen
-    /// takes the scaled 3D frame, a window the mode's size (the size it had before stays the one
-    /// [`Self::leave_race_mode`] returns to).
+    /// `SetMode(0x657A48, 0x657A4C, 0x657A50, 2)` at a race's set-up (0x41562E, 0x4B6CB9): the race runs at the picked mode
+    /// (a mode never picked keeps the current one — 0x467FF5 falls back to the current mode when the width is 0).
+    /// **PORT-DEVIATION D11**: the port switches no display mode and never resizes the window — in a window and in full
+    /// screen (D67) alike the race's 3D image is drawn at the mode's height (the width follows the window's shape) and scaled
+    /// to the window (`Renderer::set_mode_frame`), the HUD at the window's pixels. (A window that was asked to become the
+    /// mode's size could not always get it: a mode as large as the display is clamped by the system — title bar, task bar —
+    /// and the frame then did not fit the window.)
+    pub(crate) fn enter_race_mode(&mut self, renderer: &mut Renderer) {
+        if let Some(mode) = self.fe.resolution_race {
+            renderer.set_mode_frame(Some(mode));
+        }
+    }
+
+    /// TEST GLUE `NFS_FULLSCREEN_TEST=WxH`: a race already set up takes a mode given after its set-up.
     pub(crate) fn apply_race_mode(&mut self) {
         if let Some(mut r) = self.renderer.take() {
             self.enter_race_mode(&mut r);
@@ -559,19 +586,13 @@ impl App {
         }
     }
 
-    /// The front end's own mode back (0x4D3440, 640x480x16 at every front-end entry): the window
-    /// returns to the size it had when the race took the picked mode; a full-screen race's scaled
-    /// 3D frame ends (D11).
+    /// The front end's own mode back (0x4D3440, 640x480x16 at every front-end entry): the race's scaled 3D frame ends (D11).
     pub(crate) fn leave_race_mode(&mut self) {
-        let Some((_, saved)) = self.fe.resolution_race.as_mut() else { return };
+        if self.fe.resolution_race.is_none() {
+            return;
+        }
         if let Some(r) = self.renderer.as_mut() {
             r.set_mode_frame(None);
-        }
-        if let (Some(size), Some(window)) = (saved.take(), self.window.as_ref()) {
-            if window.is_fullscreen() {
-                return;
-            }
-            let _ = window.request_inner_size(size);
         }
     }
 
@@ -788,7 +809,7 @@ impl App {
     /// shipped file's own records.
     fn hud_cfg_key(&self) -> (usize, u32, u32) {
         let layout = self.choices.get("screenlayout").copied().unwrap_or(0).min(3);
-        let (w, h) = self.fe.resolution_race.map_or((640, 480), |(wh, _)| wh);
+        let (w, h) = self.fe.resolution_race.unwrap_or((640, 480));
         (layout, w, h)
     }
 

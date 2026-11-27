@@ -987,9 +987,8 @@ pub(crate) struct FrontEnd {
     /// The list vector's buffer as 0x501AD0 leaves it: refilled in place, the slots past the new
     /// count keep what an earlier list put there (see [`App::fe_owned_select`]).
     pub(crate) owned_slots: Vec<usize>,
-    /// the mode the pick was made for once one was made, and the front end's window size to give back
-    /// after the race (see [`App::apply_resolution`])
-    pub(crate) resolution_race: Option<((u32, u32), Option<nfs_window::dpi::PhysicalSize<u32>>)>,
+    /// the mode the pick was made for once one was made (see [`App::apply_resolution`])
+    pub(crate) resolution_race: Option<(u32, u32)>,
     /// the widget the pointer was over, for `FEControl::onMouseEnter`'s sound (0x4C7B90)
     pub(crate) last_hover: Option<usize>,
     /// the pop-up that is up or fading, and what its answer is for (§4.147)

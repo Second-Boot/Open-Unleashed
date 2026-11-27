@@ -81,6 +81,8 @@ pub(super) struct ReflCube {
     pub(super) probe_due: bool,
     /// TEST GLUE (E8-FACE `NFS_E8_CUT=noprefilter`): the complete cube's mips were filtered once
     pub(super) filtered_once: bool,
+    /// ENHANCEMENT E49 (PERF, E8-FUSE): made with storage use, its mips filtered by the compute pass (`CoatFilter::record_sets_cs`)
+    pub(super) storage: bool,
 }
 
 /// The cube's faces (`REFL_FACES`), and ENHANCEMENT E49's first own layer (the player's faces follow E8's six).
@@ -152,6 +154,23 @@ impl Core {
         // ENHANCEMENT E49: the near cars over the face: its pass first copies the face into its layer (`refl_pre_copy`, in the same
         // command buffer); with no car near the player's layer is the face itself (its mips are copied, not filtered again)
         let cars_drawn = own && near.is_some_and(|cars| !cars.items.is_empty());
+        // TEST GLUE (E8-FUSE `NFS_E8_CUT=stats`): per face, how often it is drawn with the player's layer and with near cars over it
+        if crate::dbg::flags().e8_cut.stats {
+            use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+            static DRAWN: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
+            static OWN_N: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
+            static CARS: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
+            static ITEMS: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
+            let f = face.min(FACES - 1) as usize;
+            let n = DRAWN[f].fetch_add(1, Relaxed) + 1;
+            OWN_N[f].fetch_add(own as u32, Relaxed);
+            CARS[f].fetch_add(cars_drawn as u32, Relaxed);
+            ITEMS[f].fetch_add(if cars_drawn { near.map_or(0, |c| c.items.len() as u32) } else { 0 }, Relaxed);
+            if f == 5 && n % 10 == 0 {
+                let g = |a: &[AtomicU32; 6]| a.iter().map(|x| x.load(Relaxed)).collect::<Vec<_>>();
+                tracing::info!(drawn = ?g(&DRAWN), own = ?g(&OWN_N), with_cars = ?g(&CARS), car_items = ?g(&ITEMS), "E49 faces by index +X -X +Z -Z +Y -Y, counts (TEST GLUE)");
+            }
+        }
         if let Some(cars) = near.filter(|_| cars_drawn) {
             crate::prof::ctx(" [env face cars]");
             self.env.near_pass = Some(NearPass::Over);
@@ -165,22 +184,34 @@ impl Core {
         self.modes.no_reflections = was_mirror;
         // the face's copies follow its passes in the frame's encoder
         let mut encoder = self.frame_cmds.take(&self.device);
-        // ENHANCEMENT E49 (NEAR-REFL2): the face's alpha marks what was drawn (1) and where the sky is (0), before its copies
-        // (TEST GLUE E8-FACE `NFS_E8_CUT=nomask`: not written)
-        if near.is_some() && !crate::dbg::flags().e8_cut.nomask {
-            let format = self.env.cube.as_ref().expect("refl cube").format;
-            self.near_mask(&mut encoder, &view, &depth, format);
-        }
-        // ENHANCEMENT E49 (REFL-DEPTH): the face's distances (after the near cars: the player's layer's own picture) into its layer
-        // (TEST GLUE E8-FACE `NFS_E8_CUT=nodist`: not written)
-        if own && self.env.cube.as_ref().is_some_and(|c| c.dist) && !crate::dbg::flags().e8_cut.nodist {
-            self.refl_dist(&mut encoder, &depth, face, camera.near, camera.far);
+        let cut = crate::dbg::flags().e8_cut;
+        let dist = own && self.env.cube.as_ref().is_some_and(|c| c.dist) && !cut.nodist;
+        // ENHANCEMENT E49 (PERF, E8-FUSE): a face of the float cube with its geometry mask ends in one pass that writes the masked face
+        // into its layers and its distances (`face_resolve`), in place of the mask's pass, the distances' pass and one or two copies;
+        // the same texels. TEST GLUE `NFS_E8_CUT=nofuse`: the passes below, as before
+        let fused = near.is_some() && !cut.nomask && !cut.nf_resolve && self.env.cube.as_ref().is_some_and(|c| c.format == HDR_FORMAT);
+        if fused {
+            self.face_resolve(&mut encoder, &depth, face, own, cars_drawn, dist, camera.near, camera.far);
+        } else {
+            // ENHANCEMENT E49 (NEAR-REFL2): the face's alpha marks what was drawn (1) and where the sky is (0), before its copies
+            // (TEST GLUE E8-FACE `NFS_E8_CUT=nomask`: not written)
+            if near.is_some() && !cut.nomask {
+                let format = self.env.cube.as_ref().expect("refl cube").format;
+                self.near_mask(&mut encoder, &view, &depth, format);
+            }
+            // ENHANCEMENT E49 (REFL-DEPTH): the face's distances (after the near cars: the player's layer's own picture) into its layer
+            // (TEST GLUE E8-FACE `NFS_E8_CUT=nodist`: not written)
+            if dist {
+                self.refl_dist(&mut encoder, &depth, face, camera.near, camera.far);
+            }
         }
         let c = self.env.cube.as_mut().expect("refl cube");
-        if own && !cars_drawn {
-            copy_into(&mut encoder, &c.array, face);
+        if !fused {
+            if own && !cars_drawn {
+                copy_into(&mut encoder, &c.array, face);
+            }
+            copy_into(&mut encoder, &c.array, if own { OWN + face } else { face });
         }
-        copy_into(&mut encoder, &c.array, if own { OWN + face } else { face });
         if own {
             c.faces_done_own |= 1 << face;
             c.stale_own |= 1 << face;
@@ -229,6 +260,43 @@ impl Core {
         pass.draw(0..3, 0..1);
     }
 
+    /// ENHANCEMENT E49 (PERF, E8-FUSE): end face `face` of the float cube in one pass: the face (`ReflCube::face`, as its passes left it)
+    /// with its geometry mask in the alpha (`near_mask`'s rule) into layer `OWN + face` (`own`) or `face`, also into layer `face` when
+    /// `own` and no near car was drawn (`two`), and its distances into `DIST + face` (`dist`, `refl_dist`'s rule). The texels are the
+    /// ones the mask pass, the distances' pass and the copies wrote (the colour is loaded and stored unchanged, the float cube's
+    /// `Rgba16Float` holds it exactly); one pass instead of two and one or two copies.
+    #[allow(clippy::too_many_arguments)]
+    fn face_resolve(&mut self, encoder: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView, face: u32, own: bool, cars_drawn: bool, dist: bool, near: f32, far: f32) {
+        let two = own && !cars_drawn;
+        let format = self.env.cube.as_ref().expect("refl cube").format;
+        let key: state::ResolveKey = (format, near.to_bits(), far.to_bits(), two, dist);
+        let layout = self.env.resolve_layout.get_or_insert_with(|| gfx::bgl(&self.device, "face resolve", &[gfx::bgl_depth(0, false), gfx::bgl_float(1, false)])).clone();
+        if !self.env.resolve_pass.iter().any(|(k, _)| *k == key) {
+            let module = gfx::wgsl_module(&self.device, "face resolve", &face_resolve_source(near, far, two, dist));
+            let pl = gfx::pipeline_layout(&self.device, "face resolve", &[&layout]);
+            let n = 1 + two as usize + dist as usize;
+            let targets = vec![gfx::target(format, None); n];
+            let pipe = gfx::Fullscreen::new("face resolve", &pl, &module).build(&self.device, &targets);
+            self.env.resolve_pass.push((key, pipe));
+        }
+        let c = self.env.cube.as_ref().expect("refl cube");
+        let layer = |l: u32| c.array.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_mip_level: 0, mip_level_count: Some(1), base_array_layer: l, array_layer_count: Some(1), ..Default::default() });
+        let mut views = vec![layer(if own { OWN + face } else { face })];
+        if two {
+            views.push(layer(face));
+        }
+        if dist {
+            views.push(layer(DIST + face));
+        }
+        let bg = gfx::bind_group(&self.device, "face resolve", &layout, &[gfx::bg_view(0, depth), gfx::bg_view(1, &c.face_view)]);
+        let attachments: Vec<_> = views.iter().map(|v| Some(wgpu::RenderPassColorAttachment { view: v, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })).collect();
+        let pipe = &self.env.resolve_pass.iter().find(|(k, _)| *k == key).expect("face resolve").1;
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("face resolve pass"), color_attachments: &attachments, depth_stencil_attachment: None, timestamp_writes: crate::prof::rp("E49 face resolve"), occlusion_query_set: None, multiview_mask: None });
+        pass.set_pipeline(pipe);
+        pass.set_bind_group(0, &bg, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     /// ENHANCEMENT E49 (REFL-DEPTH): write face `face`'s distances into layer `DIST + face`, mip 0:
     /// `.r` = the view depth along the face's axis (m) from the face's depth (the face camera's projection, `Camera::projection`:
     /// `d = far (z - near) / ((far - near) z)`), 0 where the depth is still the clear (the sky, drawn without depth, and anything
@@ -262,6 +330,9 @@ impl Core {
         // ENHANCEMENT E49 (REFL-DEPTH): the distance layers need the player's layers and float texels (metres); TEST GLUE
         // `NFS_REFL_DEPTH=0` leaves them out (the plain lookup, for A/B)
         let dist = near && float && crate::dbg::flags().refl_depth;
+        // ENHANCEMENT E49 (PERF, E8-FUSE): the float cube of the near layers takes its mips from a compute pass (TEST GLUE
+        // `NFS_E8_CUT=nfcs` / `nfpair` / `nofuse`: render passes as before, no storage use)
+        let storage = near && float && self.compute_supported && !crate::dbg::flags().e8_cut.nf_cs;
         if self.env.cube.as_ref().is_none_or(|c| c.size != size || c.format != format || c.near != near || c.dist != dist) {
             let array = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("refl faces"),
@@ -271,14 +342,18 @@ impl Core {
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 // ENHANCEMENT E49: the player's layers take copies of the filtered mips of the others
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT | if near { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() },
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT | if near { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() }
+                    // ENHANCEMENT E49 (PERF, E8-FUSE): the compute prefilter writes the mips
+                    | if storage { wgpu::TextureUsages::STORAGE_BINDING } else { wgpu::TextureUsages::empty() },
                 view_formats: &[],
             });
             let array_view = array.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
             let base_view = array.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), base_mip_level: 0, mip_level_count: Some(1), ..Default::default() });
-            let tex = gfx::texture_2d(&self.device, "refl face", size, size, format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+            // (ENHANCEMENT E49, PERF E8-FUSE: read by the face's resolve pass)
+            let tex = gfx::texture_2d(&self.device, "refl face", size, size, format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING);
             let face_view = tex.create_view(&Default::default());
-            self.env.cube = Some(ReflCube { size, format, array, array_view, base_view, stale: 0, face: tex, face_view, faces_done: 0, near, stale_own: 0, faces_done_own: 0, own_same: 0, eyes: [glam::Vec3::ZERO; 6], eye: glam::Vec3::ZERO, dist, probe_due: false, filtered_once: false });
+            tracing::info!(size, storage, "environment cube made (storage use: the compute prefilter)");
+            self.env.cube = Some(ReflCube { size, format, array, array_view, base_view, stale: 0, face: tex, face_view, faces_done: 0, near, stale_own: 0, faces_done_own: 0, own_same: 0, eyes: [glam::Vec3::ZERO; 6], eye: glam::Vec3::ZERO, dist, probe_due: false, filtered_once: false, storage });
             if self.env.coat.is_none() {
                 self.env.coat = Some(crate::coat::CoatFilter::new(&self.device));
             }
@@ -314,8 +389,21 @@ impl Core {
     /// ENHANCEMENT ENH-COAT: the prefiltered mips of the faces drawn since the last run, once all six are in (the filter of
     /// one face reads its neighbours' mip 0). Recorded into `encoder` ahead of the frame that reads the mips; E16's probe of
     /// the frame's faces first ([`Self::refl_probe`]).
+    /// ENHANCEMENT E16 / E49 (PERF, E8-FUSE): the probe after the mips (it reads mip 0 alone, the filter writes the mips below it, so
+    /// the order changes nothing): its compute pass and its uniform's copy then sit next to the frame's own uploads (one compute and
+    /// one copy stretch fewer between the render passes). TEST GLUE `NFS_E8_CUT=nofuse`: the probe first, as before.
     pub(super) fn refl_prefilter(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        self.refl_probe(encoder);
+        if crate::dbg::flags().e8_cut.nf_probe {
+            self.refl_probe(encoder);
+            self.refl_prefilter_mips(encoder);
+        } else {
+            self.refl_prefilter_mips(encoder);
+            self.refl_probe(encoder);
+        }
+    }
+
+    /// ENHANCEMENT ENH-COAT: [`Self::refl_prefilter`]'s mips.
+    fn refl_prefilter_mips(&mut self, encoder: &mut wgpu::CommandEncoder) {
         let (Some(c), Some(coat)) = (self.env.cube.as_mut(), self.env.coat.as_mut()) else { return };
         // (TEST GLUE E8-FACE `NFS_E8_CUT=pfevery2`: a complete cube's mips only every other call, the stale faces kept for the next)
         if crate::dbg::flags().e8_cut.pfevery2 && c.filtered_once {
@@ -334,6 +422,28 @@ impl Core {
         // ENHANCEMENT E49: the player's layers 6..11 like the others, once all six of them are in
         let own = c.near && c.stale_own != 0 && c.faces_done_own == ALL_FACES;
         if (c.stale == 0 || c.faces_done != ALL_FACES) && !own {
+            return;
+        }
+        // ENHANCEMENT E49 (PERF, E8-FUSE): both layer sets in one pass per (mip, face) where both are due (`CoatFilter::record_sets`, the
+        // same texels as the passes and copies below); TEST GLUE `NFS_E8_CUT=nofuse`: as before
+        if c.near && !crate::dbg::flags().e8_cut.nf_pair {
+            let base = if c.stale != 0 && c.faces_done == ALL_FACES { c.stale } else { 0 };
+            let (filter, copy) = if own { (c.stale_own & !c.own_same, c.stale_own & c.own_same) } else { (0, 0) };
+            let cc = crate::coat::CoatCube { array: &c.array, format: c.format, size: c.size, mask: base, tan_inv: 1.0 / REFL_TAN_HALF, base: 0 };
+            // ENHANCEMENT E49 (PERF, E8-FUSE): the float cube's mips in one compute pass (made with storage use, `ensure_refl_cube`);
+            // TEST GLUE `NFS_E8_CUT=nfcs`: render passes, both layer sets in one pass per (mip, face)
+            if c.format == HDR_FORMAT && c.storage {
+                coat.record_sets_cs(&self.device, &mut self.belt, encoder, cc, OWN, filter, copy);
+            } else {
+                coat.record_sets(&self.device, &mut self.belt, encoder, cc, OWN, filter, copy);
+            }
+            if base != 0 {
+                c.stale = 0;
+            }
+            if own {
+                c.stale_own = 0;
+            }
+            c.filtered_once = c.faces_done == ALL_FACES && (!c.near || c.faces_done_own == ALL_FACES);
             return;
         }
         if c.stale != 0 && c.faces_done == ALL_FACES {
@@ -445,6 +555,44 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 "#;
     let consts = format!("const FACE_NEAR: f32 = {near:?};\nconst FACE_FAR: f32 = {far:?};\n");
     crate::wgsl::compose(&[crate::wgsl::FULLSCREEN_VS, &consts, body])
+}
+
+/// ENHANCEMENT E49 (PERF, E8-FUSE): the pass that ends an environment face (`Core::face_resolve`): the face's colour loaded unchanged with
+/// the geometry mask in its alpha (`near_mask_source`'s rule) into the first target, again into the second (`two`), and the distances
+/// (`refl_dist_source`'s rule, the same expression) into the last (`dist`).
+pub(crate) fn face_resolve_source(near: f32, far: f32, two: bool, dist: bool) -> String {
+    let mut out = String::from("struct Out {\n    @location(0) a: vec4<f32>,\n");
+    let mut set = String::from("    o.a = m;\n");
+    let mut loc = 1;
+    if two {
+        out += &format!("    @location({loc}) b: vec4<f32>,\n");
+        set += "    o.b = m;\n";
+        loc += 1;
+    }
+    if dist {
+        out += &format!("    @location({loc}) d: vec4<f32>,\n");
+        set += "    let z = FACE_NEAR * FACE_FAR / (FACE_FAR - d * (FACE_FAR - FACE_NEAR));\n    o.d = vec4<f32>(select(0.0, z, d < 1.0), 0.0, 0.0, 1.0);\n";
+    }
+    out += "}\n";
+    let body = format!(
+        r#"
+@group(0) @binding(0) var depth: texture_depth_2d;
+@group(0) @binding(1) var face: texture_2d<f32>;
+
+{out}
+@fragment
+fn fs(@builtin(position) pos: vec4<f32>) -> Out {{
+    let px = vec2<i32>(pos.xy);
+    let d = textureLoad(depth, px, 0);
+    let c = textureLoad(face, px, 0);
+    let m = vec4<f32>(c.rgb, select(0.0, 1.0, d < 1.0));
+    var o: Out;
+{set}    return o;
+}}
+"#
+    );
+    let consts = format!("const FACE_NEAR: f32 = {near:?};\nconst FACE_FAR: f32 = {far:?};\n");
+    crate::wgsl::compose(&[crate::wgsl::FULLSCREEN_VS, &consts, &body])
 }
 
 /// ENHANCEMENT E49 (NEAR-REFL2): the geometry mask of an environment face (`Core::near_mask`): the face's depth, single-sampled,

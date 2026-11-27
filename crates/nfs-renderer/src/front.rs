@@ -27,8 +27,9 @@ use nfs_window::Window;
 
 /// One recorded mutation. Byte payloads live in [`CmdList::bytes`].
 pub(crate) enum Cmd {
-    /// `bytes[start..start + len]` into mesh `mesh`'s vertex range (validated on the front)
-    WriteMesh { mesh: u32, start: usize, len: usize },
+    /// `bytes[start..start + len]` into mesh `mesh`'s vertex range (validated on the front). `merged` earlier writes of the same
+    /// mesh and length were overwritten in place by this one (`Renderer::push_write`); `merged_alpha_one`: all of their vertices had alpha 1
+    WriteMesh { mesh: u32, start: usize, len: usize, merged: u32, merged_alpha_one: bool },
     /// one mip level of a texture, `height` tight rows of `4 · width` bytes at `bytes[start..]`
     UpdateTextureLevel { texture: u32, level: u32, width: u32, height: u32, start: usize, len: usize },
     HeadlightMap(Vec<u8>),
@@ -47,7 +48,7 @@ pub(crate) enum Cmd {
     PrewarmPipelines,
     /// PERF (PERF-D): the frames wait for the exact pipeline sets (a still) instead of drawing a stand-in
     ExactPipelines(bool),
-    /// PORT-DEVIATION D11: the race's video mode in a full-screen window (`Renderer::set_mode_frame`)
+    /// PORT-DEVIATION D11: the race's video mode (a window or full screen; `Renderer::set_mode_frame`)
     ModeFrame(Option<(u32, u32)>),
     /// ENHANCEMENT ENH-LIVETEX: a texture's HD twin (E41), a mesh's refined twin (E42), a replaced twin's memory back
     TextureTwin(TextureId, Option<TextureId>),
@@ -115,6 +116,17 @@ pub(crate) struct CmdList {
     /// place by a later write of the same level past this point (the pass in between must see the
     /// first)
     barrier: usize,
+    /// index in `cmds` after the last command that is neither a vertex nor a texture-level write: a queued vertex write is only
+    /// overwritten in place by a later write of the same mesh and length past this point (`Renderer::push_write`)
+    mesh_barrier: usize,
+}
+
+impl CmdList {
+    /// Both barriers back to the start (the list was just applied).
+    fn reset_barriers(&mut self) {
+        self.barrier = 0;
+        self.mesh_barrier = 0;
+    }
 }
 
 struct Job {
@@ -257,6 +269,7 @@ impl Renderer {
     fn rec(&mut self, c: Cmd) {
         if !self.headless {
             self.list.cmds.push(c);
+            self.list.mesh_barrier = self.list.cmds.len();
         }
     }
 
@@ -308,7 +321,7 @@ impl Renderer {
         self.wait_home();
         let core = self.core.as_mut().expect("core home");
         core.apply(&mut self.list);
-        self.list.barrier = 0;
+        self.list.reset_barriers();
         core
     }
 
@@ -323,7 +336,7 @@ impl Renderer {
             let core = self.core.as_mut().expect("core home");
             core.frame_begin();
             core.apply(&mut self.list);
-            self.list.barrier = 0;
+            self.list.reset_barriers();
             return core.render(scene, camera);
         }
         self.wait_home();
@@ -332,7 +345,7 @@ impl Renderer {
         }
         let core = self.core.take().expect("core home");
         let list = std::mem::replace(&mut self.list, self.spare_list.take().unwrap_or_default());
-        self.list.barrier = 0;
+        self.list.reset_barriers();
         let mut copy = self.spare_scene.take().unwrap_or_default();
         scene.copy_into(&mut copy);
         let w = self.worker.as_mut().expect("worker");
@@ -377,9 +390,29 @@ impl Renderer {
         if self.headless {
             return;
         }
-        let start = self.list.bytes.len();
-        self.list.bytes.extend_from_slice(bytes);
-        self.list.cmds.push(Cmd::WriteMesh { mesh: id.0, start, len: bytes.len() });
+        // MEM-FOOT (picture identical): a queued write of the same mesh and length since the last other command is overwritten in
+        // place - the later write covers the same vertex range and nothing draws in between, so the buffer ends up as the two writes
+        // left it - and the core still counts both writes and ANDs both alphas (`Core::defer_mesh_write`). Without it the ticks a
+        // scripted race does not draw (`--autotest`) queued every car's morph rewrites: 5.5 GB of vertex bytes in a 106 s race,
+        // copied once more by the core when the still was drawn
+        let barrier = self.list.mesh_barrier;
+        let same = self.list.cmds[barrier..].iter_mut().find_map(|c| match c {
+            Cmd::WriteMesh { mesh, start, len, merged, merged_alpha_one } if *mesh == id.0 && *len == bytes.len() => Some((*start, merged, merged_alpha_one)),
+            _ => None,
+        });
+        match same {
+            Some((start, merged, merged_alpha_one)) => {
+                let old = &mut self.list.bytes[start..start + bytes.len()];
+                *merged_alpha_one &= crate::solid::vertex_bytes_alpha_one(old);
+                *merged = merged.wrapping_add(1);
+                old.copy_from_slice(bytes);
+            }
+            None => {
+                let start = self.list.bytes.len();
+                self.list.bytes.extend_from_slice(bytes);
+                self.list.cmds.push(Cmd::WriteMesh { mesh: id.0, start, len: bytes.len(), merged: 0, merged_alpha_one: true });
+            }
+        }
     }
 
     /// Rewrite a dynamic mesh's vertices. The slice must be no longer than the one it was uploaded
@@ -428,6 +461,18 @@ impl Renderer {
 
     pub fn upload_texture(&mut self, tex: &TextureData) -> TextureId {
         self.upload_texture_mips(tex.width, tex.height, &tex.mips)
+    }
+
+    /// ENHANCEMENT E53: [`Self::upload_texture`] of a bitmap font's glyph atlas (alpha = coverage): on a front-end screen E53
+    /// draws its sprites as letters at the window's pixels; anywhere else, and with E53 off, it is an ordinary texture.
+    pub fn upload_glyph_atlas(&mut self, tex: &TextureData) -> TextureId {
+        if self.headless {
+            return self.next_texture_id();
+        }
+        let core = self.home();
+        let id = core.upload_glyph_atlas(tex);
+        self.n_textures = core.texture_count();
+        id
     }
 
     /// The next free texture id (a headless renderer's uploads: one id each, in call order, as `Core` hands them).
@@ -702,11 +747,11 @@ impl Renderer {
         self.rec(Cmd::ExactPipelines(on));
     }
 
-    /// **PORT-DEVIATION D11** (`Graphics.Resolutions` in a full-screen window): the race's 3D image is drawn at the picked
-    /// mode's height (`size.1`; the width follows the screen's shape) and scaled to the screen, the HUD and the front end
-    /// at the screen's own pixels. The original switched the display to the mode (`SetMode` 0x467FC0 at 0x41562E); the port
-    /// never switches the display's mode. `None`, or a mode as tall as the screen or taller: the 3D image at the screen's
-    /// size (the original path). The scaling is the one ENHANCEMENT E3's render scale uses (bilinear).
+    /// **PORT-DEVIATION D11** (`Graphics.Resolutions`, in a window and in full screen alike): the race's 3D image is drawn at
+    /// the picked mode's height (`size.1`; the width follows the window's shape) and scaled to the window, the HUD and the
+    /// front end at the window's own pixels. The original switched the display to the mode (`SetMode` 0x467FC0 at 0x41562E);
+    /// the port never switches the display's mode nor resizes the window. `None`, or a mode as tall as the window or taller:
+    /// the 3D image at the window's size (the original path). The scaling is the one ENHANCEMENT E3's render scale uses (bilinear).
     pub fn set_mode_frame(&mut self, size: Option<(u32, u32)>) {
         self.rec(Cmd::ModeFrame(size));
     }
