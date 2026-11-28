@@ -251,6 +251,7 @@ mod tests {
             }
         }
         v.push(("shafts mask".to_string(), crate::shafts::mask_source()));
+        v.push(("shafts zmask".to_string(), crate::shafts::zmask_source()));
         for kind in DepthKind::ALL {
             v.push((format!("shafts {kind:?}"), crate::shafts::source(kind)));
             for steps in [crate::haze::STEPS_SUBTLE, crate::haze::STEPS_STRONG] {

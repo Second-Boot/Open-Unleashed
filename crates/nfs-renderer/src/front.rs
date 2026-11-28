@@ -48,6 +48,8 @@ pub(crate) enum Cmd {
     PrewarmPipelines,
     /// PERF (PERF-D): the frames wait for the exact pipeline sets (a still) instead of drawing a stand-in
     ExactPipelines(bool),
+    /// ENHANCEMENT ENH-AUTO: the first run's measurement runs (no prewarm of other light states)
+    AutoProbe(bool),
     /// PORT-DEVIATION D11: the race's video mode (a window or full screen; `Renderer::set_mode_frame`)
     ModeFrame(Option<(u32, u32)>),
     /// ENHANCEMENT ENH-LIVETEX: a texture's HD twin (E41), a mesh's refined twin (E42), a replaced twin's memory back
@@ -320,7 +322,10 @@ impl Renderer {
     fn home(&mut self) -> &mut Core {
         self.wait_home();
         let core = self.core.as_mut().expect("core home");
+        // TEST GLUE (CPU-FRAME, `NFS_CPU_FRAME=1`): the command list's execution (the mirror's and the environment faces' passes)
+        let cpu = crate::prof::cpu_span("renderer: command list (mirror / env faces)");
         core.apply(&mut self.list);
+        drop(cpu);
         self.list.reset_barriers();
         core
     }
@@ -885,6 +890,20 @@ impl Renderer {
         self.home().bench_frame_pipelined(inflight, depth);
     }
 
+    /// ENHANCEMENT ENH-AUTO: with `on`, the first run's measurement runs: a candidate's frames queue only their own pipeline
+    /// sets, not those of the light states one light away (`prewarm_family`: built for a race that will not run with them).
+    pub fn set_auto_probe(&mut self, on: bool) {
+        self.rec(Cmd::AutoProbe(on));
+    }
+
+    /// ENHANCEMENT ENH-AUTO: see `Core::auto_pipe_stats` (the default headless).
+    pub fn auto_pipe_stats(&mut self) -> crate::AutoPipeStats {
+        if self.headless {
+            return Default::default();
+        }
+        self.home().auto_pipe_stats()
+    }
+
     /// TEST GLUE (`--perf-bench`): see `Core::bench_pipelines_pending` (0 headless).
     pub fn bench_pipelines_pending(&mut self) -> usize {
         if self.headless {
@@ -913,5 +932,7 @@ impl Drop for Renderer {
                 let _ = h.join();
             }
         }
+        // PLATFORM GLUE (shader cache): the pipeline cache's last write
+        crate::shader_cache::close();
     }
 }

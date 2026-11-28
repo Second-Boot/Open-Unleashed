@@ -149,6 +149,7 @@ pub fn live_stats() -> LiveStats {
 /// One draw call of `tris` triangles (only counted while the panel is open).
 #[inline]
 pub(crate) fn count_draw(tris: u64) {
+    cpu_count("n draws", 1);
     if LIVE.load(Relaxed) {
         DRAWS.fetch_add(1, Relaxed);
         TRIS.fetch_add(tris, Relaxed);
@@ -208,6 +209,7 @@ fn slot(label: &'static str) -> Option<(&'static wgpu::QuerySet, u32, u32)> {
 
 /// What the passes recorded from now on are for (a suffix of their label): "" the main view.
 pub(crate) fn ctx(c: &'static str) {
+    cpu_ctx(c);
     if let Some(p) = PROF.get() && let Ok(mut s) = p.state.lock() {
         s.ctx = c;
     }
@@ -215,11 +217,13 @@ pub(crate) fn ctx(c: &'static str) {
 
 /// `timestamp_writes` for a render pass.
 pub(crate) fn rp(label: &'static str) -> Option<wgpu::RenderPassTimestampWrites<'static>> {
+    cpu_count("n render passes", 1);
     slot(label).map(|(q, b, e)| wgpu::RenderPassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b), end_of_pass_write_index: Some(e) })
 }
 
 /// ENHANCEMENT (the enhancements' compute passes): `timestamp_writes` for a compute pass.
 pub(crate) fn cp(label: &'static str) -> Option<wgpu::ComputePassTimestampWrites<'static>> {
+    cpu_count("n compute passes", 1);
     slot(label).map(|(q, b, e)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b), end_of_pass_write_index: Some(e) })
 }
 
@@ -426,7 +430,7 @@ pub(crate) fn marks_begin(device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
             period_ns: queue.get_timestamp_period() as f64,
             nop: {
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("bench mark"), source: wgpu::ShaderSource::Wgsl("@compute @workgroup_size(1) fn main() {}".into()) });
-                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("bench mark"), layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None })
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("bench mark"), layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: crate::shader_cache::pipeline_cache(device).as_ref() })
             },
             state: Mutex::new(MarkState::default()),
         }
@@ -535,13 +539,17 @@ pub(crate) fn mark(encoder: &mut wgpu::CommandEncoder, stage: Stage) {
 /// `encoder.finish()`, its CPU time added up while the marks are on.
 #[inline]
 pub(crate) fn finish(encoder: wgpu::CommandEncoder) -> wgpu::CommandBuffer {
-    if !MARKS_ON.load(Relaxed) {
-        return encoder.finish();
-    }
+    // TEST GLUE (CPU-FRAME): the time under its own name, outside the stages (a finisher thread's apart, `gpu::FrameCmds::hand_off`)
+    let t_cpu = cpu_on().then(cpu_clock_ns);
     let t = std::time::Instant::now();
     let cb = encoder.finish();
-    if let Some(m) = MARKS.get() && let Ok(mut s) = m.state.lock() {
+    if MARKS_ON.load(Relaxed) && let Some(m) = MARKS.get() && let Ok(mut s) = m.state.lock() {
         s.finish_ns += t.elapsed().as_nanos() as u64;
+    }
+    if let Some(t) = t_cpu {
+        let worker = std::thread::current().name().is_some_and(|n| n.starts_with("wgpu finish"));
+        cpu_add("", "", if worker { "wgpu finish (finisher threads)" } else { "wgpu finish" }, cpu_clock_ns().saturating_sub(t) as f64 / NS_PER_MS);
+        cpu_add("", "", "n command buffers", 1.0);
     }
     cb
 }
@@ -549,6 +557,8 @@ pub(crate) fn finish(encoder: wgpu::CommandEncoder) -> wgpu::CommandBuffer {
 /// `queue.submit(cbs)`; while the marks are on, between a segment's begin and end marks (and its CPU time added up).
 pub(crate) fn submit<I: IntoIterator<Item = wgpu::CommandBuffer>>(device: &wgpu::Device, queue: &wgpu::Queue, cbs: I) -> wgpu::SubmissionIndex {
     SUBMITS.fetch_add(1, Relaxed);
+    let _cpu = cpu_span("wgpu submit");
+    cpu_count("n submits", 1);
     if !MARKS_ON.load(Relaxed) {
         return queue.submit(cbs);
     }
@@ -649,4 +659,176 @@ pub(crate) fn bench_frame_end(device: &wgpu::Device, queue: &wgpu::Queue, t0: st
     out.gpu_ms = Some(total);
     out.stages = stages;
     out
+}
+
+/// TEST GLUE (not in the original) `NFS_CPU_FRAME=1` with `--perf-bench`: the CPU time of a frame's stages and its command counts
+/// (diagnostic only; off, a span or a count costs one atomic load). The bench turns it on for its throughput phase ([`cpu_set`]);
+/// every [`cpu_span`] adds its time under its name, every [`cpu_count`] its count, and [`cpu_take`] hands the frame's sums over.
+static CPU_ON: AtomicBool = AtomicBool::new(false);
+/// (the view context [`ctx`] set, the stage span open, the name, the sum)
+static CPU_ACC: Mutex<Vec<(&'static str, &'static str, &'static str, f64)>> = Mutex::new(Vec::new());
+/// (the view context, the innermost stage span open)
+static CPU_WHERE: Mutex<(&'static str, &'static str)> = Mutex::new(("", ""));
+
+/// TEST GLUE `NFS_CPU_FRAME`: the stage timers on or off.
+pub fn cpu_set(on: bool) {
+    CPU_ON.store(on, Relaxed);
+    if let Ok(mut a) = CPU_ACC.lock() {
+        a.clear();
+    }
+}
+
+/// TEST GLUE `NFS_CPU_FRAME`: whether the stage timers are on.
+#[inline]
+pub fn cpu_on() -> bool {
+    CPU_ON.load(Relaxed)
+}
+
+fn cpu_add(ctx: &'static str, stage: &'static str, name: &'static str, v: f64) {
+    // (the entry used last first, by address: a draw loop adds to one name thousands of times a frame)
+    static LAST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let same = |e: &(&'static str, &'static str, &'static str, f64)| std::ptr::eq(e.0, ctx) && std::ptr::eq(e.1, stage) && std::ptr::eq(e.2, name);
+    if let Ok(mut a) = CPU_ACC.lock() {
+        let last = LAST.load(Relaxed);
+        if let Some(e) = a.get_mut(last).filter(|e| same(e)) {
+            e.3 += v;
+            return;
+        }
+        match a.iter().position(|e| e.0 == ctx && e.1 == stage && e.2 == name) {
+            Some(i) => {
+                a[i].3 += v;
+                LAST.store(i, Relaxed);
+            }
+            None => {
+                a.push((ctx, stage, name, v));
+                LAST.store(a.len() - 1, Relaxed);
+            }
+        }
+    }
+}
+
+/// TEST GLUE `NFS_CPU_FRAME`: the view context the spans and counts from now on are for (as [`ctx`]).
+fn cpu_ctx(c: &'static str) {
+    if let Ok(mut w) = CPU_WHERE.lock() {
+        w.0 = c;
+    }
+}
+
+/// TEST GLUE `NFS_CPU_FRAME`: the calling thread's CPU time, ns (`CLOCK_THREAD_CPUTIME_ID`): a span counts the time its thread ran,
+/// not the time it waited for a core, so the stages read the same on a loaded machine. Elsewhere the wall clock.
+fn cpu_clock_ns() -> u64 {
+    #[cfg(unix)]
+    {
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: `ts` is a valid out-pointer for the call
+        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0 {
+            return ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64;
+        }
+    }
+    static T0: OnceLock<std::time::Instant> = OnceLock::new();
+    T0.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+}
+
+/// TEST GLUE `NFS_CPU_FRAME`: a timed stretch (its thread's CPU time, [`cpu_clock_ns`]), its milliseconds added under its name when it
+/// is dropped (the stage open before it is open again then).
+pub struct CpuSpan(Option<(&'static str, &'static str, u64)>);
+
+impl Drop for CpuSpan {
+    fn drop(&mut self) {
+        if let Some((name, outer, t0)) = self.0.take() {
+            let ms = cpu_clock_ns().saturating_sub(t0) as f64 / NS_PER_MS;
+            let ctx = CPU_WHERE.lock().map(|mut w| {
+                w.1 = outer;
+                w.0
+            });
+            cpu_add(ctx.unwrap_or(""), "", name, ms);
+        }
+    }
+}
+
+/// TEST GLUE `NFS_CPU_FRAME`: the wall-clock milliseconds since `t0` under `name`, outside the stages (a wait: no CPU time to count).
+pub(crate) fn cpu_wall(name: &'static str, t0: std::time::Instant) {
+    cpu_add("", "", name, elapsed_ms(t0));
+}
+
+/// TEST GLUE `NFS_CPU_FRAME`: start a timed stretch named `name` (nothing while the timers are off).
+#[inline]
+pub fn cpu_span(name: &'static str) -> CpuSpan {
+    CpuSpan(cpu_on().then(|| {
+        let outer = CPU_WHERE.lock().map(|mut w| std::mem::replace(&mut w.1, name)).unwrap_or("");
+        (name, outer, cpu_clock_ns())
+    }))
+}
+
+/// TEST GLUE `NFS_CPU_FRAME`: `k` more of the counted thing `name` (draw calls, state changes, bytes uploaded).
+#[inline]
+pub fn cpu_count(name: &'static str, k: u64) {
+    if cpu_on() {
+        let (ctx, stage) = CPU_WHERE.lock().map(|w| *w).unwrap_or(("", ""));
+        cpu_add(ctx, stage, name, k as f64);
+    }
+}
+
+/// TEST GLUE `NFS_CPU_FRAME`: the bench's throughput frames' sums ([`cpu_bench_frame_end`]), for [`cpu_bench_report`].
+static CPU_FRAMES: Mutex<Vec<Vec<(&'static str, &'static str, &'static str, f64)>>> = Mutex::new(Vec::new());
+/// TEST GLUE `NFS_CPU_FRAME`: the sums before the bench's first frame were logged.
+static CPU_PRE_DONE: AtomicBool = AtomicBool::new(false);
+
+fn cpu_line(rows: &[(&'static str, &'static str, &'static str, f64)]) -> String {
+    rows.iter()
+        .map(|(c, s, n, v)| {
+            let st = if s.is_empty() { String::new() } else { format!(" @{s}") };
+            format!("{n}{c}{st}={v:.3}")
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+/// TEST GLUE `NFS_CPU_FRAME`: a bench frame starts — the first time, what ran before the bench (the race's stills, the scene builds)
+/// is logged (`CPUFRAME pre`) and cleared.
+pub(crate) fn cpu_bench_frame_begin() {
+    if cpu_on() && !CPU_PRE_DONE.swap(true, Relaxed) {
+        tracing::info!("CPUFRAME pre {}", cpu_line(&cpu_take()));
+    }
+}
+
+/// TEST GLUE `NFS_CPU_FRAME`: a throughput frame of the bench ended: its sums are kept.
+pub(crate) fn cpu_bench_frame_end() {
+    if cpu_on() && let Ok(mut f) = CPU_FRAMES.lock() {
+        f.push(cpu_take());
+    }
+}
+
+/// TEST GLUE `NFS_CPU_FRAME`: the throughput phase is over: each name's median over its frames after the warm-up (the first sixth
+/// left out; a frame without the name counts 0) logged (`CPUFRAME frame`), the timers off.
+pub(crate) fn cpu_bench_report() {
+    if !cpu_on() {
+        return;
+    }
+    let frames = CPU_FRAMES.lock().map(|mut f| std::mem::take(&mut *f)).unwrap_or_default();
+    let frames = &frames[frames.len() / 6..];
+    let mut keys: Vec<(&'static str, &'static str, &'static str)> = Vec::new();
+    for f in frames {
+        for (c, s, n, _) in f {
+            if !keys.contains(&(c, s, n)) {
+                keys.push((c, s, n));
+            }
+        }
+    }
+    let rows: Vec<_> = keys
+        .iter()
+        .map(|&(c, s, n)| {
+            let mut v: Vec<f64> = frames.iter().map(|f| f.iter().filter(|e| e.0 == c && e.1 == s && e.2 == n).map(|e| e.3).sum()).collect();
+            v.sort_by(f64::total_cmp);
+            (c, s, n, v.get(v.len() / 2).copied().unwrap_or(0.0))
+        })
+        .collect();
+    tracing::info!("CPUFRAME frame frames={} {}", frames.len(), cpu_line(&rows));
+    cpu_set(false);
+}
+
+/// TEST GLUE `NFS_CPU_FRAME`: the sums since the last call (ms of the spans, the counts; view context, stage, name), in first-seen
+/// order; cleared.
+pub fn cpu_take() -> Vec<(&'static str, &'static str, &'static str, f64)> {
+    CPU_ACC.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default()
 }

@@ -52,7 +52,7 @@ impl SharpPipelines {
                 depth_stencil: depth,
                 multisample: Default::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::shader_cache::pipeline_cache(device).as_ref(),
             })
         };
         // the original's four (`Core::create_sprite_setup`)

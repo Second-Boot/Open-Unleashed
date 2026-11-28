@@ -140,7 +140,10 @@ impl Core {
             crate::prof::resolve(&mut e);
             crate::prof::finish(e)
         });
-        self.last_submit = Some(crate::prof::submit(&self.device, &self.queue, self.frame_cmds.done.drain(..).chain(last)));
+        // (PERF, CPU-FRAME: the parts closed earlier in order, those a finisher thread finished while this one was recorded or
+        // finished, `FrameCmds::hand_off`)
+        let cbs = self.frame_cmds.drain_with(last);
+        self.last_submit = Some(crate::prof::submit(&self.device, &self.queue, cbs));
         self.belt.recall();
         self.lens_map_staged();
     }
@@ -201,6 +204,7 @@ impl Core {
     /// of `r.count` consecutive objects (`first_instance` = the first object's index).
     pub(super) fn draw_run(&self, pass: &mut wgpu::RenderPass<'_>, st: &mut DrawState, r: &Run) {
         if st.pipeline != r.pipeline {
+            crate::prof::cpu_count("n set_pipeline (items)", 1);
             let set = match r.pipeline >> SET_SHIFT {
                 0 => &self.pipes.pipelines,
                 k => &self.pipes.vars[k - 1],
@@ -213,11 +217,14 @@ impl Core {
         let key = bind_key(m, point);
         if st.material != key {
             let bg = if point { m.bind_group_point.as_ref().unwrap_or(&m.bind_group) } else { &m.bind_group };
-            pass.set_bind_group(2, bg, &[]);
+            // (the material's group is the last, 3: `shader.wgsl`)
+            pass.set_bind_group(3, bg, &[]);
+            crate::prof::cpu_count("n set_bind_group (items)", 1);
             st.material = key;
         }
         if st.sky != r.sky {
-            pass.set_bind_group(3, self.sky_bgs[r.sky as usize].as_ref().expect("sky bind group made"), &[]);
+            pass.set_bind_group(2, self.sky_bgs[r.sky as usize].as_ref().expect("sky bind group made"), &[]);
+            crate::prof::cpu_count("n set_bind_group (items)", 1);
             st.sky = r.sky;
         }
         let mesh = &self.res.meshes[r.mesh as usize];
@@ -225,10 +232,12 @@ impl Core {
             // the whole buffer bound once per arena; the mesh is its range of indices and its first
             // vertex — the same vertices and indices as a bind of its own slices
             if st.vb != mesh.vb_serial {
+                crate::prof::cpu_count("n set_vertex/index_buffer (items)", 1);
                 pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
                 st.vb = mesh.vb_serial;
             }
             if st.ib != mesh.ib_serial {
+                crate::prof::cpu_count("n set_vertex/index_buffer (items)", 1);
                 pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                 st.ib = mesh.ib_serial;
             }
@@ -238,6 +247,7 @@ impl Core {
             return;
         }
         if st.mesh != r.mesh {
+            crate::prof::cpu_count("n set_vertex/index_buffer (items)", 2);
             mesh.bind(pass);
             st.mesh = r.mesh;
         }
@@ -262,6 +272,7 @@ impl Core {
             for (i, sp) in scene.sprites.iter().take(n_sprites).enumerate() {
                 verts[i * 6..i * 6 + 6].copy_from_slice(&sprite_quad(sp, aspect));
             }
+            crate::prof::cpu_count("n belt copies", 1);
             self.belt.write_buffer(encoder, &self.sprite_buf, 0, size).copy_from_slice(bytemuck::cast_slice(verts));
         }
         // ENHANCEMENT E53: the front end's sharp-sampling pipelines, made at the first front-end frame that asks for them
@@ -466,6 +477,7 @@ impl Core {
             globals.soft[3] = f.lamp_low as f32;
         }
         let size = wgpu::BufferSize::new(std::mem::size_of::<GlobalsUniform>() as u64).expect("globals size");
+        crate::prof::cpu_count("n belt copies", 1);
         self.belt.write_buffer(encoder, &self.globals_buf, 0, size).copy_from_slice(bytemuck::bytes_of(&globals));
     }
 
@@ -569,6 +581,7 @@ impl Core {
                 }
             }
         }
+        crate::prof::cpu_count("n belt copies", 1);
         self.belt.write_buffer(encoder, &self.object_buf, 0, size).copy_from_slice(bytemuck::cast_slice(objects));
         // TEST GLUE (E23-LOWRES, `NFS_TL_STATS=1`): how many track receivers went into the prepass, by stage
         if f.lamp_low > 0 && crate::dbg::flags().tl_stats {
@@ -787,7 +800,7 @@ impl Core {
         // flare's test and elements, the sprites and the tone map)
         let mut fold = None;
         if let Some(sh) = post.shafts {
-            let pass = self.shafts.get_or_insert_with(|| crate::shafts::ShaftsPass::new(&self.device, HDR_FORMAT));
+            let pass = self.shafts.get_or_insert_with(|| crate::shafts::ShaftsPass::new(&self.device, HDR_FORMAT, self.gpu_class == crate::GpuClass::Weak));
             // (`nearest`: the multisampled depth in place of the conversion not run, [`over_scene`] without the split pass's image)
             let at = over_scene(tg, overlay, if nearest { None } else { soft_view.as_ref() });
             fold = pass.draw(&mut self.belt, encoder, &sh, [camera.near, camera.far], &at, post.fold_shafts, nearest);
@@ -828,6 +841,7 @@ impl Core {
         // ENHANCEMENT E7: ... and for the float set when the target is the float image
         // ENHANCEMENT ENH-TEMPORAL: ... and for the temporal set (vector / mask targets) in a temporal main view
         // ENHANCEMENT ENH-COAT: the environment cube's prefiltered mips are brought up to date before any frame that reads them
+        let cpu = crate::prof::cpu_span("encode: bucket");
         let mut encoder = self.frame_cmds.take(&self.device);
         if !self.env.building {
             self.refl_prefilter(&mut encoder);
@@ -856,6 +870,8 @@ impl Core {
         // after the opaque stages: it multiplies the opaque colour, the blended stage comes after it
         let ao_level = if scene.ao && !self.modes.no_reflections && n > 0 { self.enhancements.level(crate::E14) } else { 0 };
         let split = soft_split || ao_level > 0;
+        drop(cpu);
+        let cpu = crate::prof::cpu_span("encode: mesh / texture writes");
         self.seal_arena();
         // ENHANCEMENT E49: an environment face's near-cars pass first keeps the face without them (`refl.rs`)
         if let (Some(layer), Some(c)) = (self.env.pre_copy.take(), self.env.cube.as_ref()) {
@@ -866,8 +882,11 @@ impl Core {
         // ENHANCEMENT ENH-TEMPORAL: the matrices into their buffer (the object pass's second binding)
         if let (Some(g), true) = (self.temporal_gpu.as_ref(), tcur.is_some()) {
             let size = wgpu::BufferSize::new(std::mem::size_of_val(self.motion.mats.as_slice()) as u64).expect("motion size");
+            crate::prof::cpu_count("n belt copies", 1);
             self.belt.write_buffer(&mut encoder, &g.motion_buf, 0, size).copy_from_slice(bytemuck::cast_slice(&self.motion.mats));
         }
+        drop(cpu);
+        let cpu = crate::prof::cpu_span("encode: lights + pipelines");
         let lights = Lights {
             // ENHANCEMENT E9: this frame's sun-shadow cascades (`None` = master's frame, no extra pass)
             csm: self.csm_frame(scene, camera, aspect),
@@ -897,6 +916,8 @@ impl Core {
                 self.lamp_low_sets = self.prewarm_lamp_low(ms.map_or(1, |m| m.samples), self.cur_hdr.is_some(), shut_low);
             }
         }
+        drop(cpu);
+        let cpu = crate::prof::cpu_span("encode: globals + objects");
         let vp = camera.view_projection_mirrored(aspect, scene.mirror);
         // ENHANCEMENT ENH-TEMPORAL: the main view's clip transform carries the sub-pixel jitter (`vp` stays the un-jittered one:
         // the vectors, the shadow fits, the lens flare's position); the passes that rebuild a position from the depth
@@ -950,6 +971,8 @@ impl Core {
         // TEST GLUE (`--perf-bench`): the stage marks of the frame (nothing is recorded without the bench)
         crate::prof::mark(&mut encoder, Stage::Uploads);
 
+        drop(cpu);
+        let cpu = crate::prof::cpu_span("encode: shadow passes");
         // ENHANCEMENT E9 / E15 / E47: the frame's casters, collected once for every shadow map that draws this frame
         let mut casters = std::mem::take(&mut scratch.casters);
         casters.clear();
@@ -968,7 +991,15 @@ impl Core {
         // ENHANCEMENT E43: the cars' contact shadow (SHADOW-REAL: its share against E9's sun shadow is split per pixel in the shader)
         self.contact_pass(&mut encoder, scene);
         crate::prof::mark(&mut encoder, Stage::ContactShadow);
+        // PERF (CPU-FRAME, picture identical): the main view's frame so far (the uploads, the shadow maps' passes) is finished on a
+        // finisher thread while this one records the main passes (`FrameCmds::hand_off`; the same submit, the same order)
+        let hand_off = self.frame_main && !self.env.building && n > 0;
+        if hand_off {
+            self.frame_cmds.hand_off(&self.device, &mut encoder, "frame (main passes)");
+        }
 
+        drop(cpu);
+        let cpu = crate::prof::cpu_span("encode: main passes");
         let n_sprites = self.upload_sprites(&mut encoder, scene, with_sprites, aspect, &mut scratch.sprites);
 
         let c = clear_color;
@@ -1022,6 +1053,12 @@ impl Core {
         // the split pass's blended half writes depth: one of its items has a blended material with depth writes (`device_states`,
         // the only blended pipelines that write it, `pipelines.rs`)
         let post = PostFlags { blended_depth: split && blended_zwrite, ..post };
+        // PERF (CPU-FRAME): ... and the main passes while this one records the passes over the scene
+        if hand_off {
+            self.frame_cmds.hand_off(&self.device, &mut encoder, "frame (scene passes)");
+        }
+        drop(cpu);
+        let _cpu = crate::prof::cpu_span("encode: scene post (shafts / haze / overlay / sprites)");
         let shafts_fold = self.scene_depth_passes(&mut encoder, post, tg, camera, overlay, soft_view);
         // The lens flare's test (0x460525): the block of the finished 3-D pass, before the flare's
         // own elements are laid over it

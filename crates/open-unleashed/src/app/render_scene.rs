@@ -309,6 +309,9 @@ impl App {
     }
 
     pub(crate) fn rebuild_scene(&mut self) {
+        // TEST GLUE (CPU-FRAME, `NFS_CPU_FRAME=1`): the scene build's CPU time
+        let _cpu = nfs_renderer::cpu_span("app: rebuild_scene");
+        nfs_renderer::cpu_count("calls rebuild_scene", 1);
         // PORT-DEVIATION D64: the pad button icons for the pad connected now (before any screen draws them)
         self.pad_icons_refresh();
         // **TEST GLUE** (PORT-DEVIATION D63) `NFS_RACE_PANEL`

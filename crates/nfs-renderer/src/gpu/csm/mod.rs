@@ -152,6 +152,8 @@ pub(super) struct CsmFrame {
     car_cascades: usize,
     /// the aspect the cascades were fitted with (E9-RECV: the readers' view slices, `recv.rs`)
     aspect: f32,
+    /// E9-LITE: the least radius of a scenery caster in the cascades past the first (0: every caster)
+    min_radius: f32,
 }
 
 impl CsmFrame {
@@ -220,7 +222,7 @@ impl CsmState {
                 }),
                 multisample: Default::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::shader_cache::pipeline_cache(device).as_ref(),
             })
         };
         let (pipe_opaque, pipe_cut) = (make("shadow opaque", false), make("shadow cut-out", true));
@@ -285,7 +287,7 @@ impl Core {
         // lifted to at least `MIN_ELEVATION` over the horizon, keeping its azimuth; the cars' shading keeps the original's.
         let orig = sun.direction.normalize();
         let shadow_dir = lift_elevation(orig);
-        let (size, splits) = level_config(self.enhancements.level(crate::E9));
+        let (size, splits, min_radius) = level_config(self.enhancements.level(crate::E9));
         // ENHANCEMENT E51: a sun frame of the race with E51 on has a cars-only layer per near cascade after the cascades' own; the
         // cars-only frame (CORSICA-SUN) keeps the near cascades only (E51's own reach: a car's shadow farther away is a few pixels),
         // and they are the cars-only layers themselves
@@ -316,7 +318,7 @@ impl Core {
             self.csm.map = Some(DepthArray::new(&self.device, "sun shadow map (ENHANCEMENT E9)", size, layers));
             self.rebuild_globals_bg();
         }
-        Some(CsmFrame { cascades, dir: shadow_dir, orig, gate, mode, car_layers, car_cascades, aspect })
+        Some(CsmFrame { cascades, dir: shadow_dir, orig, gate, mode, car_layers, car_cascades, aspect, min_radius })
     }
 
     /// An item the shadow passes draw: a car's opaque part (its own light's direction is the sun's),
@@ -427,7 +429,7 @@ impl Core {
             let rd = readers.as_ref().map(|r| &r[ci]);
             list.extend(
                 ours.iter()
-                    .filter(|k| (k.car || !cars_only || small) && c.reaches(axes, k) && rd.is_none_or(|r| r.reads(axes.0.dot(k.centre), axes.1.dot(k.centre), k.radius)))
+                    .filter(|k| (k.car || !cars_only || small) && (k.car || ci == 0 || k.radius >= frame.min_radius) && c.reaches(axes, k) && rd.is_none_or(|r| r.reads(axes.0.dot(k.centre), axes.1.dot(k.centre), k.radius)))
                     .map(|k| k.idx),
             );
             let map = self.csm.map.as_mut().expect("shadow map made");
@@ -518,7 +520,7 @@ mod tests {
     #[test]
     fn the_uniform_follows_the_frame() {
         let cascade = fit_focus(Vec3::new(1.0, 0.0, 2.0), 3.0, Vec3::new(0.0, -1.0, 0.2), 1024, 12.0);
-        let frame = |mode| CsmFrame { cascades: vec![cascade], dir: Vec3::new(0.0, -1.0, 0.0), orig: Vec3::new(0.1, -0.9, 0.0), gate: 0.75, mode, car_layers: CarLayers::None, car_cascades: 0, aspect: 1.0 };
+        let frame = |mode| CsmFrame { cascades: vec![cascade], dir: Vec3::new(0.0, -1.0, 0.0), orig: Vec3::new(0.1, -0.9, 0.0), gate: 0.75, mode, car_layers: CarLayers::None, car_cascades: 0, aspect: 1.0, min_radius: 0.0 };
         let none = crate::ShadowLights::NONE;
         let u = fill_uniform(&frame(ShadowMode::Moon { level: 2 }), &none);
         assert_eq!(u.dir, [0.0, -1.0, 0.0, 1.0], "the light and the cascade count");

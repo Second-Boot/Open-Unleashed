@@ -66,6 +66,7 @@ impl Core {
                 Cmd::TemporalCut => self.temporal_cut(),
                 Cmd::PrewarmPipelines => self.prewarm_pipelines(),
                 Cmd::ExactPipelines(on) => self.pipes.exact = on,
+                Cmd::AutoProbe(on) => self.set_auto_probe(on),
                 Cmd::ModeFrame(size) => {
                     if self.mode_frame != size {
                         tracing::info!(mode = ?size, "race mode: the 3D image at the mode's height (D11)");
@@ -192,6 +193,7 @@ impl Core {
         for w in &self.res.pending_writes {
             let size = wgpu::BufferSize::new(w.len as u64).expect("non-empty write");
             let m = &self.res.meshes[w.mesh as usize];
+            crate::prof::cpu_count("n belt copies", 1);
             self.belt.write_buffer(encoder, &m.vertex_buf, m.vertex_offset, size).copy_from_slice(&self.res.pending_bytes[w.start..w.start + w.len]);
         }
         self.res.pending_writes.clear();

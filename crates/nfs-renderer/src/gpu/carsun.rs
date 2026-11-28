@@ -117,7 +117,7 @@ impl CarSun {
             ],
         );
         let pl = gfx::pipeline_layout(device, "car sun", &[&layout]);
-        let pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("car sun"), layout: Some(&pl), module: &module, entry_point: Some("car_sun"), compilation_options: Default::default(), cache: None });
+        let pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("car sun"), layout: Some(&pl), module: &module, entry_point: Some("car_sun"), compilation_options: Default::default(), cache: crate::shader_cache::pipeline_cache(device).as_ref() });
         let make = |label, size: u64, usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
         Self {
             layout,
@@ -180,6 +180,7 @@ impl CarSun {
         std::mem::swap(&mut self.prev, &mut self.seen);
         if n > 0 {
             let size = wgpu::BufferSize::new(std::mem::size_of::<Params>() as u64).expect("car sun params size");
+            crate::prof::cpu_count("n belt copies", 1);
             belt.write_buffer(encoder, &self.params, 0, size).copy_from_slice(bytemuck::bytes_of(&u));
         }
         n

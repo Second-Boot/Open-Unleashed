@@ -45,9 +45,27 @@ pub(super) const FOCUS_FADE_START: f32 = 0.85;
 pub(super) const LEVEL_1: (u32, &[f32]) = (1024, &[40.0, 140.0, 400.0]);
 pub(super) const LEVEL_2: (u32, &[f32]) = (2048, &[25.0, 80.0, 220.0, 520.0]);
 
-/// The level's map size, cascade ends (view depth, m).
-pub(in crate::gpu) fn level_config(level: u8) -> (u32, &'static [f32]) {
-    if level == 1 { LEVEL_1 } else { LEVEL_2 }
+/// ENHANCEMENT E9 (E9-LITE): level 3, «light», the weak GPUs' sun shadows: one cascade of 1024² to 100 m of view depth (faded out
+/// from 60 m, `FADE_START`). APPROXIMATION, an enhancement's look: chosen by the cost on an Intel Iris Plus G1 and by stills
+/// (`RE/notes/ENHANCEMENTS.md` E9-LITE): there a second cascade cost as much as the first whatever its size (768² or 1024², 100 or
+/// 160 m: ~+2 ms), the caster cut nothing, so one layer is the level; the car's and the near roadside objects' shadows stay, the
+/// far ones (low's 140-400 m) are not drawn.
+pub(super) const LEVEL_LITE: (u32, &[f32]) = (1024, &[100.0]);
+/// ENHANCEMENT E9 (E9-LITE): level 3's least caster radius (m) in the cascades past the first; the cars always cast. 0: level 3 has
+/// one cascade (a cut of the small casters past the first saved nothing measurable on the iGPU; kept for `NFS_E9_LITE` trials).
+pub(super) const LITE_MIN_RADIUS: f32 = 0.0;
+
+/// The level's map size, cascade ends (view depth, m) and the least radius of a scenery caster in the cascades past the first.
+/// TEST GLUE `NFS_E9_LITE` replaces level 3's.
+pub(in crate::gpu) fn level_config(level: u8) -> (u32, &'static [f32], f32) {
+    match level {
+        1 => (LEVEL_1.0, LEVEL_1.1, 0.0),
+        crate::Enhancements::E9_LIGHT => match crate::dbg::flags().e9_lite {
+            Some(t) => (t.size, t.ends, t.min_radius),
+            None => (LEVEL_LITE.0, LEVEL_LITE.1, LITE_MIN_RADIUS),
+        },
+        _ => (LEVEL_2.0, LEVEL_2.1, 0.0),
+    }
 }
 
 /// ENHANCEMENT E9: which light a frame's cascades are drawn for, and how (see the module doc).
@@ -185,6 +203,19 @@ pub(in crate::gpu) enum CarLayers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// E9-LITE: the levels' maps (1 low, 2 high as before; 3 light: smaller and fewer, and it fits in the shader's arrays)
+    #[test]
+    fn the_levels_maps() {
+        assert_eq!(level_config(1), (1024, &[40.0, 140.0, 400.0][..], 0.0));
+        assert_eq!(level_config(2), (2048, &[25.0, 80.0, 220.0, 520.0][..], 0.0));
+        if crate::dbg::flags().e9_lite.is_none() {
+            let (size, ends, min_r) = level_config(crate::Enhancements::E9_LIGHT);
+            assert_eq!((size, ends, min_r), (LEVEL_LITE.0, LEVEL_LITE.1, LITE_MIN_RADIUS));
+            assert!(size <= LEVEL_1.0 && ends.len() < LEVEL_1.1.len() && ends.len() <= MAX_CASCADES);
+            assert!(ends.windows(2).all(|w| w[0] < w[1]));
+        }
+    }
 
     /// SHADOW-FLOOR: the darkness held to the bake's ambient share; no bake light, no floor
     #[test]

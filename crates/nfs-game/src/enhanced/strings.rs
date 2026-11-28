@@ -123,8 +123,10 @@ pub fn level_ids(i: usize) -> &'static [u32] {
             .enumerate()
             .map(|(i, e)| {
                 let id = |l: usize| STR_LEVEL + (i * MAX_ENHANCEMENT_LEVELS + l) as u32;
-                // ENHANCEMENT ENH-UPSCALER: the upscaler row lists the backends this platform has (no MetalFX off macOS)
-                if i == nfs_renderer::E38.0 as usize { nfs_renderer::upscaler_choices().iter().map(|&l| id(l as usize)).collect() } else { (0..e.levels.len()).map(id).collect() }
+                // ENHANCEMENT ENH-UPSCALER: the upscaler row lists the backends this platform has (no MetalFX off macOS); E9-LITE: the
+                // sun shadows list «light» (stored 3) before «low»
+                debug_assert!(nfs_renderer::combo_levels(i).len() <= e.levels.len());
+                nfs_renderer::combo_levels(i).iter().map(|&l| id(l as usize)).collect()
             })
             .collect()
     });
@@ -237,9 +239,9 @@ pub fn with_extras(mut s: Strings) -> Strings {
         put(STR_NAME + i as u32, e.name[0], e.name[1]);
         put(STR_HELP + i as u32, e.help[0], e.help[1]);
         // the row's captions follow `level_ids` (the upscaler row lists only this platform's backends: off macOS it has
-        // no MetalFX, so its k-th id is the level `upscaler_choices()[k]`, not `k` — iterating `e.levels` overran it there)
+        // no MetalFX, so its k-th id is the level `combo_levels(i)[k]`, not `k` — iterating `e.levels` overran it there)
         for (k, &id) in level_ids(i).iter().enumerate() {
-            let l = if i == nfs_renderer::E38.0 as usize { nfs_renderer::upscaler_choices()[k] as usize } else { k };
+            let l = nfs_renderer::combo_levels(i)[k] as usize;
             put(id, e.levels[l][0], e.levels[l][1]);
         }
     }

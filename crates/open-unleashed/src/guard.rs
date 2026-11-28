@@ -44,9 +44,25 @@ fn dir() -> PathBuf {
         .unwrap_or_else(nfs_assets::platform::data_dir)
 }
 
+/// PLATFORM GLUE (shader cache): `shader-cache` in the port's data directory (inside `NFS5_SAVE_DIR` when that is set, as
+/// `enhancements.json` is: a scripted run never touches the player's); `NFS_SHADER_CACHE_DIR` names another folder,
+/// `NFS_SHADER_CACHE=0` turns the cache off.
+fn shader_cache_dir() -> Option<PathBuf> {
+    if std::env::var_os("NFS_SHADER_CACHE").is_some_and(|v| v == "0") {
+        tracing::info!("NFS_SHADER_CACHE=0: no shader cache");
+        return None;
+    }
+    let dir = std::env::var_os("NFS_SHADER_CACHE_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| nfs_game::config::save_root().join("shader-cache"));
+    tracing::info!(dir = %dir.display(), "shader cache");
+    Some(dir)
+}
+
 /// Called once at start-up, before any GPU work and before other threads exist. Sets up the plain-device environment
 /// when the run is in safe mode.
 pub fn begin() {
+    // PLATFORM GLUE (shader cache, `RE/notes/shader-cache.md`): the renderer's folder for the pipelines / compiled shaders kept between
+    // starts, set before the device is made (every windowed start, scripted or not)
+    nfs_renderer::set_shader_cache_dir(shader_cache_dir());
     if !enabled() {
         return;
     }

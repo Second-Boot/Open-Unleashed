@@ -42,6 +42,8 @@ impl App {
     /// `[0x627F43] & 0x10`; 0xFF77BBFF, the view's constructor colour, only without a `.bin`).
     pub(crate) fn render_mirror(&mut self) {
         let Some(cam) = self.refl.rear_mirror else { return };
+        // TEST GLUE (CPU-FRAME, `NFS_CPU_FRAME=1`): the mirror's CPU time
+        let _cpu = nfs_renderer::cpu_span("app: mirror");
         // **The reflection** (PA-MIRROR): the camera build 0x464F80 ends (0x46537B…0x4653A8) with `al = ([0x65742C] != 0)`,
         // inverted for the view type 1 (`cmp ecx, 1; sete`, 0x46538D…0x465394), and when it holds negates the first row of
         // the camera's 3×3 (`+0xC`, `+0x10`, `+0x14`, 0x46539B…0x4653AB): a reflection of the screen's x, before the

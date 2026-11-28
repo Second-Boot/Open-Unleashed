@@ -64,7 +64,8 @@ impl App {
         if i == nfs_renderer::E33.0 as usize {
             return Some(if self.enh_edr_available() { ((p.level(nfs_renderer::E33) as usize).min(1), &ids[..2]) } else { (0, &ids[2..3]) });
         }
-        Some((p.shown_level(EnhancementSwitch(i as u8)) as usize, ids))
+        // (E9-LITE: the row's place of the level, `combo_levels`: the sun shadows list «light», stored 3, first)
+        Some((nfs_renderer::level_rank(EnhancementSwitch(i as u8), p.shown_level(EnhancementSwitch(i as u8))), ids))
     }
 
     /// ENH-VIEW: the player's own set — the one the original-look view keeps aside, else the one on the screen.
@@ -135,8 +136,11 @@ impl App {
             }
             n = 2;
         }
+        // (E9-LITE: the step moves along the combo's order, `combo_levels`, not the stored numbers)
+        let order = nfs_renderer::combo_levels(i);
+        let n = n.min(order.len() as i32);
         let mut e = p;
-        e.set_level(s, (p.level(s) as i32 + delta).rem_euclid(n) as u8);
+        e.set_level(s, order[(nfs_renderer::level_rank(s, p.level(s)) as i32 + delta).rem_euclid(n) as usize]);
         self.enh_apply(e);
         true
     }

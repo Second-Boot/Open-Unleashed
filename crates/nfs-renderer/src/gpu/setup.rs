@@ -58,6 +58,8 @@ impl Core {
     /// can do (E1's sample counts, E7's float target, E33's extended range).
     pub(super) fn create_device(window: Arc<Window>) -> Result<DeviceSetup> {
         let size = window.inner_size();
+        // PLATFORM GLUE (shader cache): the Direct3D 12 compiled-shader folder, before any device exists
+        crate::shader_cache::before_instance();
         // PLATFORM GLUE: the graphics API. Vulkan / Metal / Direct3D 12 first; OpenGL (EGL / WGL) only when none of
         // them gives an adapter for this window (a machine without a Vulkan driver). `WGPU_BACKEND` (wgpu's own
         // variable, e.g. `gl` or `vulkan`) picks the API instead, for testing the fallback.
@@ -176,7 +178,9 @@ impl Core {
             // feature to be reported); it changes nothing a draw does. ENHANCEMENT E41: `TEXTURE_COMPRESSION_BC` (Metal on Apple Silicon and
             // Intel Macs, Vulkan / Direct3D 12 on desktop GPUs report it) lets the HD pack's BC7 textures upload as they are; without it the
             // game decodes them on the CPU
-            required_features: if minimal_profile { wgpu::Features::empty() } else { (adapter.features() & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM | wgpu::Features::FLOAT32_FILTERABLE | wgpu::Features::CLEAR_TEXTURE)) | if adapter.get_info().backend == wgpu::Backend::Vulkan && crate::dbg::flags().fsr_passthrough { adapter.features() & wgpu::Features::PASSTHROUGH_SHADERS } else { wgpu::Features::empty() } | if crate::prof::request_timestamps() { adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::VULKAN_GOOGLE_DISPLAY_TIMING) } else { wgpu::Features::empty() } },
+            required_features: if minimal_profile { wgpu::Features::empty() } else { (adapter.features() & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM | wgpu::Features::FLOAT32_FILTERABLE | wgpu::Features::CLEAR_TEXTURE)) | if adapter.get_info().backend == wgpu::Backend::Vulkan && crate::dbg::flags().fsr_passthrough { adapter.features() & wgpu::Features::PASSTHROUGH_SHADERS } else { wgpu::Features::empty() } | if crate::prof::request_timestamps() { adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::VULKAN_GOOGLE_DISPLAY_TIMING) } else { wgpu::Features::empty() } | crate::shader_cache::features(&adapter) },
+            // PLATFORM GLUE (shader cache): `PIPELINE_CACHE` (Vulkan, when the cache is on) only lets pipelines be built from a
+            // cache; it changes nothing a pipeline does
             // ENHANCEMENT E37: FSR 3.1 also takes `TEXTURE_FORMAT_16BIT_NORM` (its Lanczos LUT is `R16Snorm`) and `FLOAT32_FILTERABLE`
             // (its `R32Float` / `Rg32Float` images are bound filterable) and `CLEAR_TEXTURE` (the history is cleared on a reset), asked for when the adapter has them: they change nothing a draw does.
             // Its SPD passes bind 8 storage images in one stage (wgpu's default is 4) and its
@@ -197,6 +201,8 @@ impl Core {
         // A GPU error never stops the game: wgpu's default for an error no scope caught is a panic, which closes a GUI release silently.
         device.on_uncaptured_error(Arc::new(gpu_error));
         device.set_device_lost_callback(|reason, msg| tracing::error!(?reason, "wgpu device lost: {msg}"));
+        // PLATFORM GLUE (shader cache): the Vulkan pipeline cache from the earlier starts
+        crate::shader_cache::open(&device, &adapter);
         // TEST GLUE `NFS_TEST_GPU_ERROR=1`: one invalid resource, to see the handler log it (and, on the enhanced game, every enhancement fall back)
         if crate::dbg::flags().test_gpu_error {
             let _ = device.create_texture(&wgpu::TextureDescriptor { label: Some("test glue: invalid"), size: wgpu::Extent3d { width: 0, height: 0, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] });

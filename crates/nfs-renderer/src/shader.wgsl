@@ -396,12 +396,15 @@ var<private> object: Object;
 // Only the `_t` fragment entry points read it; the temporal pipeline layout is the one that has the binding.
 @group(1) @binding(1) var<storage, read> reproj: array<mat4x4<f32>>;
 
-@group(2) @binding(0) var t_diffuse: texture_2d<f32>;
-@group(2) @binding(1) var s_diffuse: sampler;
-@group(2) @binding(2) var t_env: texture_2d<f32>;
-@group(2) @binding(3) var s_env: sampler;
+// PERF (CPU-FRAME, picture identical): the material is the last group (3) and the sky map the one before it (2): a change of a
+// bind group makes wgpu bind it and every group after it again at the next draw, and the material changes from draw to draw
+// far more often than the sky map (with the material at 2, each of its changes bound the sky map again too)
+@group(3) @binding(0) var t_diffuse: texture_2d<f32>;
+@group(3) @binding(1) var s_diffuse: sampler;
+@group(3) @binding(2) var t_env: texture_2d<f32>;
+@group(3) @binding(3) var s_env: sampler;
 // the car's section map for `R3DSkyMapTextureLayer` (`[0x6115CC]+0xD0 + 4·bucket`)
-@group(3) @binding(0) var t_sky: texture_2d<f32>;
+@group(2) @binding(0) var t_sky: texture_2d<f32>;
 
 // 0x452A50, the police beacon: the same `nght` map through the car's spinning frame — `c = z·3.5`
 // ([0x5CEC6C]) kept strictly inside −127…127, `s = x·3.5` inside −63…63, and the row folded by its

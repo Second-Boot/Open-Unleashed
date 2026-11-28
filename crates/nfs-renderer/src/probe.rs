@@ -70,7 +70,7 @@ impl Probe {
         );
         let pl = gfx::pipeline_layout(device, "probe", &[&layout]);
         let pipe = |entry: &str| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: Some(&pl), module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache: None })
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: Some(&pl), module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache: crate::shader_cache::pipeline_cache(device).as_ref() })
         };
         let (pipe_partial, pipe_final) = (pipe("sh_partial"), pipe("sh_final"));
         let make = |label, size: u64, usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });

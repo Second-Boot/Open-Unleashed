@@ -81,10 +81,10 @@ pub const REGISTRY: &[Entry] = &[
         token: "E9",
         name: ["sun shadows", "тени от солнца"],
         help: [
-            "cars and roadside objects cast shadows from the sun (cascaded shadow maps); the car's blob shadow stays. In snowfall and rain the shadows fade with the track's own snow / rain amount (an overcast sky has no direct sun); the tracks whose data gives no sun direction (Foothills, Autobahn) have none",
-            "машины и придорожные объекты отбрасывают тени от солнца; пятно под машиной остаётся. В снегопад и дождь тени слабеют по количеству снега / дождя из данных трассы (под сплошными тучами прямого солнца нет); на трассах, где данные не дают направления солнца (Предгорья, Автобан), их нет",
+            "cars and roadside objects cast shadows from the sun (cascaded shadow maps); the car's blob shadow stays. In snowfall and rain the shadows fade with the track's own snow / rain amount (an overcast sky has no direct sun); the tracks whose data gives no sun direction (Foothills, Autobahn) have none. 'light' is for integrated GPUs: one near cascade, so the shadows end about 100 m ahead (the far roadside shadows are not drawn)",
+            "машины и придорожные объекты отбрасывают тени от солнца; пятно под машиной остаётся. В снегопад и дождь тени слабеют по количеству снега / дождя из данных трассы (под сплошными тучами прямого солнца нет); на трассах, где данные не дают направления солнца (Предгорья, Автобан), их нет. «легко» - для встроенных видеокарт: один ближний каскад, поэтому тени кончаются примерно в 100 м впереди (дальних придорожных теней нет)",
         ],
-        levels: &[["off", "выкл"], ["low (1024, 3 cascades)", "низко (1024, 3 каскада)"], ["high (2048, 4 cascades)", "высоко (2048, 4 каскада)"]],
+        levels: &[["off", "выкл"], ["low (1024, 3 cascades)", "низко (1024, 3 каскада)"], ["high (2048, 4 cascades)", "высоко (2048, 4 каскада)"], ["light (1024, 1 cascade)", "легко (1024, 1 каскад)"]],
         default_level: 1,
         platforms: Platforms::All,
     },

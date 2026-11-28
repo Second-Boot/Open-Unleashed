@@ -97,9 +97,11 @@ fn the_real_lite_preset_is_valid_and_parses() {
     }
     let lite = Enhancements::lite();
     assert!(lite.any_on() && lite != Enhancements::all());
-    // no entry above its default level in the light preset (light = less than the defaults)
+    // no entry above its default level in the light preset (light = less than the defaults; E9-LITE: by the levels' order of value,
+    // `level_rank`: E9's «light», stored 3, is below its default «low»)
     for (i, e) in REGISTRY.iter().enumerate() {
-        assert!(lite.levels()[i] <= e.default_level.max(1), "{}", e.token);
+        let sw = Switch(i as u8);
+        assert!(level_rank(sw, lite.levels()[i]) <= level_rank(sw, e.default_level.max(1)), "{}", e.token);
     }
     let mut unk = Vec::new();
     assert_eq!(Enhancements::parse_override("lite", &mut unk), Some(lite));
@@ -378,6 +380,34 @@ fn upscaler_choices_per_platform() {
     let c = upscaler_choices();
     assert_eq!(c.contains(&UP_METALFX), cfg!(target_os = "macos"));
     assert!(c.contains(&UP_FSR) && c[0] == UP_OFF);
+}
+
+/// E9-LITE: every combo lists each stored level of its entry once (the upscaler row: this platform's backends), off first; the sun
+/// shadows list «light» (stored 3, after the levels of before) between off and low, and the ranks follow that order.
+#[test]
+fn the_combos_list_every_level_once_cheapest_first() {
+    for (i, e) in REGISTRY.iter().enumerate() {
+        let c = combo_levels(i);
+        assert_eq!(c[0], 0, "{}", e.token);
+        if i == E38.0 as usize {
+            assert_eq!(c, upscaler_choices());
+            continue;
+        }
+        let mut sorted = c.to_vec();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..e.levels.len() as u8).collect::<Vec<_>>(), "{}", e.token);
+    }
+    assert_eq!(combo_levels(E9.0 as usize), [0, Enhancements::E9_LIGHT, 1, 2]);
+    assert!(REGISTRY[E9.0 as usize].levels[Enhancements::E9_LIGHT as usize][0].starts_with("light"));
+    let r = |l| level_rank(E9, l);
+    assert!(r(0) < r(Enhancements::E9_LIGHT) && r(Enhancements::E9_LIGHT) < r(1) && r(1) < r(2));
+    // the stored numbers of before keep their meaning
+    assert!(REGISTRY[E9.0 as usize].levels[1][0].starts_with("low") && REGISTRY[E9.0 as usize].levels[2][0].starts_with("high"));
+    let mut unk = Vec::new();
+    assert_eq!(Enhancements::parse_override("E9=3", &mut unk).unwrap().level(E9), Enhancements::E9_LIGHT);
+    assert!(unk.is_empty());
+    // an entry with plain levels ranks by its number
+    assert_eq!((0..4).map(|l| level_rank(E1, l)).collect::<Vec<_>>(), [0, 1, 2, 3]);
 }
 
 /// the level maps give the values the renderer's and the app's selectors had inline, for every level

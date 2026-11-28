@@ -92,10 +92,25 @@ pub(crate) struct Flags {
     pub e13_part: E13Part,
     /// TEST GLUE `NFS_E36_PART=<parts>` (ENHANCEMENT E36, E36-FOLD A/B and attribution), [`E36Part`]
     pub e36_part: E36Part,
+    /// TEST GLUE `NFS_IGC=<parts>` (IGPU-CHEAP A/B: the paths before it), [`IgcPart`]
+    pub igc: IgcPart,
     /// TEST GLUE `NFS_E9_RECV=<parts>` (ENHANCEMENT E9, E9-RECV A/B and attribution), [`E9Recv`]
     pub e9_recv: E9Recv,
     /// TEST GLUE `NFS_E9_RECV_STATS=1` (ENHANCEMENT E9, E9-RECV): the casters per cascade pass logged every 60 frames
     pub e9_recv_stats: bool,
+    /// TEST GLUE `NFS_E9_LITE=<size>:<end>,<end>...[:min<r>]` (ENHANCEMENT E9, E9-LITE candidates): level 3's map size, cascade
+    /// ends (m of view depth) and the least caster radius (m) of the cascades past the first (cars always cast), [`E9Lite`]
+    pub e9_lite: Option<E9Lite>,
+    /// TEST GLUE `NFS_CPU_FRAME=1` (CPU-FRAME, with `--perf-bench`): the CPU time of the frame's stages and its command counts
+    /// logged (`prof::cpu_span`), on from the start
+    pub cpu_frame: bool,
+    /// TEST GLUE `NFS_SHADOW_ORDER=items` (CPU-FRAME A/B): the shadow passes draw their casters in the items' order, as before the
+    /// grouping by state (`Core::draw_shadow_casters`)
+    pub shadow_items_order: bool,
+    /// TEST GLUE `NFS_PAR_FINISH=1` (CPU-FRAME A/B): the finisher threads (`gpu::Finisher`); off by default, every command buffer
+    /// is finished on the thread that recorded it (`gpu::FrameCmds::hand_off`): on the 8-vCPU Windows VM they made the frame
+    /// 1.5-4 ms slower on Vulkan and DX12 (RE/notes/cpu-frame.md)
+    pub par_finish_on: bool,
     /// ENHANCEMENT E9 (E9-FOLVAR): the lean receiver variant, on by default; TEST GLUE `NFS_E9_FOLVAR=<parts>` (`0` the path before it,
     /// and the attribution), [`E9FolVar`]
     pub e9_folvar: E9FolVar,
@@ -293,6 +308,27 @@ impl E9Recv {
     }
 }
 
+/// TEST GLUE `NFS_E9_LITE` (E9-LITE): a candidate for E9's level 3 (`gpu/csm/mode.rs` `LEVEL_LITE`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct E9Lite {
+    pub size: u32,
+    pub ends: &'static [f32],
+    pub min_radius: f32,
+}
+
+impl E9Lite {
+    fn parse(v: &str) -> Option<Self> {
+        let mut it = v.split(':').map(str::trim);
+        let size = it.next()?.parse::<u32>().ok().filter(|s| (64..=4096).contains(s))?;
+        let ends: Vec<f32> = it.next()?.split(',').filter_map(|e| e.trim().parse().ok()).collect();
+        if ends.is_empty() || ends.len() > 4 {
+            return None;
+        }
+        let min_radius = it.next().and_then(|m| m.strip_prefix("min")).and_then(|m| m.parse().ok()).unwrap_or(0.0);
+        Some(Self { size, ends: Vec::leak(ends), min_radius })
+    }
+}
+
 /// TEST GLUE `NFS_E36_PART=<comma-separated parts>` (ENHANCEMENT E36, E36-FOLD): `old` = the path before E36-FOLD (the second depth
 /// conversion run for the haze and read by it, the composite's depth read at every pixel); `conv` = the new path with the second
 /// conversion still run and read by the haze; `noskip` = the new path with the composite's depth read at every pixel (no skip of the
@@ -332,6 +368,26 @@ pub(crate) struct E13Part {
     pub noconv: bool,
 }
 
+/// TEST GLUE `NFS_IGC=<parts>` (IGPU-CHEAP, the A/B of its changes; unset = the new paths): `smask` = the light shafts' mask of a
+/// multisampled depth made by the shader from the depth's samples (E13-RESOLVE's pass) on a weak GPU too, `zmask` = by the depth
+/// test on any GPU,
+/// `half` = the shafts' rays at half size on a weak GPU too (`shafts::rays_div`), `quarter` = at quarter size from the weak GPU's
+/// size on any GPU (`zmask,quarter`: the weak GPU's path, to see its picture on another machine).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct IgcPart {
+    pub smask: bool,
+    pub zmask: bool,
+    pub half: bool,
+    pub quarter: bool,
+}
+
+impl IgcPart {
+    fn parse(v: &str) -> Self {
+        let has = |t: &str| v.split(',').any(|p| p.trim() == t);
+        Self { smask: has("smask"), zmask: has("zmask"), half: has("half"), quarter: has("quarter") }
+    }
+}
+
 impl E13Part {
     fn parse(v: &str) -> Self {
         let has = |t: &str| v.split(',').any(|p| p.trim() == t);
@@ -366,8 +422,13 @@ impl Flags {
             lamp_low: std::env::var("NFS_E23_LOWRES").map(|v| LampLow::parse(&v)).unwrap_or(LampLow::DEFAULT),
             e13_part: std::env::var("NFS_E13_PART").map(|v| E13Part::parse(&v)).unwrap_or_default(),
             e36_part: std::env::var("NFS_E36_PART").map(|v| E36Part::parse(&v)).unwrap_or_default(),
+            igc: std::env::var("NFS_IGC").map(|v| IgcPart::parse(&v)).unwrap_or_default(),
             e9_recv: std::env::var("NFS_E9_RECV").map(|v| E9Recv::parse(&v)).unwrap_or_default(),
             e9_recv_stats: std::env::var("NFS_E9_RECV_STATS").is_ok_and(|v| v.trim() == "1"),
+            e9_lite: std::env::var("NFS_E9_LITE").ok().and_then(|v| E9Lite::parse(&v)),
+            cpu_frame: std::env::var("NFS_CPU_FRAME").is_ok_and(|v| matches!(v.trim(), "1" | "2")),
+            shadow_items_order: std::env::var("NFS_SHADOW_ORDER").is_ok_and(|v| v.trim() == "items"),
+            par_finish_on: std::env::var("NFS_PAR_FINISH").is_ok_and(|v| v.trim() == "1"),
             e9_folvar: std::env::var("NFS_E9_FOLVAR").map(|v| E9FolVar::parse(&v)).unwrap_or(E9FolVar::DEFAULT),
             e8_cut: std::env::var("NFS_E8_CUT").map(|v| E8Cut::parse(&v)).unwrap_or_default(),
         }
@@ -414,5 +475,12 @@ static FLAGS: OnceLock<Flags> = OnceLock::new();
 
 /// The process-wide snapshot (taken on the first call).
 pub(crate) fn flags() -> &'static Flags {
-    FLAGS.get_or_init(Flags::from_env)
+    FLAGS.get_or_init(|| {
+        let f = Flags::from_env();
+        // TEST GLUE (CPU-FRAME): the stage timers run from the first frame on
+        if f.cpu_frame {
+            crate::prof::cpu_set(true);
+        }
+        f
+    })
 }

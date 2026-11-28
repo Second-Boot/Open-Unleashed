@@ -216,6 +216,14 @@ impl App {
     /// Draws this frame's faces of the environment map and says whether the main scene takes it
     /// (`Scene::refl`). Called after the mirror pass, before the main view is rendered.
     pub(crate) fn render_reflections(&mut self) {
+        // TEST GLUE (CPU-FRAME) `NFS_CPU_FRAME=2`: the timers of `NFS_CPU_FRAME=1`, and every bench frame (`--perf-bench`, which draws a
+        // frozen scene) also builds the scene again, as a window frame does (`draw_frame`), so its CPU time is measured per frame
+        static REBUILD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *REBUILD.get_or_init(|| std::env::var("NFS_CPU_FRAME").is_ok_and(|v| v.trim() == "2")) && nfs_renderer::cpu_on() {
+            self.rebuild_scene();
+        }
+        // TEST GLUE (CPU-FRAME, `NFS_CPU_FRAME=1`): the environment faces' CPU time (the walk and the renderer's)
+        let _cpu = nfs_renderer::cpu_span("app: env faces (E8)");
         self.scene.refl = 0.0;
         // ENHANCEMENT ENH-FE3D: the front end's scene takes the weight its own map was made for (`fe_enh.rs`)
         if self.vehicle.is_none() {

@@ -15,6 +15,31 @@ pub fn upscaler_choices() -> &'static [u8] {
     if cfg!(target_os = "macos") { &[UP_OFF, UP_METALFX, UP_FSR] } else { &[UP_OFF, UP_FSR] }
 }
 
+/// ENHANCEMENT E9 (E9-LITE): the stored levels of the sun shadows in the combo's order, cheapest first: off / light / low / high.
+/// «light» came last (level 3), so the stored numbers of before (1 low, 2 high, in `enhancements.json` and `NFS_ENH=E9=<n>`) keep
+/// their meaning; only the menu lists it between off and low.
+pub const E9_ORDER: &[u8] = &[0, 3, 1, 2];
+
+/// The stored levels of registry entry `i` in the combo's order: its levels in number order, except the upscaler choice (this
+/// platform's backends, [`upscaler_choices`]) and E9 ([`E9_ORDER`]).
+pub fn combo_levels(i: usize) -> &'static [u8] {
+    const PLAIN: [u8; super::MAX_LEVELS] = [0, 1, 2, 3, 4, 5, 6, 7];
+    if i == super::E38.0 as usize {
+        return upscaler_choices();
+    }
+    if i == super::E9.0 as usize {
+        return E9_ORDER;
+    }
+    let n = super::REGISTRY.get(i).map_or(0, |e| e.levels.len()).min(PLAIN.len());
+    &PLAIN[..n]
+}
+
+/// The place of `level` in [`combo_levels`] of `sw`: the levels' order of value (cost), which the ENH-AUTO steps raise by; a level
+/// not listed is its own number.
+pub fn level_rank(sw: super::Switch, level: u8) -> usize {
+    combo_levels(sw.0 as usize).iter().position(|&l| l == level).unwrap_or(level as usize)
+}
+
 /// MetalFX's mode, the first of its two rows: E34 levels 1..=4 are the temporal scaler, 5..=7 the spatial («простой») one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MfxMode {

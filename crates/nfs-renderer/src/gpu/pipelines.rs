@@ -244,7 +244,7 @@ fn build_mesh_pipelines_on(device: &wgpu::Device, shader: &wgpu::ShaderModule, p
             // variants (`a2c`) turn the alpha into coverage
             multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: a2c },
             multiview_mask: None,
-            cache: None,
+            cache: crate::shader_cache::pipeline_cache(device).as_ref(),
         })
     };
     // (the pipelines compile independently: built on worker threads, kept in the set's order)
@@ -406,6 +406,10 @@ fn builder_thread(shared: Shared, tx: std::sync::mpsc::Sender<BuiltSet>) {
         if tx.send(BuiltSet { spec: s, module, set, ms: crate::prof::elapsed_ms(t0) as f32 }).is_err() {
             return;
         }
+        // PLATFORM GLUE (shader cache): with no set left to build, the pipeline cache is written (when it grew)
+        if shared.0.lock().is_ok_and(|q| q.jobs.is_empty() && !q.closed) {
+            crate::shader_cache::save();
+        }
     }
 }
 
@@ -434,6 +438,22 @@ impl SetBuilder {
             }
         }
         cv.notify_one();
+    }
+
+    /// ENHANCEMENT ENH-AUTO: drop the queued prewarmed sets (not the one being built, not those a frame wants); their keys.
+    fn drop_prewarm(&mut self) -> Vec<u64> {
+        let Ok(mut q) = self.shared.0.lock() else { return Vec::new() };
+        let mut dropped = Vec::new();
+        q.jobs.retain(|j| {
+            if !j.need {
+                dropped.push(j.spec.key());
+            }
+            j.need
+        });
+        for k in &dropped {
+            self.queued.remove(k);
+        }
+        dropped
     }
 
     /// Move a queued set to the front of the queue (nothing when it is being built already).
@@ -502,6 +522,7 @@ impl Core {
             *c = if self.pipes.sets.contains_key(&want.key()) {
                 want.key()
             } else {
+                self.pipes.stats.stand_ins += 1;
                 self.queue_set(want, true);
                 superset_of(self.pipes.sets.keys().copied(), want, fam).unwrap_or(full.key())
             };
@@ -561,6 +582,28 @@ impl Core {
         self.pipes.builder.queued.len()
     }
 
+    /// ENHANCEMENT ENH-AUTO: the first run's measurement starts (`on`) or ends. While it runs, a candidate's frames queue only
+    /// their own sets (no prewarm, [`Self::prewarm_family`]), and what is queued for prewarm already is dropped: a set a race
+    /// may meet later is built when a frame wants it, and a compile on the builder thread during the measurement's timed frames
+    /// takes the CPU (and, on an integrated GPU, the shared power budget) from the frames it times.
+    pub(super) fn set_auto_probe(&mut self, on: bool) {
+        self.pipes.auto_probe = on;
+        if on {
+            let n = self.pipes.builder.drop_prewarm().len();
+            if n > 0 {
+                tracing::info!(dropped = n, "pipeline sets queued for prewarm dropped for the measurement (auto choice)");
+            }
+        }
+    }
+
+    /// ENHANCEMENT ENH-AUTO: what the sets did since the last call ([`crate::AutoPipeStats`]), the counts then cleared.
+    pub fn auto_pipe_stats(&mut self) -> crate::AutoPipeStats {
+        self.take_built_sets();
+        let mut s = std::mem::take(&mut self.pipes.stats);
+        s.pending = self.pipes.builder.queued.len();
+        s
+    }
+
     /// PERF (PERF-D): take in the sets the builder thread has finished.
     fn take_built_sets(&mut self) {
         while let Ok(b) = self.pipes.builder.rx.try_recv() {
@@ -574,7 +617,9 @@ impl Core {
         if b.spec.feats != 0 {
             self.pipes.shaders.entry(b.spec.feats).or_insert(b.module);
         }
-        tracing::info!(samples = b.spec.samples, hdr = b.spec.hdr, temporal = b.spec.temporal, parts = format_args!("{:#06x}", b.spec.feats), ms = b.ms, "mesh pipeline set built (builder thread)");
+        tracing::info!(samples = b.spec.samples, hdr = b.spec.hdr, temporal = b.spec.temporal, parts = format_args!("{:#06x}", b.spec.feats), ms = b.ms, dx12_cache = crate::shader_cache::dx12_stats(), "mesh pipeline set built (builder thread)");
+        self.pipes.stats.taken += 1;
+        self.pipes.stats.built_ms += b.ms;
         self.pipes.sets.entry(key).or_insert(b.set);
     }
 
@@ -594,6 +639,7 @@ impl Core {
                 }
             }
             if self.pipes.sets.contains_key(&key) {
+                self.pipes.stats.frame_wait_ms += crate::prof::elapsed_ms(t0) as f32;
                 tracing::info!(parts = format_args!("{:#06x}", spec.feats), ms = crate::prof::elapsed_ms(t0) as f32, "mesh pipeline set waited for");
                 return;
             }
@@ -606,6 +652,7 @@ impl Core {
         let (layout, format) = self.set_target(spec);
         let set = build_mesh_pipelines(&self.device, shader, &layout, format, spec.samples, spec.temporal);
         tracing::info!(samples = spec.samples, hdr = spec.hdr, temporal = spec.temporal, parts = format_args!("{:#06x}", spec.feats), ms = crate::prof::elapsed_ms(t0) as f32, "mesh pipeline set built (in the frame)");
+        self.pipes.stats.frame_wait_ms += crate::prof::elapsed_ms(t0) as f32;
         self.pipes.sets.insert(key, set);
     }
 
@@ -647,6 +694,10 @@ impl Core {
     /// PERF (PERF-D): queue (at the back) the sets of the family whose whole set is `full` for the light states at most `depth`
     /// light groups away from `shut`, nearest first, each with its item variants.
     fn prewarm_family(&mut self, full: SetSpec, shut: u32, depth: u32) {
+        // ENHANCEMENT ENH-AUTO: no prewarm while the measurement runs (`Renderer::set_auto_probe`)
+        if self.pipes.auto_probe {
+            return;
+        }
         let groups: Vec<u32> = LIGHT_GROUPS.iter().copied().filter(|g| full.feats & g != 0).collect();
         let now = groups.iter().enumerate().fold(0u32, |m, (i, g)| if shut & g != 0 { m | 1 << i } else { m });
         let mut states: Vec<u32> = (0..1u32 << groups.len()).filter(|s| (s ^ now).count_ones() <= depth).collect();

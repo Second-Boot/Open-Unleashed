@@ -441,7 +441,8 @@ impl Gpu {
             count: None,
         };
         let layout = gfx::bgl(device, "object + motion", &[entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, object_size), entry(1, wgpu::ShaderStages::FRAGMENT, 64)]);
-        let pipeline_layout = gfx::pipeline_layout(device, "mesh pipeline layout (temporal)", &[globals, &layout, material, sky]);
+        // (the mesh pipeline layout's order: the sky map's group, then the material's, `shader.wgsl`)
+        let pipeline_layout = gfx::pipeline_layout(device, "mesh pipeline layout (temporal)", &[globals, &layout, sky, material]);
         let motion_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("motion matrices"), size: 64 * (max_objects + 2), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let objects_bg = gfx::bind_group(device, "objects + motion", &layout, &[gfx::bg_buf(0, object_buf), gfx::bg_buf(1, &motion_buf)]);
         Self { pipeline_layout, motion_buf, objects_bg }

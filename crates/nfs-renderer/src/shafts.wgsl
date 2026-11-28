@@ -1,13 +1,16 @@
 
 // scale: x = full-size pixels per rays texel, yz = the full size, w = the depth of the 1.5 m cut (E13-RESOLVE's folded composite)
-struct U { sun: vec2<f32>, strength: f32, near: f32, tint: vec4<f32>, scale: vec4<f32> };
+// mask (IGPU-CHEAP): x = the least value of `depth_at` a tap counts as sky (the sky's depth 0.99999 when the taps read a depth or
+// E13-RESOLVE's shader mask; the depth-test mask's resolved share, `shafts_zmask.wgsl`), y = the least value of the near mask a pixel
+// takes no ray from (`fs_comp_zmask`)
+struct U { sun: vec2<f32>, strength: f32, near: f32, tint: vec4<f32>, scale: vec4<f32>, mask: vec4<f32> };
 @group(0) @binding(2) var<uniform> u: U;
 @group(0) @binding(3) var rays: texture_2d<f32>;
 @group(0) @binding(4) var rays_s: sampler;
 
-// 1 where the depth is the sky's (nothing drawn), else 0
+// 1 where the depth is the sky's (nothing drawn), else 0 (`u.mask.x`: 0.99999 over a depth)
 fn sky(p: vec2<i32>) -> f32 {
-    return select(0.0, 1.0, depth_at(p) >= 0.99999);
+    return select(0.0, 1.0, depth_at(p) >= u.mask.x);
 }
 
 const TAPS: i32 = 40;
@@ -64,6 +67,17 @@ const GAIN: f32 = 0.42;
 @fragment fn fs_comp_mask(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let m = depth_at(vec2<i32>(pos.xy));
     if m > 0.25 && m < 0.75 {
+        return vec4<f32>(0.0);
+    }
+    let dims = vec2<f32>(depth_dims());
+    return vec4<f32>(textureSampleLevel(rays, rays_s, pos.xy / dims, 0.0).rgb, 0.0);
+}
+
+// IGPU-CHEAP: the composite over the depth-test mask's near image (`shafts_zmask.wgsl`; bound as the `Soft` image): no ray where
+// the pixel's share of samples nearer than 1.5 m reaches `u.mask.y` (any such sample of the nearest-sample mask, sample 0 of the
+// sample-0 mask: the samples the shader mask's rule looked at)
+@fragment fn fs_comp_zmask(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    if depth_at(vec2<i32>(pos.xy)) >= u.mask.y {
         return vec4<f32>(0.0);
     }
     let dims = vec2<f32>(depth_dims());

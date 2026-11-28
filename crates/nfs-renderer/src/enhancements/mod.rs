@@ -258,6 +258,7 @@ pub const LITE_PRESET: &[(Switch, u8)] = &[
     (E5, 2),  // draw distance +50 %: +0.1 ms
     (E7, 1),  // HDR scene "as the original": +1.5 ms, the base the others need
     (E8, 2),  // body clear coat, normal: a few tenths of a ms with E16 (the 256 px cube)
+    (E9, Enhancements::E9_LIGHT), // E9-LITE: sun shadows «light» (one 1024² cascade to 100 m): +1.4 ms mean on an Iris Plus G1 (0.1..4.1 by scene), low +5.1, none before
     (E12, 1), // soft particles: ~0.2 ms
     (E16, 1), // car ambient probe (needs E8)
     (E17, 1), // water: 0 where there is none, ~0 where there is
@@ -269,7 +270,7 @@ pub const LITE_PRESET: &[(Switch, u8)] = &[
     (E26, 1), // wet road and rain
     (E32, 2), // baked bounce light, medium as the full defaults (baked once per track: no frame cost)
     (E42, 1), // rounded details, soft: load-time CPU (~10 ms a car) and a few thousand triangles, no render pass
-    (E43, 1), // contact shadow: stands in for the blob (the light preset has no E9), analytic, a few tenths of a ms
+    (E43, 1), // contact shadow: stands in for the blob where the sun's shadow is not drawn (tunnels, night, overcast), analytic, a few tenths of a ms
     (E52, 1), // the picture wall without seams: one matrix scale per panel, free
     (E44, 1), // lighthouse beam: one analytic full-screen pass on coastal only, a few tenths of a ms there
     // no SMAA (E35, +5.6 ms on this GPU)
@@ -531,6 +532,8 @@ impl Enhancements {
     pub const E6_MAILBOX: u8 = 1;
     /// E6: «immediate (no vsync)» (the front end is held to 120 frames a second then)
     pub const E6_IMMEDIATE: u8 = 2;
+    /// E9, the sun shadows: «light» (E9-LITE: the weak GPUs' level, registered after «high»; the menu lists it first, `E9_ORDER`)
+    pub const E9_LIGHT: u8 = 3;
     /// E16, the car light from the surroundings: «stronger»
     pub const E16_STRONGER: u8 = 2;
     /// E17, the water: «stronger»

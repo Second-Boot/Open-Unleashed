@@ -83,7 +83,7 @@ impl LampLowPass {
                     }),
                     multisample: Default::default(),
                     multiview_mask: None,
-                    cache: None,
+                    cache: crate::shader_cache::pipeline_cache(device).as_ref(),
                 }));
             }
         }
@@ -97,7 +97,7 @@ impl LampLowPass {
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
-            cache: None,
+            cache: crate::shader_cache::pipeline_cache(device).as_ref(),
         });
         tracing::info!(parts = format_args!("{feats:#06x}"), "E23 lamp light pipelines built");
         Self { feats, prepass, light, gbuf_layout, targets: None }
@@ -215,7 +215,8 @@ impl Core {
                 pass.set_viewport(0.0, 0.0, size.0 as f32 / div as f32, size.1 as f32 / div as f32, 0.0, 1.0);
                 pass.set_bind_group(0, &self.globals_bg, &[]);
                 pass.set_bind_group(1, &self.object_bg, &[]);
-                pass.set_bind_group(3, self.sky_bgs[self.res.white.0 as usize].as_ref().expect("white sky bind group"), &[]);
+                // (the mesh layout's sky map group is 2, the material's 3: `shader.wgsl`)
+                pass.set_bind_group(2, self.sky_bgs[self.res.white.0 as usize].as_ref().expect("white sky bind group"), &[]);
                 let (mut cur_pipe, mut cur_mat, mut cur_vb, mut cur_ib, mut cur_mesh) = (usize::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX);
                 let pipe_of = |d: &ItemDraw| (d.group.cull as usize) * 2 + usize::from(d.group.group != pipelines::Group::Solid);
                 let mut i = 0;
@@ -236,7 +237,7 @@ impl Core {
                         cur_pipe = pi;
                     }
                     if cur_mat != d.material {
-                        pass.set_bind_group(2, &self.res.materials[(d.material >> 1) as usize].bind_group, &[]);
+                        pass.set_bind_group(3, &self.res.materials[(d.material >> 1) as usize].bind_group, &[]);
                         cur_mat = d.material;
                     }
                     let mesh = &self.res.meshes[d.mesh as usize];

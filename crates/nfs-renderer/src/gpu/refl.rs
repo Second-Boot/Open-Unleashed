@@ -229,6 +229,9 @@ impl Core {
         c.stale |= 1 << face;
         // ENHANCEMENT E16: the car ambient's SH is projected once a frame, after the frame's faces (`Self::refl_probe`)
         c.probe_due |= c.faces_done == ALL_FACES;
+        // PERF (CPU-FRAME, picture identical): the face's passes are finished on a finisher thread while the next face or the main
+        // view is recorded (`FrameCmds::hand_off`: the same submit, the same order)
+        self.frame_cmds.hand_off(&self.device, &mut encoder, "frame");
         self.frame_cmds.park(encoder);
         // `NFS_GPU_TIME`: a face's cost is added to the main frame's average (steady state: one frame = main + its faces); the
         // diagnostic submits the face on its own to time it

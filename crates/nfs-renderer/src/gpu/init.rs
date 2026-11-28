@@ -151,6 +151,8 @@ impl Core {
                 shader,
                 shaders: std::collections::HashMap::new(),
                 multisampled: false,
+                auto_probe: false,
+                stats: Default::default(),
             },
             env: state::ReflState { cube: None, building: false, near_pass: None, pre_copy: None, near_mask: None, dist_pass: None, resolve_pass: Vec::new(), resolve_layout: None, probe: None, coat: None },
             samplers: state::Samplers {
@@ -324,7 +326,8 @@ impl Core {
         let spot_state = spot::SpotState::new(device, &csm_state.light_layout);
         let lamp_state = lamps::LampState::new(device, &csm_state.light_layout);
         let contact_state = contact::ContactState::new(device, "contact uniform");
-        let pipeline_layout = gfx::pipeline_layout(device, "mesh pipeline layout", &[&globals_layout, &object_layout, &material_layout, &sky_layout]);
+        // PERF (CPU-FRAME): the sky map's group before the material's (`shader.wgsl`: a material change binds only its own group again)
+        let pipeline_layout = gfx::pipeline_layout(device, "mesh pipeline layout", &[&globals_layout, &object_layout, &sky_layout, &material_layout]);
         let pipelines = build_mesh_pipelines(device, &shader, &pipeline_layout, format, 1, false);
         MeshSetup { shader, globals_layout, object_layout, material_layout, sky_layout, csm_state, spot_state, lamp_state, contact_state, pipeline_layout, pipelines }
     }
@@ -409,7 +412,7 @@ impl Core {
                 depth_stencil: depth,
                 multisample: Default::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::shader_cache::pipeline_cache(device).as_ref(),
             })
         };
         let sprite_pipeline = make_sprite_pipeline("sprite", "fs_main", Some(wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::Always), stencil: Default::default(), bias: Default::default() }));

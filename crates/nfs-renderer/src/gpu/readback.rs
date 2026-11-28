@@ -218,6 +218,8 @@ impl Core {
     /// TEST GLUE (`--perf-bench`): start the bench — the stage marks on (`false`: the device has no timestamp queries,
     /// only the CPU is timed).
     pub fn bench_begin(&mut self) -> bool {
+        // TEST GLUE (CPU-FRAME): the throughput phase is over
+        crate::prof::cpu_bench_report();
         crate::prof::marks_begin(&self.device, &self.queue)
     }
 
@@ -249,6 +251,8 @@ impl Core {
     /// `encode_with_gamma` into a `width x height` image of the surface's format) but into a target kept between frames
     /// and with no read-back.
     pub fn bench_frame(&mut self, scene: &Scene, camera: &Camera, width: u32, height: u32) {
+        crate::prof::cpu_bench_frame_begin();
+        let _cpu = crate::prof::cpu_span("renderer: main view");
         if !self.diag.bench_target.as_ref().is_some_and(|t| t.0 == width && t.1 == height) {
             let target = gfx::texture_2d(&self.device, "bench target", width, height, self.config.format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
             let view = target.create_view(&Default::default());
@@ -267,9 +271,12 @@ impl Core {
         }
         while inflight.len() > depth {
             let s = inflight.pop_front().expect("in flight");
+            let _cpu = crate::prof::cpu_span("wait for the GPU (2 frames in flight)");
             let _ = self.device.poll(wgpu::PollType::Wait { submission_index: Some(s), timeout: None });
             self.collect_lens();
         }
+        // TEST GLUE (CPU-FRAME): the frame's sums
+        crate::prof::cpu_bench_frame_end();
     }
 
     /// TEST GLUE (`--perf-bench`): wait for every frame of the throughput phase.

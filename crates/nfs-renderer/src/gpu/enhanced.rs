@@ -407,6 +407,7 @@ impl Core {
         let s3 = Scaled3d { tex, view, depth, ms, size, post_size };
         self.render_scaled_3d(scene, camera, out, hdr, temporal, &s3);
         // the post chain follows the 3-D image's passes in the frame's encoder
+        let _cpu = crate::prof::cpu_span("post chain + tone map");
         let mut encoder = self.frame_cmds.take(&self.device);
         let mut sprites = std::mem::take(&mut self.frame_scratch.sprites);
         let n = self.upload_sprites(&mut encoder, scene, true, aspect, &mut sprites);

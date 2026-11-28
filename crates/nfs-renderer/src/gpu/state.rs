@@ -169,6 +169,11 @@ pub(super) struct PipelineCache {
     pub(super) shaders: std::collections::HashMap<u32, wgpu::ShaderModule>,
     /// ENHANCEMENT E1: the sets drawn with are multisampled (they have the alpha-to-coverage group)
     pub(super) multisampled: bool,
+    /// ENHANCEMENT ENH-AUTO: the first run's measurement runs (`Renderer::set_auto_probe`): no light state but the frame's own is
+    /// prewarmed (`prewarm_family`)
+    pub(super) auto_probe: bool,
+    /// ENHANCEMENT ENH-AUTO: what the pipeline sets did since the last read (`Core::auto_pipe_stats`)
+    pub(super) stats: crate::AutoPipeStats,
 }
 
 /// ENHANCEMENT E8 / E16 / E49 / ENH-COAT: the environment cube and what is made from it (the car-ambient probe, the clear-coat

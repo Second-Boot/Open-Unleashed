@@ -299,7 +299,7 @@ impl CoatFilter {
             ]);
             let pl = gfx::pipeline_layout(device, "coat prefilter cs", &[&layout]);
             let module = gfx::wgsl_module(device, "coat prefilter cs", &cs_source());
-            let pipe = |e: &str| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("coat prefilter cs"), layout: Some(&pl), module: &module, entry_point: Some(e), compilation_options: Default::default(), cache: None });
+            let pipe = |e: &str| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("coat prefilter cs"), layout: Some(&pl), module: &module, entry_point: Some(e), compilation_options: Default::default(), cache: crate::shader_cache::pipeline_cache(device).as_ref() });
             (layout, [pipe("cs_base"), pipe("cs_own"), pipe("cs_pair"), pipe("cs_dup")])
         });
         if self.cs_for.as_ref() != Some(array) {

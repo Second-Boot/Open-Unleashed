@@ -138,7 +138,7 @@ impl Ssao {
             depth_stencil: Some(wgpu::DepthStencilState { format: crate::gpu::DEPTH_FORMAT, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::Always), stencil: Default::default(), bias: Default::default() }),
             multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
             multiview_mask: None,
-            cache: None,
+            cache: crate::shader_cache::pipeline_cache(device).as_ref(),
         })
     }
 

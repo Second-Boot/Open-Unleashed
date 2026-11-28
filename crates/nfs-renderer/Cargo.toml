@@ -29,6 +29,16 @@ block2 = "0.6"
 [target.'cfg(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies]
 ash = "0.38"
 
+# PLATFORM GLUE (shader cache, `shader_cache.rs`): the Direct3D 12 backend's compiled-shader folder (the vendored wgpu-hal of
+# `[patch.crates-io]`, the version wgpu 30 uses)
+[target.'cfg(windows)'.dependencies]
+wgpu-hal = { version = "30", features = ["dx12"] }
+
+# TEST GLUE (CPU-FRAME, `NFS_CPU_FRAME`): the threads' CPU clock (`prof::cpu_clock_ns`); PLATFORM GLUE (macOS): the finisher
+# threads' QoS class (`gpu.rs` `Finisher`)
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # the WGSL test runs every composed shader through naga's front end and validator: the version and
 # the front end wgpu 30 already builds (no new feature reaches the game's build)

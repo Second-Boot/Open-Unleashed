@@ -21,6 +21,8 @@ members = [
     "tools/format-dumper",
     "tools/hd-pack",
 ]
+# the vendored wgpu-hal (`[patch.crates-io]` below) is a dependency, not a member: its own tests / examples are not built here
+exclude = ["third_party/wgpu-hal"]
 
 [workspace.package]
 version = "0.2.0"
@@ -58,6 +60,11 @@ pollster = "1"
 sdl3-sys = { version = "0.7", features = ["build-from-source-static", "debug-impls", "sdl-video", "no-sdl-audio", "no-sdl-gpu", "no-sdl-render", "no-sdl-camera", "no-sdl-dialog", "no-sdl-tray"] }
 cpal = "0.18"
 libm = "0.2"
+
+# PLATFORM GLUE (shader cache): wgpu-hal 30.0.2 with the Direct3D 12 backend's compiled shaders kept on disk
+# (`third_party/README.md`, `RE/notes/shader-cache.md`); every other backend is the release unchanged
+[patch.crates-io]
+wgpu-hal = { path = "third_party/wgpu-hal" }
 
 [profile.release]
 debug = 1

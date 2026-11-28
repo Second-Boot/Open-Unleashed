@@ -54,7 +54,7 @@ impl<'a> Fullscreen<'a> {
             depth_stencil: None,
             multisample: wgpu::MultisampleState { count: self.samples, mask: !0, alpha_to_coverage_enabled: false },
             multiview_mask: None,
-            cache: None,
+            cache: crate::shader_cache::pipeline_cache(device).as_ref(),
         })
     }
 }
@@ -351,6 +351,7 @@ pub(crate) fn linear_clamp_sampler(device: &wgpu::Device, label: Option<&str>) -
 /// leave the first pass reading the second value).
 pub(crate) fn belt_write(belt: &mut wgpu::util::StagingBelt, encoder: &mut wgpu::CommandEncoder, buf: &wgpu::Buffer, bytes: &[u8]) {
     let size = wgpu::BufferSize::new(bytes.len() as u64).expect("non-empty write");
+    crate::prof::cpu_count("n belt copies", 1);
     belt.write_buffer(encoder, buf, 0, size).copy_from_slice(bytes);
 }
 
@@ -395,6 +396,7 @@ impl<K: std::hash::Hash + Eq, V> Variants<K, V> {
 
 /// Record a full-screen draw: `pipeline`, `groups` as groups 0, 1, ..., one triangle.
 pub(crate) fn draw_fullscreen(pass: &mut wgpu::RenderPass, pipeline: &wgpu::RenderPipeline, groups: &[&wgpu::BindGroup]) {
+    crate::prof::cpu_count("n draws (full-screen)", 1);
     pass.set_pipeline(pipeline);
     for (i, g) in groups.iter().enumerate() {
         pass.set_bind_group(i as u32, *g, &[]);
