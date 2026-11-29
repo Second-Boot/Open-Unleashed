@@ -292,7 +292,7 @@ impl Core {
                 lamps::shadow_layout_entry(),
                 // ENHANCEMENT E43: the cars' contact shadow
                 contact::layout_entry(),
-                // TEST GLUE (ENHANCEMENT E23, E23-LOWRES): the reduced-size lamps' light (one bilinear read)
+                // ENHANCEMENT E23 (E23-LOWRES): the reduced-size lamps' light (one bilinear read)
                 gfx::bgl_float(b::LAMP_LOW, true),
             ],
         });

@@ -43,8 +43,6 @@ pub(super) struct LightCull {
     ns: usize,
     half: f32,
     range: f32,
-    /// TEST GLUE `NFS_TL_MASK=<bits>`: the masks narrowed (1 the lamps', 2 the spots'); the others hold every light of the frame
-    narrow: u32,
 }
 
 impl LightCull {
@@ -64,7 +62,7 @@ impl LightCull {
         for (o, p) in spots.iter_mut().zip(s.lamps.iter().take(ns)) {
             *o = (p.pos, p.dir.normalize_or_zero());
         }
-        Self { lamps, nl, spots, ns, half: (spot::CONE_OUTER_DEG + MARGIN_DEG).to_radians(), range: spot::RANGE, narrow: crate::dbg::flags().tl_mask }
+        Self { lamps, nl, spots, ns, half: (spot::CONE_OUTER_DEG + MARGIN_DEG).to_radians(), range: spot::RANGE }
     }
 
     /// The masks of every light of the frame (an item without usable bounds).
@@ -75,8 +73,7 @@ impl LightCull {
 
     /// The lamps' and the spots' masks of an item whose points lie within `radius` of `centre` (`None`: unknown, every light).
     pub(super) fn masks(&self, sphere: Option<(Vec3, f32)>) -> [u32; 2] {
-        let all = self.all();
-        let Some((c, r)) = sphere.filter(|_| self.narrow != 0) else { return all };
+        let Some((c, r)) = sphere else { return self.all() };
         let r = r + MARGIN_M;
         let mut lm = 0u32;
         for (i, &(p, reach)) in self.lamps.iter().take(self.nl).enumerate() {
@@ -103,33 +100,7 @@ impl LightCull {
             }
             sm |= 1 << i;
         }
-        [if self.narrow & 1 != 0 { lm } else { all[0] }, if self.narrow & 2 != 0 { sm } else { all[1] }]
-    }
-}
-
-/// TEST GLUE `NFS_TL_STATS=1` (TUNNEL-LIGHTS): the receivers' (`soft.z` a receiver class) mask sizes summed over [`STATS_EVERY`]
-/// item writes of the main pass's object uniforms, then logged: (receivers, lamp bits, spot bits, frame lamps, frame spots).
-static STATS: std::sync::Mutex<[u64; 6]> = std::sync::Mutex::new([0; 6]);
-const STATS_EVERY: u64 = 128;
-
-/// TEST GLUE `NFS_TL_STATS=1`: one object write's masks (`first`: the frame's first item, which counts a frame).
-pub(super) fn note_stats(cull: &LightCull, first: bool, role: f32, masks: [u32; 2]) {
-    let Ok(mut s) = STATS.lock() else { return };
-    if first {
-        s[5] += 1;
-        if s[5] > STATS_EVERY {
-            let n = s[0].max(1) as f64;
-            tracing::info!(receivers_per_frame = s[0] / STATS_EVERY, mean_lamps = s[1] as f64 / n, mean_spots = s[2] as f64 / n, frame_lamps = s[3] / STATS_EVERY, frame_spots = s[4] / STATS_EVERY, "TUNNEL-LIGHTS masks");
-            *s = [0; 6];
-            s[5] = 1;
-        }
-        s[3] += cull.nl as u64;
-        s[4] += cull.ns as u64;
-    }
-    if role > crate::classes::RECV_NONE + 0.5 {
-        s[0] += 1;
-        s[1] += u64::from(masks[0].count_ones());
-        s[2] += u64::from(masks[1].count_ones());
+        [lm, sm]
     }
 }
 
@@ -162,9 +133,7 @@ mod tests {
         for &(p, d) in spots {
             scene.spots.push(SpotLamp { pos: p, dir: d, intensity: 1.0 });
         }
-        let mut c = LightCull::new(&scene);
-        c.narrow = 3;
-        c
+        LightCull::new(&scene)
     }
 
     /// The masks keep a light exactly where some point of the sphere can be lit: brute force over points of the sphere against the

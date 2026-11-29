@@ -298,13 +298,12 @@ fn variant_feats(feats: u32, v: usize) -> u32 {
     use crate::classes::feat;
     let v = if feats & feat::TLMASK == 0 { v | 12 } else { v };
     let f = feats & !(if v & 1 == 0 { feat::SURFACE } else { 0 }) & !(if v & 2 == 0 { feat::EFFECT } else { 0 }) & !(if v & 4 == 0 { feat::SPOT } else { 0 }) & !(if v & 8 == 0 { feat::LAMPS | feat::LSHAD } else { 0 });
-    // TEST GLUE (E23-LOWRES): the read of the reduced-size light only with bit 4, and never with the lamps' loop or the effect parts
+    // ENHANCEMENT E23 (E23-LOWRES): the read of the reduced-size light only with bit 4, and never with the lamps' loop or the effect parts
     // (no item has those together: such a variant is the set without the read, no set of its own)
     let f = if v & 16 == 0 || v & (8 | 2) != 0 { f & !feat::LAMPTEX } else { f };
     // ENHANCEMENT E9 (E9-FOLVAR): the lean receiver only with bit 5 on an item without the surface / effect parts, in a family with
-    // the cascades (else the set without it: no set of its own); TEST GLUE `NFS_E9_FOLVAR=0`: never
-    let fv = crate::dbg::flags().e9_folvar;
-    let f = if v & 32 != 0 && v & 3 == 0 && f & feat::CSM != 0 && fv.var_on() { (f | fv.lean) & !fv.drop } else { f };
+    // the cascades (else the set without it: no set of its own)
+    let f = if v & 32 != 0 && v & 3 == 0 && f & feat::CSM != 0 { (f | super::folvar::LEAN_CUTS) & !super::folvar::LEAN_DROP } else { f };
     // (the masks' tests live in the two loops: without either, the set is the one without them)
     if f & (feat::SPOT | feat::LAMPS) == 0 { f & !feat::TLMASK } else { f }
 }
@@ -491,7 +490,7 @@ impl Core {
         if self.modes.no_reflections {
             fam &= !crate::classes::feat::NOT_IN_MIRROR;
         }
-        // TEST GLUE (E23-LOWRES): a frame that cannot read the reduced light (not the main view, or no lamps: `shut`) has the
+        // ENHANCEMENT E23 (E23-LOWRES): a frame that cannot read the reduced light (not the main view, or no lamps: `shut`) has the
         // family without the read, so it waits for and prewarms those sets only
         if shut & crate::classes::feat::LAMPTEX != 0 {
             fam &= !crate::classes::feat::LAMPTEX;
@@ -543,7 +542,7 @@ impl Core {
         self.pipes.cur = chosen;
     }
 
-    /// TEST GLUE (E23-LOWRES): queue, on the builder thread (first in its queue), the sets a main-view frame of this family and light state (`shut`, without
+    /// ENHANCEMENT E23 (E23-LOWRES): queue, on the builder thread (first in its queue), the sets a main-view frame of this family and light state (`shut`, without
     /// the read's part) draws with when the gate opens: the family's whole set with the read and the read's variants (bit 4). Whether
     /// they are all built.
     pub(super) fn prewarm_lamp_low(&mut self, samples: u32, hdr: bool, shut: u32) -> bool {
@@ -704,7 +703,7 @@ impl Core {
         states.sort_by_key(|s| (s ^ now).count_ones());
         for s in states {
             let off = groups.iter().enumerate().fold(0, |m, (i, g)| if s & 1 << i != 0 { m | g } else { m });
-            // (TEST GLUE E23-LOWRES: the variants that read the reduced light are not prewarmed; a frame with the lamps on asks for its
+            // (E23-LOWRES: the variants that read the reduced light are not prewarmed; a frame with the lamps on asks for its
             // own, before the gate can open; its stand-in meanwhile is a built superset, `ensure_pipelines`)
             // (TEST GLUE E9-FOLVAR: nor the lean receiver's: a frame with lean items asks for them)
             for v in (0..fill::ItemVariant::COUNT).filter(|v| v & usize::from(fill::ItemVariant::LAMP_LOW | fill::ItemVariant::LEAN) == 0) {
@@ -723,7 +722,7 @@ impl Core {
         if fam == 0 {
             return;
         }
-        // TEST GLUE (E23-LOWRES): the plain prewarm (the family without the read of the reduced light); the read's sets are queued by
+        // ENHANCEMENT E23 (E23-LOWRES): the plain prewarm (the family without the read of the reduced light); the read's sets are queued by
         // the race's frames once their own are built (`Core::prewarm_lamp_low`)
         let fam = fam & !crate::classes::feat::LAMPTEX;
         let hdr = self.enhancements.is_on(crate::E7) && self.hdr_ok;
@@ -775,7 +774,7 @@ mod tests {
         assert_eq!(variant_feats(tl, 4), feat::CSM | feat::SPOT | feat::TLMASK);
         assert_eq!(variant_feats(tl | feat::LAMPS | feat::LSHAD, 8), feat::CSM | feat::LAMPS | feat::LSHAD | feat::TLMASK);
         assert_eq!(variant_feats(tl, fill::ItemVariant::COUNT - 1), tl);
-        // TEST GLUE (E23-LOWRES): the read of the reduced light only in bit 4 without bits 3 / 1; without the part in the family bit 4
+        // ENHANCEMENT E23 (E23-LOWRES): the read of the reduced light only in bit 4 without bits 3 / 1; without the part in the family bit 4
         // changes nothing (the plain sets)
         let lt = tl | feat::LAMPS | feat::LSHAD | feat::LAMPTEX;
         assert_eq!(variant_feats(lt, 16 | 4), feat::CSM | feat::SPOT | feat::TLMASK | feat::LAMPTEX);
@@ -786,11 +785,11 @@ mod tests {
             assert_eq!(variant_feats(tl | feat::LAMPS | feat::LSHAD, v | 16), variant_feats(tl | feat::LAMPS | feat::LSHAD, v));
         }
         // ENHANCEMENT E9 (E9-FOLVAR): the lean bit (5) adds the lean cuts and drops E43 / E51 only without bits 0 / 1 and with the
-        // cascades; with `NFS_E9_FOLVAR=0` it changes no key
+        // cascades
         let full = lt | feat::LAMPS | feat::LSHAD | feat::CONTACT | feat::CARSH;
         for v in 0..32 {
             let (with, without) = (variant_feats(full, v | 32), variant_feats(full, v));
-            if crate::dbg::flags().e9_folvar.var_on() && v & 3 == 0 {
+            if v & 3 == 0 {
                 assert_eq!(with, (without | crate::classes::lean::ALL) & !(feat::CONTACT | feat::CARSH), "{v}");
             } else {
                 assert_eq!(with, without, "{v}");

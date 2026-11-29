@@ -539,7 +539,7 @@ pub(crate) fn mark(encoder: &mut wgpu::CommandEncoder, stage: Stage) {
 /// `encoder.finish()`, its CPU time added up while the marks are on.
 #[inline]
 pub(crate) fn finish(encoder: wgpu::CommandEncoder) -> wgpu::CommandBuffer {
-    // TEST GLUE (CPU-FRAME): the time under its own name, outside the stages (a finisher thread's apart, `gpu::FrameCmds::hand_off`)
+    // TEST GLUE (CPU-FRAME): the time under its own name, outside the stages
     let t_cpu = cpu_on().then(cpu_clock_ns);
     let t = std::time::Instant::now();
     let cb = encoder.finish();
@@ -547,8 +547,7 @@ pub(crate) fn finish(encoder: wgpu::CommandEncoder) -> wgpu::CommandBuffer {
         s.finish_ns += t.elapsed().as_nanos() as u64;
     }
     if let Some(t) = t_cpu {
-        let worker = std::thread::current().name().is_some_and(|n| n.starts_with("wgpu finish"));
-        cpu_add("", "", if worker { "wgpu finish (finisher threads)" } else { "wgpu finish" }, cpu_clock_ns().saturating_sub(t) as f64 / NS_PER_MS);
+        cpu_add("", "", "wgpu finish", cpu_clock_ns().saturating_sub(t) as f64 / NS_PER_MS);
         cpu_add("", "", "n command buffers", 1.0);
     }
     cb
@@ -744,11 +743,6 @@ impl Drop for CpuSpan {
             cpu_add(ctx.unwrap_or(""), "", name, ms);
         }
     }
-}
-
-/// TEST GLUE `NFS_CPU_FRAME`: the wall-clock milliseconds since `t0` under `name`, outside the stages (a wait: no CPU time to count).
-pub(crate) fn cpu_wall(name: &'static str, t0: std::time::Instant) {
-    cpu_add("", "", name, elapsed_ms(t0));
 }
 
 /// TEST GLUE `NFS_CPU_FRAME`: start a timed stretch named `name` (nothing while the timers are off).

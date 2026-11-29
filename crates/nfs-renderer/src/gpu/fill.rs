@@ -434,20 +434,20 @@ pub(super) fn object_uniform(f: &ObjectFrame, i: usize, item: &DrawItem, mat: Op
 /// (`gpu/light_mask.rs`). Without the bit the item's loop over those lights adds exactly 0, so a shader without the part draws it
 /// the same (the Metal compiler may order the rest of `shade` differently: 1/255 on some pixels, `RE/notes/ENHANCEMENTS.md`
 /// TUNNEL-LIGHTS). Only with `masks` (the item's lamps and spots, when the frame's items carry them: E15 or E23 on,
-/// `Core::write_objects`); else, and with TEST GLUE `NFS_TL_VAR=0`, bits 2 and 3 are always set (the four variants before).
+/// `Core::write_objects`); else bits 2 and 3 are always set (the four variants before).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ItemVariant(pub u8);
 
 impl ItemVariant {
     /// How many variants there are (the sets `Core::pipes` keeps per frame state).
     pub(super) const COUNT: usize = 64;
-    /// TEST GLUE (ENHANCEMENT E23, E23-LOWRES): bit 4, the read of the reduced-size lamps' light (`classes::feat::LAMPTEX`) in place of
+    /// ENHANCEMENT E23 (E23-LOWRES): bit 4, the read of the reduced-size lamps' light (`classes::feat::LAMPTEX`) in place of
     /// the lamps' loop; set only by `Core::write_objects` with the gate open, on an item without bit 3 and bit 1 (so the sets it adds
     /// are the four of bits 0 and 2), and only meaningful with the glue (without it the part is not in the family: the same set)
     pub(super) const LAMP_LOW: u8 = 16;
     /// ENHANCEMENT E9 (E9-FOLVAR, PERF, picture identical): bit 5, the lean receiver (`classes::lean` cut, E43's contact and E51's
     /// cars-only parts left out): set only by `Core::write_objects` on an item without bits 0 / 1 whose uniform and bounds keep those
-    /// parts from running (`gpu/folvar.rs`); with TEST GLUE `NFS_E9_FOLVAR=0` no item has it and it changes no key (`variant_feats`)
+    /// parts from running (`gpu/folvar.rs`)
     pub(super) const LEAN: u8 = 32;
     /// Every per-item part (an item whose variant is not known).
     pub(super) const ALL: Self = Self(Self::COUNT as u8 - 1);
@@ -457,10 +457,9 @@ impl ItemVariant {
         let surface = o.refl[0] > classes::REFL_NONE + 0.5;
         let effect = o.hdr[1] > 0.0 || o.hdr[2] > classes::PART_LIT - 0.5 || o.soft[0] > 0.0 || o.hdr[0] > 1.0;
         // (the lights' block runs only for a receiver, `soft.z`)
-        let m = masks.filter(|_| crate::dbg::flags().tl_var);
         let recv = o.soft[2] > classes::RECV_NONE + 0.5;
-        let spot = m.is_none_or(|m| recv && m[1] != 0);
-        let lamps = m.is_none_or(|m| recv && m[0] != 0);
+        let spot = masks.is_none_or(|m| recv && m[1] != 0);
+        let lamps = masks.is_none_or(|m| recv && m[0] != 0);
         Self(u8::from(surface) | u8::from(effect) << 1 | u8::from(spot) << 2 | u8::from(lamps) << 3)
     }
 }

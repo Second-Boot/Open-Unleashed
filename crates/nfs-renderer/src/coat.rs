@@ -279,7 +279,7 @@ impl CoatFilter {
     /// ENHANCEMENT E49 (PERF, E8-FUSE; a float cube made with storage use): [`Self::record_sets`] as one compute pass, a dispatch per
     /// (mip, face) of the faces due (both sets in one where both are, the same rule for the copies), then the copies not fused. Each
     /// texel is `filter_texel` at the pixel centre, as the fragment pass computes it (stills byte-identical); the dispatches of one
-    /// pass run in order, a mip after the one it reads. TEST GLUE `NFS_E8_CUT=nfcs`: the render passes.
+    /// pass run in order, a mip after the one it reads. Without compute: the render passes ([`Self::record_sets`]).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_sets_cs(&mut self, device: &wgpu::Device, belt: &mut wgpu::util::StagingBelt, encoder: &mut wgpu::CommandEncoder, cube: CoatCube, own_base: u32, own_filter: u8, own_copy: u8) {
         let CoatCube { array, size, mask, tan_inv, base, .. } = cube;

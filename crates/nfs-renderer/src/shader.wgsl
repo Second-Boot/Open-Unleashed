@@ -1559,7 +1559,7 @@ fn near_env(p: vec3<f32>, r: vec3<f32>, lod: f32, own: bool) -> vec3<f32> {
     return near_env4(p, r, lod, own).rgb;
 }
 
-// ENHANCEMENT E49 (REFL-DEPTH; TEST GLUE `NFS_REFL_DEPTH=0` = without): `globals.near_eye[0..6].w` when the distance layers are in
+// ENHANCEMENT E49 (REFL-DEPTH): `globals.near_eye[0..6].w` when the distance layers are in
 // (`gpu/fill.rs` `NEAR_EYE_DIST`); the fixed-point steps of `near_hit`; where a ray into the sky is taken to end (m: the faces'
 // eyes, metres apart, then read the same direction to 1e-4 rad); the steps' last relative change past which the hit is a
 // disocclusion (the stale face shows something else there) and the lookup stays the plain one. APPROXIMATION: the step count and
@@ -1583,27 +1583,16 @@ fn near_dist(v: vec3<f32>, face: i32) -> f32 {
 // distance the ray's own face shows along `r`), the point `h = p + r t` is looked up from the eye of the face that sees it, and `t`
 // becomes the ray's exit from the sphere of that distance round that eye; a fixed `DIST_STEPS`. Each face keeps its own eye, so a
 // face drawn frames ago is read where the car's displacement since then moved its picture. 1 + `DIST_STEPS` texel loads.
-// ENHANCEMENT E49 (PERF, E8-FACE): the last `near_hit` of this invocation, its inputs and result; TEST GLUE `overnohit`: the
-// sphere-map overlay's lookup is running (its `near_env4` call)
+// ENHANCEMENT E49 (PERF, E8-FACE): the last `near_hit` of this invocation, its inputs and result
 var<private> near_hit_p: vec3<f32>;
 var<private> near_hit_r: vec3<f32>;
 var<private> near_hit_v: vec4<f32>;
 var<private> near_hit_ok: bool = false;
-var<private> near_in_overlay: bool = false;
-// TEST GLUE (E8-FUSE `NFS_E8_CUT=facestat<k>`): the face the last `near_env4` read, the face of its ray, and whether any face read of
-// the lookup was the downward one (5)
-var<private> e8f_face: i32 = 0;
-var<private> e8f_ray_face: i32 = 0;
-var<private> e8f_down: bool = false;
 
 // ENHANCEMENT E49 (PERF, E8-FACE): `near_hit`, reused when this invocation already ran it for the same point and ray (the sphere-map
 // overlay's reflected view vector and the coat's are the same one: the player's paint ran the search twice); the same inputs give the
-// same result, so the picture is unchanged (-0.08..-0.14 ms at 2560 x 1600). TEST GLUE `NFS_E8_CUT=nohitcache` (`E8F_HITCACHE` 0): the
-// search every call, as before
+// same result, so the picture is unchanged (-0.08..-0.14 ms at 2560 x 1600)
 fn near_hit_cached(p: vec3<f32>, r: vec3<f32>) -> vec4<f32> {
-    if E8F_HITCACHE < 0.5 {
-        return near_hit(p, r);
-    }
     if near_hit_ok && all(p == near_hit_p) && all(r == near_hit_r) {
         return near_hit_v;
     }
@@ -1620,15 +1609,11 @@ fn near_hit(p: vec3<f32>, r: vec3<f32>) -> vec4<f32> {
     let s0 = near_dist(rn, face_of(rn));
     var t = select(DIST_SKY, s0, s0 > 0.0);
     var change = 0.0;
-    // (TEST GLUE E8-FACE `NFS_E8_CUT=steps<n>`: unset `E8F_STEPS` is 3, `DIST_STEPS`)
-    for (var i = 0; i < E8F_STEPS; i++) {
+    for (var i = 0; i < DIST_STEPS; i++) {
         let h = p + rn * t;
         let f = face_of(h - globals.near_eye[face_of(h - globals.near_eye[6].xyz)].xyz);
         let e = globals.near_eye[f].xyz;
         let s = near_dist(normalize(h - e + rn * RAY_NUDGE), f);
-        if E8F_FACESTAT > 0 && f == 5 {
-            e8f_down = true;
-        }
         var tn = DIST_SKY;
         if s > 0.0 {
             let q = p - e;
@@ -1669,8 +1654,7 @@ fn near_env4(p: vec3<f32>, r: vec3<f32>, lod: f32, own: bool) -> vec4<f32> {
     // the reflected point in the faces' own distances (`near_hit`) and reads each face toward it from the eye that face was drawn
     // from; a ray into the sky or a disagreeing hit (a disocclusion) keeps the lookup before it
     var dist_hit = false;
-    // (TEST GLUE E8-FACE `NFS_E8_CUT=overnohit`: not for the overlay)
-    if own && globals.near.y > 0.5 && globals.near_eye[0].w > NEAR_EYE_DIST - 0.5 && w < 1.0 && !(E8F_OVER_NOHIT > 0.5 && near_in_overlay) {
+    if own && globals.near.y > 0.5 && globals.near_eye[0].w > NEAR_EYE_DIST - 0.5 && w < 1.0 {
         let hd = near_hit_cached(p, r);
         if hd.w > 0.5 {
             hit = mix(hd.xyz, hit, w);
@@ -1685,11 +1669,6 @@ fn near_env4(p: vec3<f32>, r: vec3<f32>, lod: f32, own: bool) -> vec4<f32> {
     }
     let d = mix(r, normalize(hit - globals.near_eye[face].xyz + r * RAY_NUDGE), w);
     let uv = face_uv(d, face);
-    if E8F_FACESTAT > 0 {
-        e8f_face = face;
-        e8f_ray_face = face_of(r);
-        e8f_down = e8f_down || face == 5 || face_of(r) == 5;
-    }
     var layer = face;
     if own && globals.near.y > 0.5 {
         layer = face + i32(NEAR_OWN_LAYER);
@@ -1996,34 +1975,12 @@ fn shade_coat(in: VsOut, layered: bool, n: vec3<f32>, tex: vec4<f32>, dwx: vec3<
             }
             let lin = pow(max(straight, vec3<f32>(0.0)), vec3<f32>(COAT_GAMMA)) * (1.0 - fc) + pow(env, vec3<f32>(COAT_GAMMA)) * fc;
             lit = pow(lin, vec3<f32>(1.0 / COAT_GAMMA));
-            //@if NEAR
-            // TEST GLUE (E8-FUSE `NFS_E8_CUT=facestat<k>`): the paint by the face its lookup read (attribution of the faces' readers)
-            if E8F_FACESTAT > 0 && globals.near.x > 0.0 && (object.refl.w > 0.5) == (E8F_FACESTAT < 4) {
-                lit = e8f_face_colour();
-            }
-            //@endif
             if layered {
                 lit = lit * alpha;
             }
         }
     }
     return vec4<f32>(lit, alpha);
-}
-//@endif
-
-//@if NEAR
-// TEST GLUE (E8-FUSE `NFS_E8_CUT=facestat<k>`): the face colours, bright so the post chain keeps the hue: +X red, -X green, +Z blue,
-// -Z yellow, +Y cyan, -Y magenta; level 3 magenta where a read of the lookup was the downward face, else green
-fn e8f_face_colour() -> vec3<f32> {
-    var f = e8f_face;
-    if E8F_FACESTAT == 2 {
-        f = e8f_ray_face;
-    }
-    if E8F_FACESTAT == 3 {
-        f = select(1, 5, e8f_down);
-    }
-    var c = array<vec3<f32>, 6>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 1.0, 0.0), vec3<f32>(0.0, 1.0, 1.0), vec3<f32>(1.0, 0.0, 1.0));
-    return c[clamp(f, 0, 5)] * 4.0;
 }
 //@endif
 
@@ -2359,9 +2316,7 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
         // car instead (the up face's coarsest mip): in the open they keep the original's sky, under a roof they show the road.
         if globals.near.x > 0.0 && object.refl.w > 0.5 && env_over.a > 0.0 {
             let rv = reflect(normalize(in.world - globals.cam_pos.xyz), n);
-            near_in_overlay = true;
             let seen = near_env4(in.world, rv, NEAR_OVER_LOD, true);
-            near_in_overlay = false;
             let up = textureSampleLevel(t_refl, s_proj, vec2<f32>(0.5, 0.5), select(NEAR_UP_FACE, NEAR_UP_FACE + i32(NEAR_OWN_LAYER), globals.near.y > 0.5), f32(NEAR_OVER_UP_MIP)).a;
             let cover = clamp(mix(up, seen.a, smoothstep(-0.25, 0.0, rv.y)), 0.0, 1.0);
             let live = clamp(seen.rgb, vec3<f32>(0.0), vec3<f32>(1.0));

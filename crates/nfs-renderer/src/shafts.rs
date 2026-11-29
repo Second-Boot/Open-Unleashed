@@ -353,21 +353,17 @@ impl ShaftsPass {
     pub(crate) fn draw(&mut self, belt: &mut wgpu::util::StagingBelt, encoder: &mut wgpu::CommandEncoder, s: &Shafts, planes: [f32; 2], at: &OverScene, fold: Fold, nearest: bool) -> Option<(wgpu::RenderPipeline, wgpu::BindGroup)> {
         let OverScene { depth, kind, .. } = *at;
         let samples = at.samples.max(1);
-        let part = crate::dbg::flags().e13_part;
         let size = (depth.texture().width(), depth.texture().height());
-        // ENHANCEMENT E13 (PERF, IGPU-CHEAP): quarter-size rays from 1920 x 1080 on a weak GPU; TEST GLUE `NFS_IGC=half` / `quarter`:
-        // the strong GPUs' rule on a weak one / the weak GPUs' rule on any
-        let igc = crate::dbg::flags().igc;
-        let div = rays_div(size, (self.weak && !igc.half) || igc.quarter);
+        // ENHANCEMENT E13 (PERF, IGPU-CHEAP): quarter-size rays from 1920 x 1080 on a weak GPU
+        let div = rays_div(size, self.weak);
         // PERF (E13-RESOLVE, picture identical): over a multisampled depth the rays' 40 taps per texel and the composite read a
         // full-size `R8Unorm` mask made in one pass from it ([`Mask`]), not the depth itself (sample 0 of four interleaved 32-bit
-        // samples per tap: ~1.2 ms more at 4K). TEST GLUE `NFS_E13_PART=nomask` / `old`: the taps on the depth
-        let mode = (kind == DepthKind::Multi && !part.old && !part.nomask).then_some(if nearest { Mask::Nearest } else { Mask::Sample0 });
+        // samples per tap: ~1.2 ms more at 4K)
+        let mode = (kind == DepthKind::Multi).then_some(if nearest { Mask::Nearest } else { Mask::Sample0 });
         // PERF (IGPU-CHEAP, picture identical): on a weak GPU the mask made by the depth test ([`Self::make_zmask`]), not by a shader
         // reading the depth's samples. Only there: on the Apple GPU (a tile-based one, the multisampled depth loaded into the tiles
-        // for the test) it was 0.07-0.25 ms slower at 2560 x 1600 than the shader's read of sample 0. TEST GLUE `NFS_IGC=smask` /
-        // `zmask`: E13-RESOLVE's shader mask on a weak GPU too / the depth-test mask on any GPU
-        let zmode = mode.filter(|_| (self.weak && !igc.smask) || igc.zmask);
+        // for the test) it was 0.07-0.25 ms slower at 2560 x 1600 than the shader's read of sample 0
+        let zmode = mode.filter(|_| self.weak);
         let mask = mask_levels(zmode.map(|m| (m, depth.texture().sample_count())));
         let scale = [div as f32, size.0 as f32, size.1 as f32, cut_depth(planes[0], planes[1])];
         self.ubuf.write(belt, encoder, &Uniform { sun: s.uv, strength: s.strength, near: planes[0], tint: [s.tint[0], s.tint[1], s.tint[2], planes[1]], scale, mask });
@@ -409,21 +405,11 @@ impl ShaftsPass {
         };
         let (bg1, bg2) = self.bgs.get(((kind, samples), rays_depth.clone(), comp_depth.clone(), rays_view.clone()), make);
         let names = if div == PostTarget::QUARTER { LABELS_QUARTER } else { LABELS_HALF };
-        // TEST GLUE (`NFS_E13_PART`, the attribution's cuts): the rays pass only clearing its image, the composite pass without its
-        // draw or not recorded at all
-        if part.norays {
-            drop(gfx::color_pass(encoder, names.rays_pass, names.rays_prof, rays_view, wgpu::LoadOp::Clear(wgpu::Color::BLACK)));
-        } else {
-            gfx::fullscreen_pass(encoder, names.rays_pass, names.rays_prof, rays_view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), &pipes.rays, &[bg1]);
-        }
+        gfx::fullscreen_pass(encoder, names.rays_pass, names.rays_prof, rays_view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), &pipes.rays, &[bg1]);
         match fold {
             Fold::None => {
-                if !part.nopass {
-                    let mut pass = gfx::color_pass_resolve(encoder, names.comp_pass, names.comp_prof, at.colour, at.resolve, wgpu::LoadOp::Load, at.store());
-                    if !part.nocomp {
-                        gfx::draw_fullscreen(&mut pass, comp, &[bg2]);
-                    }
-                }
+                let mut pass = gfx::color_pass_resolve(encoder, names.comp_pass, names.comp_prof, at.colour, at.resolve, wgpu::LoadOp::Load, at.store());
+                gfx::draw_fullscreen(&mut pass, comp, &[bg2]);
                 None
             }
             // the composite's own shader: the beam's pass has the same colour target and no depth attachment

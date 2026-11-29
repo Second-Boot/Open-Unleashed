@@ -34,8 +34,7 @@ ash = "0.38"
 [target.'cfg(windows)'.dependencies]
 wgpu-hal = { version = "30", features = ["dx12"] }
 
-# TEST GLUE (CPU-FRAME, `NFS_CPU_FRAME`): the threads' CPU clock (`prof::cpu_clock_ns`); PLATFORM GLUE (macOS): the finisher
-# threads' QoS class (`gpu.rs` `Finisher`)
+# TEST GLUE (CPU-FRAME, `NFS_CPU_FRAME`): the threads' CPU clock (`prof::cpu_clock_ns`)
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

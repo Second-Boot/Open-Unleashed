@@ -255,9 +255,7 @@ mod tests {
         for kind in DepthKind::ALL {
             v.push((format!("shafts {kind:?}"), crate::shafts::source(kind)));
             for steps in [crate::haze::STEPS_SUBTLE, crate::haze::STEPS_STRONG] {
-                for skip in [false, true] {
-                    v.push((format!("haze {kind:?} steps={steps} skip={skip}"), crate::haze::source(kind, steps, skip)));
-                }
+                v.push((format!("haze {kind:?} steps={steps}"), crate::haze::source(kind, steps)));
             }
             for samples in [1, 4] {
                 v.push((format!("lbeam {kind:?} samples={samples}"), crate::lbeam::source(kind, samples)));

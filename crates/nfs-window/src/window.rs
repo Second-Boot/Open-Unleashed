@@ -104,10 +104,6 @@ impl WindowAttributes {
         self.visible = v;
         self
     }
-    pub fn with_resizable(mut self, r: bool) -> Self {
-        self.resizable = r;
-        self
-    }
     pub fn with_fullscreen(mut self, f: bool) -> Self {
         self.fullscreen = f;
         self
@@ -327,11 +323,6 @@ impl Window {
         self.id
     }
 
-    /// The SDL window (for code that calls SDL itself).
-    pub fn sdl_window(&self) -> *mut SDL_Window {
-        self.raw
-    }
-
     /// Ask for a [`crate::event::WindowEvent::RedrawRequested`] once the pending events are handled.
     pub fn request_redraw(&self) {
         request_redraw_of(self.id.0);
@@ -379,25 +370,9 @@ impl Window {
         }
     }
 
-    /// Ask for a drawable size in pixels (a window that is full screen keeps the screen's size). The size arrives with a
-    /// [`crate::event::WindowEvent::Resized`]; `None` = not known yet.
-    pub fn request_inner_size(&self, size: PhysicalSize<u32>) -> Option<PhysicalSize<u32>> {
-        let d = self.pixel_density();
-        // SAFETY: a live window
-        unsafe {
-            SDL_SetWindowSize(self.raw, (f64::from(size.width) / d).round().max(1.0) as i32, (f64::from(size.height) / d).round().max(1.0) as i32);
-        }
-        None
-    }
-
     pub fn is_minimized(&self) -> Option<bool> {
         // SAFETY: a live window
         Some(unsafe { SDL_GetWindowFlags(self.raw) }.0 & SDL_WINDOW_MINIMIZED.0 != 0)
-    }
-
-    pub fn is_visible(&self) -> bool {
-        // SAFETY: a live window
-        unsafe { SDL_GetWindowFlags(self.raw) }.0 & SDL_WINDOW_HIDDEN.0 == 0
     }
 
     /// The display the window is on.
@@ -457,12 +432,6 @@ impl Window {
     pub fn is_fullscreen(&self) -> bool {
         // SAFETY: a live window
         unsafe { SDL_GetWindowFlags(self.raw) }.0 & SDL_WINDOW_FULLSCREEN.0 != 0
-    }
-
-    /// Bring the window to the front and give it the focus.
-    pub fn focus_window(&self) {
-        // SAFETY: a live window
-        unsafe { SDL_RaiseWindow(self.raw) };
     }
 }
 

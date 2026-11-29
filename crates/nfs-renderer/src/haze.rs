@@ -166,10 +166,10 @@ pub(crate) struct Frame {
 const WGSL: &str = include_str!("haze.wgsl");
 
 /// The pass's shader for a depth `kind` and `steps` march steps; the arrays' sizes are the Rust ones ([`HAZE_LAMPS`], E15's
-/// `MAX_SPOTS`), written as the literals they were. `skip_dark` (E36-FOLD): the composite reads no depth where its four march
-/// texels are all black (`haze.wgsl` `SKIP_DARK`).
-pub(crate) fn source(kind: DepthKind, steps: u32, skip_dark: bool) -> String {
-    let body = WGSL.replace("SKIP_DARK_N", if skip_dark { "true" } else { "false" }).replace("STEPS_N", &steps.to_string()).replace("HAZE_LAMPS_N", &HAZE_LAMPS.to_string()).replace("MAX_SPOTS_N", &crate::MAX_SPOTS.to_string()).replace("MARCH_DIV_N", &format!("{:?}", MARCH_DIV as f32));
+/// `MAX_SPOTS`), written as the literals they were. E36-FOLD: the composite reads no depth where its four march texels are all
+/// black (`haze.wgsl` `SKIP_DARK`).
+pub(crate) fn source(kind: DepthKind, steps: u32) -> String {
+    let body = WGSL.replace("STEPS_N", &steps.to_string()).replace("HAZE_LAMPS_N", &HAZE_LAMPS.to_string()).replace("MAX_SPOTS_N", &crate::MAX_SPOTS.to_string()).replace("MARCH_DIV_N", &format!("{:?}", MARCH_DIV as f32));
     wgsl::compose_scene_depth(kind, &[wgsl::VIEW_DIR, &body])
 }
 
@@ -178,7 +178,7 @@ type Pipes = RaysPipes;
 const LABELS: RaysLabels = RaysLabels { rays_pass: "haze (march, quarter size)", rays_prof: "haze march (quarter)", comp_pass: "haze (composite)", comp_prof: "haze composite" };
 
 /// What [`HazePass`]'s bind groups are made of: the pipelines' key, the depth, the rays image, E15's spot uniform and map.
-type HazeBgKey = ((DepthKind, u32, u32, bool), wgpu::TextureView, wgpu::TextureView, wgpu::Buffer, wgpu::TextureView);
+type HazeBgKey = ((DepthKind, u32, u32), wgpu::TextureView, wgpu::TextureView, wgpu::Buffer, wgpu::TextureView);
 
 /// The pipelines (one per depth kind and sample count of the target, built when first needed), the march's image and
 /// the uniform.
@@ -187,7 +187,7 @@ pub(crate) struct HazePass {
     format: wgpu::TextureFormat,
     ubuf: UniformBuf<Uniform>,
     shadow_sampler: wgpu::Sampler,
-    pipes: Variants<(DepthKind, u32, u32, bool), Pipes>,
+    pipes: Variants<(DepthKind, u32, u32), Pipes>,
     /// the march's and the composite's bind groups, kept while the pipelines, the depth, the rays image and E15's spot
     /// uniform and map hold
     bgs: Keyed<HazeBgKey, (wgpu::BindGroup, wgpu::BindGroup)>,
@@ -211,8 +211,8 @@ impl HazePass {
 
     /// `kind`: what the depth is; `samples`: the colour's sample count (1 when the scene is already resolved); `steps`
     /// the march's step count.
-    fn build(device: &wgpu::Device, format: wgpu::TextureFormat, kind: DepthKind, samples: u32, steps: u32, skip_dark: bool) -> Pipes {
-        let module = gfx::wgsl_module(device, "haze", &source(kind, steps, skip_dark));
+    fn build(device: &wgpu::Device, format: wgpu::TextureFormat, kind: DepthKind, samples: u32, steps: u32) -> Pipes {
+        let module = gfx::wgsl_module(device, "haze", &source(kind, steps));
         let depth = kind.layout_entry();
         let uniform = |binding: u32| gfx::bgl_uniform(binding, wgpu::ShaderStages::FRAGMENT);
         let rays_tex = gfx::bgl_float(3, false);
@@ -230,12 +230,9 @@ impl HazePass {
         let OverScene { depth, kind, .. } = *at;
         let samples = at.samples.max(1);
         let steps = if f.gain > STRONG_GAIN { STEPS_STRONG } else { STEPS_SUBTLE };
-        // TEST GLUE `NFS_E36_PART` (E36-FOLD A/B and attribution): `old` / `noskip` = the composite reads the depth at every pixel
-        let part = crate::dbg::flags().e36_part;
-        let skip_dark = !part.old && !part.noskip;
-        let key = (kind, samples, steps, skip_dark);
+        let key = (kind, samples, steps);
         let (device, format) = (&self.device, self.format);
-        let pipes = self.pipes.get(key, || Self::build(device, format, kind, samples, steps, skip_dark));
+        let pipes = self.pipes.get(key, || Self::build(device, format, kind, samples, steps));
         let size = (depth.texture().width(), depth.texture().height());
         let rays_view = &PostTarget::ensure(&mut self.image, device, "haze rays", size, MARCH_DIV, gfx::RAYS_FORMAT).view;
         let mut u = Uniform {
@@ -264,23 +261,7 @@ impl HazePass {
             let bg2 = gfx::bind_group(device, "haze composite", &pipes.comp_bgl, &[depth_entry, ubuf, gfx::bg_view(3, rays_view)]);
             (bg1, bg2)
         });
-        if !(part.nomarch || part.nocomp || part.nopass) {
-            pipes.record(encoder, LABELS, rays_view, at, bg1, bg2);
-            return;
-        }
-        // TEST GLUE (`NFS_E36_PART`, the attribution's cuts): the march pass only clearing its image, the composite pass without its
-        // draw or not recorded at all
-        if part.nomarch {
-            drop(gfx::color_pass(encoder, LABELS.rays_pass, LABELS.rays_prof, rays_view, wgpu::LoadOp::Clear(wgpu::Color::BLACK)));
-        } else {
-            gfx::fullscreen_pass(encoder, LABELS.rays_pass, LABELS.rays_prof, rays_view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), &pipes.rays, &[bg1]);
-        }
-        if !part.nopass {
-            let mut pass = gfx::color_pass_resolve(encoder, LABELS.comp_pass, LABELS.comp_prof, at.colour, at.resolve, wgpu::LoadOp::Load, at.store());
-            if !part.nocomp {
-                gfx::draw_fullscreen(&mut pass, &pipes.comp, &[bg2]);
-            }
-        }
+        pipes.record(encoder, LABELS, rays_view, at, bg1, bg2);
     }
 }
 

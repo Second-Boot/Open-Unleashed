@@ -213,7 +213,7 @@ switches! {
     E34,
     /// ENHANCEMENT E33 HDR display / EDR output (registered on every platform, after E34; the backend is macOS only)
     E33,
-    /// ENHANCEMENT E37 FSR 3.1 temporal upscaling (registered last, on every platform; the backend is Windows / Linux, macOS only with `NFS_FSR_FORCE`)
+    /// ENHANCEMENT E37 FSR 3.1 temporal upscaling (registered after E33, on every platform; the backend too since ENH-UPSCALER)
     E37,
     /// ENHANCEMENT ENH-UPSCALER: the upscaler choice (0 off, 1 MetalFX, 2 FSR 3.1; registered after E37, on every platform, level 1 is macOS only)
     E38,

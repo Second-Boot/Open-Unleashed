@@ -121,7 +121,7 @@ impl Core {
         self.make_globals_bg_with(soft, None)
     }
 
-    /// [`Self::make_globals_bg`] with TEST GLUE E23-LOWRES's reduced-size light bound (`None`: the dummy).
+    /// [`Self::make_globals_bg`] with E23-LOWRES's reduced-size light bound (`None`: the dummy).
     pub(super) fn make_globals_bg_with(&self, soft: Option<&wgpu::TextureView>, lamp_low: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
         let pick = |t: Option<TextureId>| match t.and_then(|t| self.res.textures.get(t.0 as usize)) {
             Some(t) => &t.view,
@@ -287,7 +287,7 @@ pub(super) struct GlobalsSet<'a> {
     pub refl: &'a wgpu::TextureView,
     pub csm: &'a csm::CsmState,
     pub soft: &'a wgpu::TextureView,
-    /// TEST GLUE (E23-LOWRES): the reduced-size light
+    /// ENHANCEMENT E23 (E23-LOWRES): the reduced-size light
     pub lamp_low: &'a wgpu::TextureView,
     pub probe_sh: &'a wgpu::Buffer,
     pub spot: &'a spot::SpotState,

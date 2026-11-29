@@ -608,12 +608,6 @@ pub(crate) struct Reflect {
     pub(crate) refl_eye: Vec3,
     /// ENHANCEMENT E49: the faces were last drawn with the near objects (a change draws every face again)
     pub(crate) refl_near: bool,
-    /// TEST GLUE (REFL-RATE, `NFS_REFL_ORDER=motion`): the eye each face was last drawn from (the motion-led pick of the next face)
-    pub(crate) refl_eyes: [Vec3; 6],
-    /// TEST GLUE (REFL-RATE, `NFS_REFL_ORDER=motion`): the frames since each face was last drawn
-    pub(crate) refl_age: [u32; 6],
-    /// TEST GLUE (REFL-EVERY, `NFS_REFL_EVERY=<n>`): the frames since the cube was complete (faces only on every n-th)
-    pub(crate) refl_frame: u32,
     /// ENHANCEMENT E49 (REFL-VIEW): this frame's main pass queued a draw of the player's car that reads the cube (`car_draw.rs`
     /// `draw_car`: its paint, glass or sphere-map pass; not in the bumper view, nor in the driver view unless a cabin part does), and
     /// the player's layers (6..11, the distances) are current: every face's were drawn at its turn since the cube was made

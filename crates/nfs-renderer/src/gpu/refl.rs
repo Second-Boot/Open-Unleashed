@@ -74,13 +74,11 @@ pub(super) struct ReflCube {
     /// ENHANCEMENT E49: the eye each face was drawn from, and the newest
     pub(super) eyes: [glam::Vec3; 6],
     pub(super) eye: glam::Vec3,
-    /// ENHANCEMENT E49 (REFL-DEPTH; a float cube, TEST GLUE `NFS_REFL_DEPTH=0` = without): six more layers, `DIST + face`, hold the player's
+    /// ENHANCEMENT E49 (REFL-DEPTH; a float cube): six more layers, `DIST + face`, hold the player's
     /// faces' distances (mip 0, `.r`), written after each face's passes ([`Core::refl_dist`])
     pub(super) dist: bool,
     /// ENHANCEMENT E16: a face was drawn into the full cube since the probe last projected it (`Core::refl_probe`: once a frame)
     pub(super) probe_due: bool,
-    /// TEST GLUE (E8-FACE `NFS_E8_CUT=noprefilter`): the complete cube's mips were filtered once
-    pub(super) filtered_once: bool,
     /// ENHANCEMENT E49 (PERF, E8-FUSE): made with storage use, its mips filtered by the compute pass (`CoatFilter::record_sets_cs`)
     pub(super) storage: bool,
 }
@@ -119,14 +117,6 @@ impl Core {
     pub(crate) fn render_refl_face(&mut self, job: &crate::front::ReflFaceJob) {
         let crate::front::ReflFaceJob { ref scene, ref camera, face, size, clear, depth_far, ref near, own } = *job;
         let near = near.as_ref();
-        // TEST GLUE (E8-FACE `NFS_E8_CUT=stats`): what the faces draw
-        if crate::dbg::flags().e8_cut.stats {
-            use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-            static FACES_SEEN: AtomicU32 = AtomicU32::new(0);
-            if FACES_SEEN.fetch_add(1, Relaxed) % 120 == 0 {
-                tracing::info!(face, items = scene.items.len(), cars = near.map_or(0, |c| c.items.len()), lamps = scene.lamps.n, spots = scene.spots.n, "E8-FACE face stats (TEST GLUE)");
-            }
-        }
         // the player's layers of this face are drawn (E49 and `own`)
         let own = near.is_some() && own;
         let t0 = self.diag.gpu_time.start();
@@ -154,23 +144,6 @@ impl Core {
         // ENHANCEMENT E49: the near cars over the face: its pass first copies the face into its layer (`refl_pre_copy`, in the same
         // command buffer); with no car near the player's layer is the face itself (its mips are copied, not filtered again)
         let cars_drawn = own && near.is_some_and(|cars| !cars.items.is_empty());
-        // TEST GLUE (E8-FUSE `NFS_E8_CUT=stats`): per face, how often it is drawn with the player's layer and with near cars over it
-        if crate::dbg::flags().e8_cut.stats {
-            use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-            static DRAWN: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
-            static OWN_N: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
-            static CARS: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
-            static ITEMS: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
-            let f = face.min(FACES - 1) as usize;
-            let n = DRAWN[f].fetch_add(1, Relaxed) + 1;
-            OWN_N[f].fetch_add(own as u32, Relaxed);
-            CARS[f].fetch_add(cars_drawn as u32, Relaxed);
-            ITEMS[f].fetch_add(if cars_drawn { near.map_or(0, |c| c.items.len() as u32) } else { 0 }, Relaxed);
-            if f == 5 && n % 10 == 0 {
-                let g = |a: &[AtomicU32; 6]| a.iter().map(|x| x.load(Relaxed)).collect::<Vec<_>>();
-                tracing::info!(drawn = ?g(&DRAWN), own = ?g(&OWN_N), with_cars = ?g(&CARS), car_items = ?g(&ITEMS), "E49 faces by index +X -X +Z -Z +Y -Y, counts (TEST GLUE)");
-            }
-        }
         if let Some(cars) = near.filter(|_| cars_drawn) {
             crate::prof::ctx(" [env face cars]");
             self.env.near_pass = Some(NearPass::Over);
@@ -184,23 +157,20 @@ impl Core {
         self.modes.no_reflections = was_mirror;
         // the face's copies follow its passes in the frame's encoder
         let mut encoder = self.frame_cmds.take(&self.device);
-        let cut = crate::dbg::flags().e8_cut;
-        let dist = own && self.env.cube.as_ref().is_some_and(|c| c.dist) && !cut.nodist;
+        let dist = own && self.env.cube.as_ref().is_some_and(|c| c.dist);
         // ENHANCEMENT E49 (PERF, E8-FUSE): a face of the float cube with its geometry mask ends in one pass that writes the masked face
         // into its layers and its distances (`face_resolve`), in place of the mask's pass, the distances' pass and one or two copies;
-        // the same texels. TEST GLUE `NFS_E8_CUT=nofuse`: the passes below, as before
-        let fused = near.is_some() && !cut.nomask && !cut.nf_resolve && self.env.cube.as_ref().is_some_and(|c| c.format == HDR_FORMAT);
+        // the same texels (an 8-bit cube: the passes below)
+        let fused = near.is_some() && self.env.cube.as_ref().is_some_and(|c| c.format == HDR_FORMAT);
         if fused {
             self.face_resolve(&mut encoder, &depth, face, own, cars_drawn, dist, camera.near, camera.far);
         } else {
             // ENHANCEMENT E49 (NEAR-REFL2): the face's alpha marks what was drawn (1) and where the sky is (0), before its copies
-            // (TEST GLUE E8-FACE `NFS_E8_CUT=nomask`: not written)
-            if near.is_some() && !cut.nomask {
+            if near.is_some() {
                 let format = self.env.cube.as_ref().expect("refl cube").format;
                 self.near_mask(&mut encoder, &view, &depth, format);
             }
             // ENHANCEMENT E49 (REFL-DEPTH): the face's distances (after the near cars: the player's layer's own picture) into its layer
-            // (TEST GLUE E8-FACE `NFS_E8_CUT=nodist`: not written)
             if dist {
                 self.refl_dist(&mut encoder, &depth, face, camera.near, camera.far);
             }
@@ -229,9 +199,9 @@ impl Core {
         c.stale |= 1 << face;
         // ENHANCEMENT E16: the car ambient's SH is projected once a frame, after the frame's faces (`Self::refl_probe`)
         c.probe_due |= c.faces_done == ALL_FACES;
-        // PERF (CPU-FRAME, picture identical): the face's passes are finished on a finisher thread while the next face or the main
-        // view is recorded (`FrameCmds::hand_off`: the same submit, the same order)
-        self.frame_cmds.hand_off(&self.device, &mut encoder, "frame");
+        // PERF (CPU-FRAME, picture identical): the face's passes are closed and finished here, the next face or the main view
+        // recorded into a new encoder (`FrameCmds::split`: the same submit, the same order)
+        self.frame_cmds.split(&self.device, &mut encoder, "frame");
         self.frame_cmds.park(encoder);
         // `NFS_GPU_TIME`: a face's cost is added to the main frame's average (steady state: one frame = main + its faces); the
         // diagnostic submits the face on its own to time it
@@ -330,12 +300,11 @@ impl Core {
     /// REFL-DEPTH; made again when it changes).
     pub(super) fn ensure_refl_cube(&mut self, size: u32, float: bool, near: bool) {
         let format = if float { HDR_FORMAT } else { self.config.format };
-        // ENHANCEMENT E49 (REFL-DEPTH): the distance layers need the player's layers and float texels (metres); TEST GLUE
-        // `NFS_REFL_DEPTH=0` leaves them out (the plain lookup, for A/B)
-        let dist = near && float && crate::dbg::flags().refl_depth;
-        // ENHANCEMENT E49 (PERF, E8-FUSE): the float cube of the near layers takes its mips from a compute pass (TEST GLUE
-        // `NFS_E8_CUT=nfcs` / `nfpair` / `nofuse`: render passes as before, no storage use)
-        let storage = near && float && self.compute_supported && !crate::dbg::flags().e8_cut.nf_cs;
+        // ENHANCEMENT E49 (REFL-DEPTH): the distance layers need the player's layers and float texels (metres)
+        let dist = near && float;
+        // ENHANCEMENT E49 (PERF, E8-FUSE): the float cube of the near layers takes its mips from a compute pass (without compute:
+        // render passes, no storage use)
+        let storage = near && float && self.compute_supported;
         if self.env.cube.as_ref().is_none_or(|c| c.size != size || c.format != format || c.near != near || c.dist != dist) {
             let array = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("refl faces"),
@@ -356,7 +325,7 @@ impl Core {
             let tex = gfx::texture_2d(&self.device, "refl face", size, size, format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING);
             let face_view = tex.create_view(&Default::default());
             tracing::info!(size, storage, "environment cube made (storage use: the compute prefilter)");
-            self.env.cube = Some(ReflCube { size, format, array, array_view, base_view, stale: 0, face: tex, face_view, faces_done: 0, near, stale_own: 0, faces_done_own: 0, own_same: 0, eyes: [glam::Vec3::ZERO; 6], eye: glam::Vec3::ZERO, dist, probe_due: false, filtered_once: false, storage });
+            self.env.cube = Some(ReflCube { size, format, array, array_view, base_view, stale: 0, face: tex, face_view, faces_done: 0, near, stale_own: 0, faces_done_own: 0, own_same: 0, eyes: [glam::Vec3::ZERO; 6], eye: glam::Vec3::ZERO, dist, probe_due: false, storage });
             if self.env.coat.is_none() {
                 self.env.coat = Some(crate::coat::CoatFilter::new(&self.device));
             }
@@ -374,10 +343,6 @@ impl Core {
     fn refl_probe(&mut self, encoder: &mut wgpu::CommandEncoder) {
         let Some(c) = self.env.cube.as_mut().filter(|c| c.probe_due) else { return };
         c.probe_due = false;
-        // (TEST GLUE E8-FACE `NFS_E8_CUT=noprobe`: once projected, not again)
-        if crate::dbg::flags().e8_cut.noprobe && self.env.probe.as_ref().is_some_and(|p| p.ready()) {
-            return;
-        }
         if !(self.enhancements.is_on(crate::E16) && self.enhancements.is_on(crate::E8) && self.compute_supported) {
             return;
         }
@@ -394,47 +359,28 @@ impl Core {
     /// the frame's faces first ([`Self::refl_probe`]).
     /// ENHANCEMENT E16 / E49 (PERF, E8-FUSE): the probe after the mips (it reads mip 0 alone, the filter writes the mips below it, so
     /// the order changes nothing): its compute pass and its uniform's copy then sit next to the frame's own uploads (one compute and
-    /// one copy stretch fewer between the render passes). TEST GLUE `NFS_E8_CUT=nofuse`: the probe first, as before.
+    /// one copy stretch fewer between the render passes).
     pub(super) fn refl_prefilter(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        if crate::dbg::flags().e8_cut.nf_probe {
-            self.refl_probe(encoder);
-            self.refl_prefilter_mips(encoder);
-        } else {
-            self.refl_prefilter_mips(encoder);
-            self.refl_probe(encoder);
-        }
+        self.refl_prefilter_mips(encoder);
+        self.refl_probe(encoder);
     }
 
     /// ENHANCEMENT ENH-COAT: [`Self::refl_prefilter`]'s mips.
     fn refl_prefilter_mips(&mut self, encoder: &mut wgpu::CommandEncoder) {
         let (Some(c), Some(coat)) = (self.env.cube.as_mut(), self.env.coat.as_mut()) else { return };
-        // (TEST GLUE E8-FACE `NFS_E8_CUT=pfevery2`: a complete cube's mips only every other call, the stale faces kept for the next)
-        if crate::dbg::flags().e8_cut.pfevery2 && c.filtered_once {
-            use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-            static CALLS: AtomicU32 = AtomicU32::new(0);
-            if CALLS.fetch_add(1, Relaxed) % 2 == 1 {
-                return;
-            }
-        }
-        // (TEST GLUE E8-FACE `NFS_E8_CUT=noprefilter`: once filtered complete, the mips are not filtered again)
-        if crate::dbg::flags().e8_cut.noprefilter && c.faces_done == ALL_FACES && (!c.near || c.faces_done_own == ALL_FACES) && c.filtered_once {
-            c.stale = 0;
-            c.stale_own = 0;
-            return;
-        }
         // ENHANCEMENT E49: the player's layers 6..11 like the others, once all six of them are in
         let own = c.near && c.stale_own != 0 && c.faces_done_own == ALL_FACES;
         if (c.stale == 0 || c.faces_done != ALL_FACES) && !own {
             return;
         }
         // ENHANCEMENT E49 (PERF, E8-FUSE): both layer sets in one pass per (mip, face) where both are due (`CoatFilter::record_sets`, the
-        // same texels as the passes and copies below); TEST GLUE `NFS_E8_CUT=nofuse`: as before
-        if c.near && !crate::dbg::flags().e8_cut.nf_pair {
+        // same texels as the passes and copies below, which the cube without the near layers takes)
+        if c.near {
             let base = if c.stale != 0 && c.faces_done == ALL_FACES { c.stale } else { 0 };
             let (filter, copy) = if own { (c.stale_own & !c.own_same, c.stale_own & c.own_same) } else { (0, 0) };
             let cc = crate::coat::CoatCube { array: &c.array, format: c.format, size: c.size, mask: base, tan_inv: 1.0 / REFL_TAN_HALF, base: 0 };
             // ENHANCEMENT E49 (PERF, E8-FUSE): the float cube's mips in one compute pass (made with storage use, `ensure_refl_cube`);
-            // TEST GLUE `NFS_E8_CUT=nfcs`: render passes, both layer sets in one pass per (mip, face)
+            // else render passes, both layer sets in one pass per (mip, face)
             if c.format == HDR_FORMAT && c.storage {
                 coat.record_sets_cs(&self.device, &mut self.belt, encoder, cc, OWN, filter, copy);
             } else {
@@ -446,7 +392,6 @@ impl Core {
             if own {
                 c.stale_own = 0;
             }
-            c.filtered_once = c.faces_done == ALL_FACES && (!c.near || c.faces_done_own == ALL_FACES);
             return;
         }
         if c.stale != 0 && c.faces_done == ALL_FACES {
@@ -467,15 +412,13 @@ impl Core {
             }
             c.stale_own = 0;
         }
-        c.filtered_once = c.faces_done == ALL_FACES && (!c.near || c.faces_done_own == ALL_FACES);
     }
 
     /// ENHANCEMENT E49: the near lookup's globals of `scene`'s frame (`fill::NearFrame`): the cube is the twelve-layer one with all its
     /// faces, E49 and E8 on, a view that takes the map (not the mirror, not a face being drawn); `None` = off (the globals' zeros).
     pub(super) fn near_frame(&self, scene: &Scene) -> Option<fill::NearFrame> {
         let c = self.env.cube.as_ref()?;
-        // (TEST GLUE E8-FACE `NFS_E8_CUT=nonear`: off)
-        let on = !crate::dbg::flags().e8_cut.nonear && self.enhancements.is_on(crate::E49) && self.enhancements.is_on(crate::E8) && c.near && c.faces_done == ALL_FACES && scene.refl > 0.0 && !self.modes.no_reflections && !self.env.building;
+        let on = self.enhancements.is_on(crate::E49) && self.enhancements.is_on(crate::E8) && c.near && c.faces_done == ALL_FACES && scene.refl > 0.0 && !self.modes.no_reflections && !self.env.building;
         // TEST GLUE: `NFS_NEAR_DEBUG=1` shows the reflection alone on the paint; `=2` also without the box (the plain lookup); `=3` / `=4`
         // the same as a mirror (mip 0); `=5` (NEAR-REFL2) the sphere-map overlay's geometry weights alone (the shader's `env_over`)
         let debug = crate::dbg::flags().near_debug;

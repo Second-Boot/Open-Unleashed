@@ -140,8 +140,7 @@ impl Core {
             crate::prof::resolve(&mut e);
             crate::prof::finish(e)
         });
-        // (PERF, CPU-FRAME: the parts closed earlier in order, those a finisher thread finished while this one was recorded or
-        // finished, `FrameCmds::hand_off`)
+        // (PERF, CPU-FRAME: the parts closed earlier, in order, `FrameCmds::split`)
         let cbs = self.frame_cmds.drain_with(last);
         self.last_submit = Some(crate::prof::submit(&self.device, &self.queue, cbs));
         self.belt.recall();
@@ -471,7 +470,7 @@ impl Core {
             temporal: f.tcur.as_ref().map(|t| (t.jitter_ndc, t.size)),
             near: f.near,
         });
-        // TEST GLUE (E23-LOWRES): `soft.w` the reduced-size light's divisor (0 when the pass does not run)
+        // ENHANCEMENT E23 (E23-LOWRES): `soft.w` the reduced-size light's divisor (0 when the pass does not run)
         let mut globals = globals;
         if f.lamp_low > 0 {
             globals.soft[3] = f.lamp_low as f32;
@@ -520,19 +519,17 @@ impl Core {
             let (csm, contact) = (|it: &crate::DrawItem| self.csm_receive(it), Core::contact_receive);
             let rx = fill::Receivers { csm: &csm, contact: &contact };
             // ENHANCEMENT E23 / E15 (PERF, TUNNEL-LIGHTS): the lights that can reach each item
-            // (with either switch on: with E15 at 0, E23's loop would
-            // otherwise run without masks. TEST GLUE `NFS_ML_ATTR` 64: both)
+            // (with either switch on: with E15 at 0, E23's loop would otherwise run without masks)
             let tl = crate::classes::tl_masks_on(&self.enhancements);
-            // (the environment faces' passes: every light in every mask, the shader still reads them; narrowed there (TEST GLUE
-            // `NFS_TL_ENV=1`) a face of monaco1's sequence lost a spot the full lights drew: `RE/notes/ENHANCEMENTS.md` TUNNEL-LIGHTS)
-            let env_full = !crate::dbg::flags().tl_env && self.env.building;
+            // (the environment faces' passes: every light in every mask, the shader still reads them; narrowed there a face of
+            // monaco1's sequence lost a spot the full lights drew: `RE/notes/ENHANCEMENTS.md`)
+            let env_full = self.env.building;
             let cull = (tl && (lights.spot.is_some() || lights.lamps_on)).then(|| light_mask::LightCull::new(f.scene));
             // ENHANCEMENT E9 (E9-FOLVAR): the lean receiver's tests (the main view only: the mirror's and the faces' families have no use
             // for it; `ensure_pipelines` asks for the lean sets under the same condition)
-            let fv = crate::dbg::flags().e9_folvar;
             let main_view = !f.with_sprites && f.depth_far == VIEW_FAR && !self.modes.no_reflections && !self.env.building;
             // (the view's clip transform: jittered in a temporal view, the boxes' slack covers that)
-            let mut lean = lights.csm.as_ref().filter(|_| fv.var_on() && main_view).and_then(|c| folvar::LeanFrame::new(self, f.scene, n, camera, f.vp_j, c));
+            let lean = lights.csm.as_ref().filter(|_| main_view).and_then(|c| folvar::LeanFrame::new(self, f.scene, n, camera, f.vp_j, c));
             for (i, item) in f.scene.items.iter().take(n).enumerate() {
                 let mat = self.res.materials.get(item.material.0 as usize);
                 let mut o = fill::object_uniform(&of, i, item, mat.map(GpuMaterial::fill), draws[i].sky_on, &rx);
@@ -547,14 +544,11 @@ impl Core {
                     }
                     // (`refl.y`, unread by the shaders: the masks' bits)
                     o.refl[1] = light_mask::pack(m);
-                    if crate::dbg::flags().tl_stats && f.depth_far == VIEW_FAR && !f.with_sprites {
-                        light_mask::note_stats(c, i == 0, o.soft[2], m);
-                    }
                     m
                 });
                 // PERF (PERF-B): which items draw with the set that has the per-item parts
                 let mut var = fill::ItemVariant::of(&o, masks);
-                // TEST GLUE (E23-LOWRES): with the gate open, an opaque track receiver (no effect part) goes into the prepass and draws
+                // ENHANCEMENT E23 (E23-LOWRES): with the gate open, an opaque track receiver (no effect part) goes into the prepass and draws
                 // with its variant without the lamps' loop and with the read of the reduced-size light (bit 4); every other item keeps
                 // its variant without the read
                 if f.lamp_low > 0 && o.soft[2] > crate::classes::RECV_CAR + 0.5 && var.0 & 2 == 0 && f.lamp_cand.get(i).copied().unwrap_or(false) {
@@ -562,37 +556,18 @@ impl Core {
                     low_items.push(i as u32);
                 }
                 // ENHANCEMENT E9 (E9-FOLVAR): an item whose uniform and bounds keep the lean cuts from running takes the lean variant (bit 5)
-                if let Some(l) = lean.as_mut() {
-                    let cut = matches!(draws[i].group.group, pipelines::Group::AlphaToCoverage | pipelines::Group::Blend { .. } | pipelines::Group::Layered { .. });
-                    if (cut || !fv.cut_only) && l.item(&o, var, self.item_sphere(item)) {
-                        var.0 |= fill::ItemVariant::LEAN;
-                    }
+                if let Some(l) = lean.as_ref()
+                    && l.item(&o, var, self.item_sphere(item))
+                {
+                    var.0 |= fill::ItemVariant::LEAN;
                 }
                 item_var.push(var);
                 solid.push(mat.is_some_and(|m| self.alpha_test_never_fails(m, &o, &draws[i])));
                 objects.push(o);
             }
-            // TEST GLUE (E9-FOLVAR, `stats`): the lean items and why the others are not, every 120 main-view frames
-            if let Some(l) = lean.as_ref().filter(|_| fv.stats) {
-                use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-                static FRAMES: AtomicU32 = AtomicU32::new(0);
-                if FRAMES.fetch_add(1, Relaxed) % 120 == 0 {
-                    l.log();
-                }
-            }
         }
         crate::prof::cpu_count("n belt copies", 1);
         self.belt.write_buffer(encoder, &self.object_buf, 0, size).copy_from_slice(bytemuck::cast_slice(objects));
-        // TEST GLUE (E23-LOWRES, `NFS_TL_STATS=1`): how many track receivers went into the prepass, by stage
-        if f.lamp_low > 0 && crate::dbg::flags().tl_stats {
-            use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-            static FRAMES: AtomicU32 = AtomicU32::new(0);
-            if FRAMES.fetch_add(1, Relaxed) % 120 == 0 {
-                let recv = objects.iter().filter(|o| o.soft[2] > crate::classes::RECV_CAR + 0.5).count();
-                let cand = f.lamp_cand.iter().filter(|&&c| c).count();
-                tracing::info!(items = n, track_receivers = recv, opaque_candidates = cand, prepass = low_items.len(), "E23 lamp light items (TEST GLUE)");
-            }
-        }
         (self.item_var, self.solid) = (item_var, solid);
         self.lamp_low_items = low_items;
     }
@@ -657,10 +632,9 @@ impl Core {
         // the lighthouse beam's (E44, drawn right after the shafts: the composite becomes its first draw, the same order), else the
         // lens flare's on a multisampled frame, which loads and resolves the samples anyway (not with ENH-TEMPORAL: its extra
         // attachments in that pass); the haze between them adds, so the shafts after it give the same sum.
-        // TEST GLUE `NFS_E13_PART=old`: the pass of its own.
         use crate::shafts::Fold;
         let fold_shafts = match () {
-            _ if shafts.is_none() || crate::dbg::flags().e13_part.old => Fold::None,
+            _ if shafts.is_none() => Fold::None,
             _ if lbeam.is_some() => Fold::Beam,
             _ if overlay && ms && f.tcur.is_none() => Fold::Flare,
             _ => Fold::None,
@@ -777,20 +751,17 @@ impl Core {
         // PERF (picture identical): when no item of the blended half writes depth (`post.blended_depth`), the depth after it is
         // the opaque one, already in the image: no conversion
         // PERF (E13-RESOLVE, picture identical): on a multisampled frame with the lens flare after the passes they read the
-        // multisampled depth itself ([`over_scene`]), never this image: no conversion (TEST GLUE `NFS_E13_PART=old`: as before,
-        // `old,noconv` the old path without it)
+        // multisampled depth itself ([`over_scene`]), never this image: no conversion
         // ... and without the lens flare, when the shafts alone would read it (no haze), they read the multisampled depth through their
         // own mask, which takes the same nearest sample (`shafts.rs` `Mask::Nearest`): no conversion either
-        let part = crate::dbg::flags().e13_part;
-        let new_path = !part.old && !part.nomask;
-        let unread = tg.ms.is_some() && overlay && (!part.old || part.noconv);
+        let unread = tg.ms.is_some() && overlay;
         let converts = soft_view.is_some() && post.blended_depth && (post.shafts.is_some() || post.haze.is_some()) && !unread;
         // ENHANCEMENT E36 (PERF, E36-FOLD, picture identical): ... nor for the haze over the resolved image (no lens flare after it):
         // its march and composite read the multisampled depth's nearest sample themselves (`DepthKind::MultiNearest`, the value the
         // conversion would have written), and the shafts of the same frame their mask from it (`Mask::Nearest`); the conversion's
-        // full-size write and its read back are gone (TEST GLUE `NFS_E36_PART=old`: as before, `conv`: the new path with the conversion)
-        let haze_nearest = converts && tg.ms.is_some() && !overlay && post.haze.is_some() && { let p = crate::dbg::flags().e36_part; !p.old && !p.conv } && (post.shafts.is_none() || new_path);
-        let nearest = converts && new_path && tg.ms.is_some() && (post.haze.is_none() || haze_nearest);
+        // full-size write and its read back are gone
+        let haze_nearest = converts && tg.ms.is_some() && !overlay && post.haze.is_some();
+        let nearest = converts && tg.ms.is_some() && (post.haze.is_none() || haze_nearest);
         if converts && !nearest && !haze_nearest {
             let soft = self.soft.get_or_insert_with(|| crate::soft::SoftDepth::new(&self.device));
             soft_view = Some(soft.convert(&self.device, encoder, tg.depth(), tg.ms.is_some(), tg.target.width(), tg.target.height()));
@@ -899,7 +870,7 @@ impl Core {
         };
         // PERF (PERF-B): the parts whose light is off this frame (their uniform is cleared: the code would run for nothing)
         let shut = lights.shut_mask();
-        // TEST GLUE (E23-LOWRES): the reduced-size lamps' light pass this frame (its gate); a frame without it (the gate closed, not the
+        // ENHANCEMENT E23 (E23-LOWRES): the reduced-size lamps' light pass this frame (its gate); a frame without it (the gate closed, not the
         // main view, no lamps) wants the sets without the read only, and with the lamps on the main view queues the sets the open gate will want,
         // in the background (the gate opens only once they are built: no frame waits for them)
         let lamp_low = self.lamp_low_div(scene, camera, aspect, with_sprites, depth_far, tcur.is_some(), lights.lamps_on, n);
@@ -909,7 +880,7 @@ impl Core {
         // family, the 8-bit one of a sprite-only scene, was built in such a frame for nothing)
         if n > 0 {
             // ENHANCEMENT E9 (E9-FOLVAR): whether items can take the lean receiver variant this frame (as `write_objects` decides)
-            let lean = crate::dbg::flags().e9_folvar.var_on() && !with_sprites && depth_far == VIEW_FAR && !self.modes.no_reflections && !self.env.building && lights.csm.as_ref().is_some_and(|c| c.lean_view().is_some());
+            let lean = !with_sprites && depth_far == VIEW_FAR && !self.modes.no_reflections && !self.env.building && lights.csm.as_ref().is_some_and(|c| c.lean_view().is_some());
             self.ensure_pipelines(ms.map_or(1, |m| m.samples), self.cur_hdr.is_some(), tcur.is_some(), shut, lean);
             let main_view = !with_sprites && depth_far == VIEW_FAR && tcur.is_none() && !self.modes.no_reflections && !self.env.building;
             if lamp_low == 0 && main_view && lights.lamps_on && crate::classes::mesh_features(&self.enhancements) & crate::classes::feat::LAMPTEX != 0 {
@@ -928,7 +899,7 @@ impl Core {
         // particles' HDR / sun lighting and the HDR boost (on the float scene only)
         let env = fill::FrameEnv::new(scene, &self.enhancements, self.cur_hdr);
         let near = self.near_frame(scene);
-        // TEST GLUE (E23-LOWRES): the items that can be drawn into the prepass
+        // ENHANCEMENT E23 (E23-LOWRES): the items that can be drawn into the prepass
         let mut lamp_cand = Vec::new();
         if lamp_low > 0 {
             lamp_cand.resize(n, false);
@@ -940,24 +911,6 @@ impl Core {
         let f = FrameIn { scene, with_sprites, depth_far, n, tcur, vp_j, soft_split, env, near, lamp_low, lamp_cand: &lamp_cand };
         self.write_globals(&mut encoder, &f, camera);
         self.write_objects(&mut encoder, &f, camera, &lights, &mut scratch);
-        // TEST GLUE (E23-LOWRES, `NFS_TL_STATS=1`): the track receivers by stage and pipeline group
-        if f.lamp_low > 0 && crate::dbg::flags().tl_stats {
-            use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-            static FRAMES: AtomicU32 = AtomicU32::new(0);
-            if FRAMES.fetch_add(1, Relaxed) % 120 == 0 {
-                let mut h: std::collections::BTreeMap<String, u32> = Default::default();
-                for (st, list) in buckets.iter().enumerate() {
-                    for &i in list {
-                        let o = &scratch.objects[i as usize];
-                        if o.soft[2] > crate::classes::RECV_CAR + 0.5 {
-                            let d = &scratch.draws[i as usize];
-                            *h.entry(format!("stage{st} {:?} depth={} twice={}", d.group.group, d.group.depth_test, d.twice)).or_default() += 1;
-                        }
-                    }
-                }
-                tracing::info!(?h, "E23 lamp light track receivers (TEST GLUE)");
-            }
-        }
         // ENHANCEMENT E1 (FOLIAGE-OVERDRAW): an alpha-tested opaque draw whose test can never fail takes the plain opaque pipeline
         // instead of the alpha-to-coverage one: the same picture, the GPU's hidden-surface removal kept. The draw order is the original's.
         if self.pipes.multisampled && self.enhancements.is_on(crate::E1) {
@@ -991,11 +944,11 @@ impl Core {
         // ENHANCEMENT E43: the cars' contact shadow (SHADOW-REAL: its share against E9's sun shadow is split per pixel in the shader)
         self.contact_pass(&mut encoder, scene);
         crate::prof::mark(&mut encoder, Stage::ContactShadow);
-        // PERF (CPU-FRAME, picture identical): the main view's frame so far (the uploads, the shadow maps' passes) is finished on a
-        // finisher thread while this one records the main passes (`FrameCmds::hand_off`; the same submit, the same order)
+        // PERF (CPU-FRAME, picture identical): the main view's frame so far (the uploads, the shadow maps' passes) is closed and
+        // finished here, the main passes recorded into a new encoder (`FrameCmds::split`; the same submit, the same order)
         let hand_off = self.frame_main && !self.env.building && n > 0;
         if hand_off {
-            self.frame_cmds.hand_off(&self.device, &mut encoder, "frame (main passes)");
+            self.frame_cmds.split(&self.device, &mut encoder, "frame (main passes)");
         }
 
         drop(cpu);
@@ -1022,7 +975,7 @@ impl Core {
             self.lens_copy(&mut encoder, target, p, true);
             crate::prof::mark(&mut encoder, Stage::LensReference);
         }
-        // TEST GLUE (E23-LOWRES): the reduced-size prepass and lamps' light, and the main pass's globals with the light bound
+        // ENHANCEMENT E23 (E23-LOWRES): the reduced-size prepass and lamps' light, and the main pass's globals with the light bound
         let main_bg = if f.lamp_low > 0 {
             let items = std::mem::take(&mut self.lamp_low_items);
             let bg = self.lamp_low_pass(&mut encoder, &scratch.draws, &items, (target.width(), target.height()), f.lamp_low);
@@ -1053,9 +1006,9 @@ impl Core {
         // the split pass's blended half writes depth: one of its items has a blended material with depth writes (`device_states`,
         // the only blended pipelines that write it, `pipelines.rs`)
         let post = PostFlags { blended_depth: split && blended_zwrite, ..post };
-        // PERF (CPU-FRAME): ... and the main passes while this one records the passes over the scene
+        // PERF (CPU-FRAME): ... and the main passes ahead of the passes over the scene
         if hand_off {
-            self.frame_cmds.hand_off(&self.device, &mut encoder, "frame (scene passes)");
+            self.frame_cmds.split(&self.device, &mut encoder, "frame (scene passes)");
         }
         drop(cpu);
         let _cpu = crate::prof::cpu_span("encode: scene post (shafts / haze / overlay / sprites)");
@@ -1160,7 +1113,7 @@ struct FrameIn<'a> {
     env: fill::FrameEnv<'a>,
     /// ENHANCEMENT E49: the near lookup of this frame (`None` = off)
     near: Option<fill::NearFrame>,
-    /// TEST GLUE (E23-LOWRES): the reduced-size lamps' light pass's divisor this frame (0 = off) and the items that can go into its
+    /// ENHANCEMENT E23 (E23-LOWRES): the reduced-size lamps' light pass's divisor this frame (0 = off) and the items that can go into its
     /// prepass (opaque stage, depth test, a single draw; `write_objects` keeps the track receivers among them)
     lamp_low: u32,
     lamp_cand: &'a [bool],

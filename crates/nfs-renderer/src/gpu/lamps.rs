@@ -289,10 +289,7 @@ impl Core {
             let map = &self.lamp.map.as_ref().expect("lamp map made").layer_views[k];
             let mut pass = super::shadowmap::depth_pass(encoder, "lamp shadow pass", "lamp shadow", map);
             pass.set_bind_group(0, self.lamp.lights.bind_group(k), &[]);
-            // (TEST GLUE `NFS_ML_ATTR` 16, MONACO-LAMPS attribution: the map cleared, not drawn)
-            if crate::dbg::flags().ml_attr & crate::classes::ml_attr::NO_LAMP_MAPS == 0 {
-                self.draw_shadow_casters(&mut pass, scene, &self.lamp.casters[k]);
-            }
+            self.draw_shadow_casters(&mut pass, scene, &self.lamp.casters[k]);
         }
     }
 }

@@ -20,7 +20,7 @@ const WARM_MS: f64 = 150.0;
 const TIMED_FRAMES: u32 = 8;
 const TIMED_MS: f64 = 100.0;
 /// ENH-AUTO-STABLE: the timed frames' least time of the second sample of a candidate whose probe lands at the budget's edge
-/// (`EdgeRule::Long`). Measured on the Intel Iris Plus G1 at 1080p (`RE/notes/ENHANCEMENTS.md` ENH-AUTO-STABLE): over 400 ms a
+/// (the edge rule's long sample). Measured on the Intel Iris Plus G1 at 1080p (`RE/notes/ENHANCEMENTS.md` ENH-AUTO-STABLE): over 400 ms a
 /// candidate's run-to-run spread is p90 1.5 % / p95 1.8 %, over the probe's 100 ms p90 2.9-3.4 % / p95 4.5 %.
 const EDGE_TIMED_MS: f64 = 400.0;
 /// A warm-up whose frames take this many times the budget decides the candidate (it cannot fit): no timed frames.
@@ -33,24 +33,16 @@ const TIME_CAP: Duration = Duration::from_secs(20);
 const DRAIN_CAP: Duration = Duration::from_secs(10);
 
 /// **TEST GLUE** `NFS_ENH_AUTO_PROBE=<words>` (ENH-AUTO-PROBE): how a candidate is measured, for the A/B of the probe method —
-/// `old` as before ENH-AUTO-PROBE (stand-in pipeline sets, the light states' prewarm, three waited warm-up frames deciding a clear
-/// miss, eight timed), `ref` each candidate also measured as `--perf-bench` measures (the builder idle, [`REF_WARM`] +
-/// [`REF_TIMED`] frames; logged, not used), `nocap` no time cap, `log` a line per candidate with its frames' times,
-/// `warm=<ms>` / `timed=<ms>` the warm-up's and the timed frames' least time; ENH-AUTO-STABLE: `band=<share>` another edge band
-/// (`band=0`: one sample a candidate, the rule before), `rep=<n>` every candidate measured at least n times (the spread measured),
-/// `edge=median` the median of up to three samples at the edge (each as the probe), `edge=both` a second sample (as the probe) under
-/// the budget that must fit too, instead of the rule's one long sample; `edge_timed=<ms>` the long sample's least time.
+/// `ref` each candidate also measured as `--perf-bench` measures (the builder idle, [`REF_WARM`] + [`REF_TIMED`] frames; logged,
+/// not used), `log` a line per candidate with its frames' times,
+/// `warm=<ms>` / `timed=<ms>` the warm-up's and the timed frames' least time; ENH-AUTO-STABLE: `edge_timed=<ms>` the long sample's
+/// least time.
 #[derive(Debug, Clone, Copy)]
 struct ProbeGlue {
-    old: bool,
     reference: bool,
-    nocap: bool,
     log: bool,
     warm_ms: f64,
     timed_ms: f64,
-    band: f64,
-    rep: usize,
-    rule: nfs_renderer::EnhancementEdgeRule,
     edge_timed_ms: f64,
 }
 
@@ -62,21 +54,10 @@ impl ProbeGlue {
         let has = |w: &str| words.contains(&w);
         let num = |k: &str, d: f64| words.iter().find_map(|x| x.strip_prefix(k).and_then(|n| n.parse::<f64>().ok())).unwrap_or(d);
         Self {
-            old: has("old"),
             reference: has("ref"),
-            nocap: has("nocap"),
             log: has("log") || has("ref"),
             warm_ms: num("warm=", WARM_MS),
             timed_ms: num("timed=", TIMED_MS),
-            band: num("band=", nfs_renderer::ENHANCEMENT_AUTO_EDGE_BAND),
-            rep: num("rep=", 1.0).max(1.0) as usize,
-            rule: if has("edge=median") {
-                nfs_renderer::EnhancementEdgeRule::Median
-            } else if has("edge=both") {
-                nfs_renderer::EnhancementEdgeRule::BothFit
-            } else {
-                nfs_renderer::EnhancementEdgeRule::Long
-            },
             edge_timed_ms: num("edge_timed=", EDGE_TIMED_MS),
         }
     }
@@ -179,27 +160,26 @@ impl App {
         let budget = forced.unwrap_or_else(|| nfs_renderer::enhancement_auto_budget_ms(Some(refresh)));
         let shown = self.enh;
         let glue = ProbeGlue::get();
-        let (w, h, exact, timestamps) = {
+        let (w, h, exact) = {
             let r = self.renderer.as_mut().expect("renderer");
             let (w, h) = r.size();
             let exact = r.exact_pipelines();
             // ENH-AUTO-PROBE: a candidate's frames wait for its own pipeline sets (exact) and queue no others (no prewarm, and the
             // prewarm already queued dropped): a stand-in set has every part of the family and drew 1.3-2x the candidate's time on
             // an Intel iGPU, and the builder thread compiling meanwhile took the CPU and the shared power budget from the timed
-            // frames (`RE/notes/ENHANCEMENTS.md` ENH-AUTO-PROBE). **TEST GLUE** `old`: the stand-ins and the prewarm as before.
-            r.set_exact_pipelines(!glue.old);
-            r.set_auto_probe(!glue.old);
-            // (the timestamps only for `old`'s clear miss)
-            (w, h, exact, glue.old && r.auto_marks(true))
+            // frames (`RE/notes/ENHANCEMENTS.md` ENH-AUTO-PROBE).
+            r.set_exact_pipelines(true);
+            r.set_auto_probe(true);
+            (w, h, exact)
         };
         let mut pen = CaptionPen { font: self.enh_ref.as_mut().and_then(|r| r.font.take()) };
         self.enh_auto_caption_frame(&mut pen, true);
         let class = self.renderer.as_ref().map_or(nfs_renderer::GpuClass::Strong, |r| r.gpu_class());
-        let mut chooser = nfs_renderer::EnhancementAutoChooser::new_for(budget, class).with_edge(glue.band, glue.rep).with_rule(glue.rule);
+        let mut chooser = nfs_renderer::EnhancementAutoChooser::new_for(budget, class);
         // each candidate's wall time (its scene, pipelines and frames), ms
         let mut probe_cost: Vec<String> = Vec::new();
         while let Some(cand) = chooser.next() {
-            if !glue.nocap && t_start.elapsed() > TIME_CAP {
+            if t_start.elapsed() > TIME_CAP {
                 chooser.stop();
                 break;
             }
@@ -213,7 +193,7 @@ impl App {
             }
             let t_probe = Instant::now();
             self.rebuild_scene();
-            let (mut ms, mut note) = self.enh_auto_time(w, h, budget, timestamps, glue);
+            let (mut ms, mut note) = self.enh_auto_time(w, h, budget, glue);
             let mut sample = 0;
             loop {
                 if glue.log {
@@ -227,8 +207,7 @@ impl App {
                     break;
                 }
                 sample += 1;
-                let timed_ms = if chooser.rule() == nfs_renderer::EnhancementEdgeRule::Long { glue.edge_timed_ms } else { glue.timed_ms };
-                (ms, note) = self.enh_auto_resample(w, h, timed_ms, glue);
+                (ms, note) = self.enh_auto_resample(w, h, glue.edge_timed_ms, glue);
             }
             probe_cost.push(t_probe.elapsed().as_millis().to_string());
             // the loading screen is drawn with the set it was drawn with
@@ -264,15 +243,8 @@ impl App {
         if nfs_game::enhanced::set_panel_state(self.enh_stash.unwrap_or(self.enh)) {
             self.enh_panel_dirty = true;
         }
-        let method = if !glue.old {
-            "own pipeline sets, frame throughput, 2 in flight (early miss: the warm-up's throughput)"
-        } else if timestamps {
-            "old: stand-in sets, frame throughput, 2 in flight (early miss: gpu timestamps / device wait)"
-        } else {
-            "old: stand-in sets, frame throughput, 2 in flight (early miss: device wait, no timestamp queries)"
-        };
         tracing::info!(
-            method,
+            method = "own pipeline sets, frame throughput, 2 in flight (early miss: the warm-up's throughput)",
             refresh_hz = refresh,
             budget_ms = format!("{budget:.2}"),
             budget_forced = forced.is_some(),
@@ -463,10 +435,7 @@ impl App {
     /// original's frame read 0.07 ms), and a frame waited for leaves the GPU idle until the next, so its clock drops: on the M1 Pro
     /// the times jumped up to 2x from one probe to the next, on an Intel iGPU a waited frame read 1.5-3x the steady time
     /// (ENH-AUTO-PROBE; the waited warm-up frames decided a clear miss before, and rejected candidates that fit).
-    fn enh_auto_time(&mut self, w: u32, h: u32, budget: f64, timestamps: bool, glue: ProbeGlue) -> (f64, String) {
-        if glue.old {
-            return self.enh_auto_time_old(w, h, budget, timestamps);
-        }
+    fn enh_auto_time(&mut self, w: u32, h: u32, budget: f64, glue: ProbeGlue) -> (f64, String) {
         let stats = |s: nfs_renderer::AutoPipeStats| format!("stand_ins={} taken={} built_ms={:.0} wait_ms={:.0} pending={}", s.stand_ins, s.taken, s.built_ms, s.frame_wait_ms, s.pending);
         let mut note = String::new();
         let t0 = Instant::now();
@@ -546,48 +515,6 @@ impl App {
         (t0.elapsed().as_secs_f64() * 1000.0 / f64::from(n), paces)
     }
 
-    /// **TEST GLUE** (`NFS_ENH_AUTO_PROBE=old`): a candidate measured as before ENH-AUTO-PROBE: three frames waited for one by
-    /// one (they build the candidate's stand-in sets; the last one's GPU time — the larger of the timestamps' sum and the wait —
-    /// decides a clear miss), then eight timed back to back.
-    fn enh_auto_time_old(&mut self, w: u32, h: u32, budget: f64, timestamps: bool) -> (f64, String) {
-        let mut last_gpu = 0.0;
-        for _ in 0..3 {
-            let Some(r) = self.renderer.as_mut() else { return (f64::INFINITY, String::new()) };
-            let t0 = r.bench_frame_start();
-            self.render_mirror();
-            self.render_reflections();
-            let cam = self.render_camera();
-            let Some(r) = self.renderer.as_mut() else { return (f64::INFINITY, String::new()) };
-            r.bench_frame(&self.scene, &cam, w, h);
-            let s = r.bench_frame_finish(t0);
-            let wait = (s.wall_ms - s.cpu_ms).max(0.0);
-            last_gpu = if timestamps { s.gpu_ms.unwrap_or(0.0).max(wait) } else { wait };
-        }
-        if last_gpu > budget * CLEAR_MISS {
-            return (last_gpu, "old clear_miss".to_string());
-        }
-        let s = self.renderer.as_mut().map(|r| r.auto_pipe_stats()).unwrap_or_default();
-        (self.enh_auto_timed(w, h, 8), format!("old stand_ins_warm={} pending={}", s.stand_ins, s.pending))
-    }
-
-    /// `frames` frames back to back with two in flight, as a window's swap chain runs them: the elapsed time per frame, ms.
-    fn enh_auto_timed(&mut self, w: u32, h: u32, frames: u32) -> f64 {
-        let mut inflight = std::collections::VecDeque::new();
-        let t0 = Instant::now();
-        for _ in 0..frames {
-            self.render_mirror();
-            self.render_reflections();
-            let cam = self.render_camera();
-            let Some(r) = self.renderer.as_mut() else { return f64::INFINITY };
-            r.bench_frame(&self.scene, &cam, w, h);
-            r.bench_frame_pipelined(&mut inflight, 2);
-        }
-        if let Some(r) = self.renderer.as_mut() {
-            r.bench_wait_idle();
-        }
-        t0.elapsed().as_secs_f64() * 1000.0 / f64::from(frames)
-    }
-
     /// **TEST GLUE** (`NFS_ENH_AUTO_PROBE=ref`): the candidate measured as `--perf-bench` measures a set: the frames wait for
     /// their exact pipeline sets, the builder thread drained (at most 60 s), [`REF_WARM`] frames, then [`REF_TIMED`] timed.
     fn enh_auto_reference_time(&mut self, w: u32, h: u32) -> f64 {
@@ -601,8 +528,8 @@ impl App {
             r.bench_frame(&self.scene, &cam, w, h);
             r.bench_wait_idle();
         }
-        let _ = self.enh_auto_timed(w, h, REF_WARM);
-        let ms = self.enh_auto_timed(w, h, REF_TIMED);
+        let _ = self.enh_auto_run(w, h, REF_WARM, 0.0);
+        let (ms, _) = self.enh_auto_run(w, h, REF_TIMED, 0.0);
         if let Some(r) = self.renderer.as_mut() {
             r.set_exact_pipelines(exact);
             let _ = r.auto_pipe_stats();

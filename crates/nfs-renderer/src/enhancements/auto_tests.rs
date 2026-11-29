@@ -206,7 +206,6 @@ fn a_weak_class_that_fits_everything_still_ends_on_the_full_defaults() {
 #[test]
 fn a_probe_at_the_budgets_edge_is_decided_by_a_long_sample() {
     let mut c = AutoChooser::new_for(13.33, GpuClass::Weak);
-    assert_eq!(c.rule(), EdgeRule::Long);
     c.next();
     c.record(5.0);
     assert!(!c.wants_sample(), "far under the budget: decided");
@@ -230,95 +229,16 @@ fn a_probe_at_the_budgets_edge_is_decided_by_a_long_sample() {
     assert!(c.describe_probes().contains("lite=12.90(13.50/12.90)+"), "{}", c.describe_probes());
 }
 
-/// ENH-AUTO-STABLE, TEST GLUE `edge=both`: a probe just under the budget is measured again and taken only when that sample fits
-/// too (the decision's time is the larger); one over it is not taken, with no second sample.
+/// ENH-AUTO-STABLE: the band is the rule's; `band 0` is the single sample of before.
 #[test]
-fn the_both_fit_edge_rule() {
-    let mut c = AutoChooser::new_for(13.33, GpuClass::Weak).with_rule(EdgeRule::BothFit);
-    c.next();
-    c.record(5.0);
-    assert!(!c.wants_sample(), "far under the budget: decided");
-    let lite = c.next().expect("the light preset");
-    c.record(13.2); // under, within the band
-    assert!(c.wants_sample());
-    assert_eq!(c.next(), Some(lite), "the same set again");
-    c.record(13.4); // the second over: not taken
-    assert!(!c.wants_sample());
-    assert_eq!((c.probes[1].samples.len(), c.probes[1].taken), (2, false), "{}", c.describe_probes());
-    assert!((c.probes[1].ms - 13.4).abs() < 1e-9, "the larger sample");
-    assert_eq!(c.chosen(), Enhancements::ORIGINAL);
-    // just over: not taken, no second sample
-    c.next();
-    c.record(13.4);
-    assert!(!c.wants_sample());
-    assert!(!c.probes[2].taken && c.probes[2].samples.len() == 1);
-    // just under twice: taken, at the larger sample
-    let step = c.next().expect("the next step");
-    c.record(13.0);
-    assert!(c.wants_sample());
-    c.record(13.2);
-    assert!(c.probes[3].taken && c.chosen() == step);
-    assert!((c.chosen_ms().unwrap() - 13.2).abs() < 1e-9);
-    assert_eq!(c.resamples(), 2);
-    assert!(c.describe_probes().contains("lite=13.40(13.20/13.40)"), "{}", c.describe_probes());
-}
-
-/// ENH-AUTO-STABLE, TEST GLUE `edge=median`: a probe at the edge on either side is measured again and decided by the samples'
-/// median (two agreeing samples decide, a split takes a third).
-#[test]
-fn the_median_edge_rule() {
-    let mut c = AutoChooser::new_for(13.33, GpuClass::Weak).with_rule(EdgeRule::Median);
-    assert_eq!(c.next(), Some(Enhancements::ORIGINAL));
-    c.record(5.0);
-    assert!(!c.wants_sample(), "far under the budget: decided");
-    let lite = c.next().expect("the light preset");
-    c.record(13.2); // under, within the band
-    assert!(c.wants_sample());
-    assert_eq!(c.next(), Some(lite), "the same set again");
-    c.record(13.5); // over: a split
-    assert!(c.wants_sample());
-    c.record(13.4);
-    assert!(!c.wants_sample());
-    let p = &c.probes[1];
-    assert_eq!((p.name, p.samples.len(), p.taken), ("lite", 3, false), "{}", c.describe_probes());
-    assert!((p.ms - 13.4).abs() < 1e-9, "the median");
-    assert_eq!(c.chosen(), Enhancements::ORIGINAL);
-    // two agreeing samples decide (just over twice: not taken; the band is symmetric)
-    let step = c.next().expect("the first step");
-    c.record(13.6);
-    assert!(c.wants_sample());
-    c.record(13.7);
-    assert!(!c.wants_sample());
-    assert!(!c.probes[2].taken);
-    assert_ne!(c.chosen(), step);
-    // just under twice: taken, at the samples' median
-    let step = c.next().expect("the next step");
-    c.record(13.0);
-    c.record(13.2);
-    assert!(c.probes[3].taken && c.chosen() == step);
-    assert!((c.chosen_ms().unwrap() - 13.1).abs() < 1e-9);
-    assert_eq!(c.resamples(), 4);
-    assert!(c.describe_probes().contains("lite=13.40(13.20/13.50/13.40)"), "{}", c.describe_probes());
-}
-
-/// ENH-AUTO-STABLE: the band is the rule's; `band 0` (TEST GLUE) is the single sample of before, `rep` measures every candidate.
-#[test]
-fn the_edge_band_and_the_repeat_glue() {
-    let mut c = AutoChooser::new_for(13.33, GpuClass::Weak).with_edge(0.0, 1);
+fn the_edge_band() {
+    let mut c = AutoChooser::new_for(13.33, GpuClass::Weak).with_band(0.0);
     c.next();
     c.record(5.0);
     c.next();
     c.record(13.3);
     assert!(!c.wants_sample(), "no band: one sample");
     assert!(c.probes[1].taken);
-    let mut c = AutoChooser::new_for(13.33, GpuClass::Weak).with_edge(AUTO_EDGE_BAND, 3);
-    c.next();
-    c.record(5.0);
-    assert!(c.wants_sample(), "rep=3: every candidate three times");
-    c.record(5.1);
-    c.record(5.2);
-    assert!(!c.wants_sample());
-    assert_eq!(c.probes[0].samples.len(), 3);
     // the band's edges, either side of the budget
     let mut c = AutoChooser::new_for(13.33, GpuClass::Weak);
     c.next();
@@ -356,8 +276,7 @@ fn run_noisy(mut c: AutoChooser, base: f64, cost: &dyn Fn(Switch, u8) -> f64, se
 
 /// ENH-AUTO-STABLE: a noisy machine whose sun-shadow step lands 1.5 % under the budget, the probe's noise 1.8 % a sample and the
 /// long sample's 0.7 % (the Iris Plus G1 at 1080p: p95 4.5 % / 1.8 % of the 100 ms probe / the 400 ms sample, ~2.5 sd): the
-/// choice differs between runs far less often with the long sample at the edge than with one probe; the median of up to three
-/// probes (TEST GLUE `edge=median`) helps less, and only while the samples are independent.
+/// choice differs between runs far less often with the long sample at the edge than with one probe.
 #[test]
 fn a_noisy_machine_gets_the_same_choice_more_often() {
     // the original 5 ms, the HDR base 2 ms, the «light» sun shadows to 1.5 % under the budget; everything else of the light preset
@@ -378,24 +297,22 @@ fn a_noisy_machine_gets_the_same_choice_more_often() {
         }
     };
     let runs = 400;
-    let differ = |band: f64, rule: EdgeRule, long_sd: f64| {
+    let differ = |band: f64, long_sd: f64| {
         let mut seed = 7u64;
         let mut taken = 0;
         let mut extra = 0;
         for _ in 0..runs {
-            let c = run_noisy(AutoChooser::new_for(budget, GpuClass::Weak).with_edge(band, 1).with_rule(rule), 5.0, &cost, &mut seed, 0.018, long_sd);
+            let c = run_noisy(AutoChooser::new_for(budget, GpuClass::Weak).with_band(band), 5.0, &cost, &mut seed, 0.018, long_sd);
             taken += usize::from(c.chosen().level(E9) == Enhancements::E9_LIGHT);
             extra += c.resamples();
         }
         (taken.min(runs - taken), extra)
     };
-    let (one, _) = differ(0.0, EdgeRule::Long, 0.007);
-    let (long, extra) = differ(AUTO_EDGE_BAND, EdgeRule::Long, 0.007);
-    let (median, _) = differ(AUTO_EDGE_BAND, EdgeRule::Median, 0.018);
-    // one probe: ~20 % of the runs choose otherwise (P(z > 0.83)); the long sample: ~2 % (P(z > 2.1)); the median: ~10 %
+    let (one, _) = differ(0.0, 0.007);
+    let (long, extra) = differ(AUTO_EDGE_BAND, 0.007);
+    // one probe: ~20 % of the runs choose otherwise (P(z > 0.83)); the long sample: ~2 % (P(z > 2.1))
     assert!(one > runs / 8, "one probe differs in {one} of {runs}");
     assert!(long * 4 < one, "the long sample differs in {long} of {runs}, one probe in {one}");
-    assert!(long < median && median < one, "long {long}, median {median}, one {one}");
     // the cost: one long sample per run (the sun-shadow probe; the others are far from the budget)
     assert!(extra <= runs + runs / 10, "{extra} extra samples");
 }

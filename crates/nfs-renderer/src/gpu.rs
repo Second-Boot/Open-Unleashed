@@ -518,14 +518,14 @@ pub(crate) struct Core {
     soft_globals: Option<(wgpu::TextureView, wgpu::BindGroup, wgpu::BindGroup)>,
     /// ENHANCEMENT E14: the corner-shading passes (built on first use)
     ssao: Option<crate::ao::Ssao>,
-    /// TEST GLUE (ENHANCEMENT E23, E23-LOWRES): the reduced-size lamps' light pass (built on first use)
+    /// ENHANCEMENT E23 (E23-LOWRES): the reduced-size lamps' light pass (built on first use)
     lamp_low: Option<lamp_low::LampLowPass>,
-    /// TEST GLUE (E23-LOWRES): the pass's gate (open, hysteresis)
+    /// ENHANCEMENT E23 (E23-LOWRES): the pass's gate (open, hysteresis)
     lamp_gate: lamp_low::LampGate,
     lamp_gate_was: bool,
-    /// TEST GLUE (E23-LOWRES): the sets the open gate draws with are built (`Core::prewarm_lamp_low`)
+    /// ENHANCEMENT E23 (E23-LOWRES): the sets the open gate draws with are built (`Core::prewarm_lamp_low`)
     lamp_low_sets: bool,
-    /// TEST GLUE (E23-LOWRES): the pass's pipelines being built on their own thread (for this set of parts)
+    /// ENHANCEMENT E23 (E23-LOWRES): the pass's pipelines being built on their own thread (for this set of parts)
     lamp_low_build: Option<(u32, std::sync::mpsc::Receiver<lamp_low::LampLowPass>)>,
     /// ENHANCEMENT E13: the light-shafts pass (built on first use)
     shafts: Option<crate::shafts::ShaftsPass>,
@@ -561,7 +561,7 @@ pub(crate) struct Core {
     scale_blit_mirror: Option<ScaleBlit>,
     /// PERF (PERF-B): per item of the frame, its variant ([`fill::ItemVariant::of`])
     item_var: Vec<fill::ItemVariant>,
-    /// TEST GLUE (E23-LOWRES): the frame's items drawn into the reduced-size prepass (`gpu/lamp_low.rs`)
+    /// ENHANCEMENT E23 (E23-LOWRES): the frame's items drawn into the reduced-size prepass (`gpu/lamp_low.rs`)
     lamp_low_items: Vec<u32>,
     /// ENHANCEMENT E1 (FOLIAGE-OVERDRAW): per item of the frame, whether its alpha test can never fail ([`Core::solid_draws`])
     solid: Vec<bool>,
@@ -639,93 +639,11 @@ pub(crate) struct Core {
 }
 
 /// The frame's recorded work in submit order: the command buffers finished so far (an upscaler's own sits between two of
-/// ours), those a finisher thread is still finishing ([`Self::hand_off`]), and the encoder still open, whose copies come from the
-/// staging belt. Empty between frames.
+/// ours) and the encoder still open, whose copies come from the staging belt. Empty between frames.
 #[derive(Default)]
 pub(crate) struct FrameCmds {
-    done: Vec<Closed>,
+    done: Vec<wgpu::CommandBuffer>,
     open: Option<wgpu::CommandEncoder>,
-    /// PERF (CPU-FRAME): the finisher threads, made at the first hand-off (`None` before it, or with them off)
-    finisher: Option<Finisher>,
-}
-
-/// A closed command buffer of the frame: finished, or being finished on a finisher thread (its result to come).
-enum Closed {
-    Ready(wgpu::CommandBuffer),
-    Pending(std::sync::mpsc::Receiver<wgpu::CommandBuffer>),
-}
-
-impl Closed {
-    fn get(self) -> wgpu::CommandBuffer {
-        match self {
-            Closed::Ready(cb) => cb,
-            Closed::Pending(rx) => {
-                // TEST GLUE (CPU-FRAME): the main thread's wait for a finisher thread, wall clock
-                let t0 = crate::prof::cpu_on().then(std::time::Instant::now);
-                let cb = rx.recv().expect("finisher thread died");
-                if let Some(t0) = t0 {
-                    crate::prof::cpu_wall("wait for the finisher threads (wall)", t0);
-                }
-                cb
-            }
-        }
-    }
-}
-
-/// PERF (CPU-FRAME, picture identical): threads that run `CommandEncoder::finish` of a part of the frame while the main thread
-/// records the next part. wgpu 30 encodes a pass's commands into the backend's (validation, state tracking, the Metal / Vulkan /
-/// D3D12 calls) only in `finish`: two thirds of a frame's CPU time (alps, owner's set: 2.5 of 3.6 ms). The command buffers are
-/// submitted in the order they were recorded, in the same `Queue::submit` as before, so the GPU runs the same commands in the same
-/// order. Two threads, each finishing a whole encoder; off by default (TEST GLUE `NFS_PAR_FINISH=1` turns them on), never with fewer
-/// than four cores.
-struct Finisher {
-    tx: Option<std::sync::mpsc::Sender<(wgpu::CommandEncoder, std::sync::mpsc::Sender<wgpu::CommandBuffer>)>>,
-    handles: Vec<std::thread::JoinHandle<()>>,
-}
-
-impl Finisher {
-    fn new() -> Self {
-        let (tx, rx) = std::sync::mpsc::channel::<(wgpu::CommandEncoder, std::sync::mpsc::Sender<wgpu::CommandBuffer>)>();
-        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
-        let handles = (0..2)
-            .map(|i| {
-                let rx = rx.clone();
-                std::thread::Builder::new()
-                    .name(format!("wgpu finish {i}"))
-                    .spawn(move || {
-                        // PLATFORM GLUE (macOS): the thread runs at the user-interactive QoS, the class of the main thread that waits
-                        // for it, so the scheduler keeps it on the performance cores (a default-QoS thread of a busy machine is
-                        // often put on an efficiency core, two to three times slower)
-                        #[cfg(target_os = "macos")]
-                        // SAFETY: sets the calling thread's own QoS class; no pointer is passed
-                        unsafe {
-                            libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
-                        }
-                        loop {
-                            let job = rx.lock().ok().and_then(|r| r.recv().ok());
-                            let Some((encoder, back)) = job else { break };
-                            let _ = back.send(crate::prof::finish(encoder));
-                        }
-                    })
-                    .expect("finisher thread")
-            })
-            .collect();
-        Self { tx: Some(tx), handles }
-    }
-
-    /// Whether the finisher threads are wanted: turned on (TEST GLUE `NFS_PAR_FINISH=1`) and at least four cores.
-    fn wanted() -> bool {
-        crate::dbg::flags().par_finish_on && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
-    }
-}
-
-impl Drop for Finisher {
-    fn drop(&mut self) {
-        drop(self.tx.take());
-        for h in self.handles.drain(..) {
-            let _ = h.join();
-        }
-    }
 }
 
 impl FrameCmds {
@@ -742,32 +660,14 @@ impl FrameCmds {
 
     /// Close `encoder` (the frame's so far) ahead of a command buffer recorded elsewhere that must run after it.
     pub(crate) fn close(&mut self, encoder: wgpu::CommandEncoder) {
-        self.done.push(Closed::Ready(crate::prof::finish(encoder)));
+        self.done.push(crate::prof::finish(encoder));
     }
 
-    /// PERF (CPU-FRAME): close the frame's open encoder `encoder` and carry on in a new one named `label`, the closed one finished
-    /// on a finisher thread meanwhile ([`Finisher`]; on this thread when they are off). The submit takes the command buffers in
-    /// the order they were closed.
-    pub(crate) fn hand_off(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, label: &'static str) {
-        let first = std::mem::replace(encoder, device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) }));
-        if self.finisher.is_none() && Finisher::wanted() {
-            self.finisher = Some(Finisher::new());
-        }
-        match self.finisher.as_ref().and_then(|f| f.tx.as_ref()) {
-            Some(tx) => {
-                let (back, rx) = std::sync::mpsc::channel();
-                match tx.send((first, back)) {
-                    Ok(()) => self.done.push(Closed::Pending(rx)),
-                    Err(std::sync::mpsc::SendError((first, _))) => self.close(first),
-                }
-            }
-            None => self.close(first),
-        }
-    }
-
-    /// The command buffers closed so far, in order (waiting for those still being finished), then `last`.
+    /// The command buffers closed so far, in order, then `last`.
     pub(crate) fn drain_with(&mut self, last: Option<wgpu::CommandBuffer>) -> impl Iterator<Item = wgpu::CommandBuffer> + use<> {
-        let closed: Vec<wgpu::CommandBuffer> = self.done.drain(..).map(Closed::get).collect();
+        // (moved into a vector of their own: `done` keeps its capacity for the next frame)
+        let mut closed = Vec::with_capacity(self.done.len());
+        closed.append(&mut self.done);
         closed.into_iter().chain(last)
     }
 
@@ -780,7 +680,7 @@ impl FrameCmds {
 
     /// A command buffer recorded elsewhere (FSR, MetalFX), run after what is closed so far.
     pub(crate) fn push(&mut self, cb: wgpu::CommandBuffer) {
-        self.done.push(Closed::Ready(cb));
+        self.done.push(cb);
     }
 
     pub(crate) fn is_empty(&self) -> bool {

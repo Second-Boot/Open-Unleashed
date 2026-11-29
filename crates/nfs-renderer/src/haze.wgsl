@@ -164,7 +164,7 @@ fn phase(c: f32) -> f32 {
 // reached any of them: the march's terms are never negative) the weighted sum is exactly 0 whatever the weights, as is the
 // cut's, so the pixel's depth is not read at all (SKIP_DARK; with the multisampled depth read in place of the second conversion
 // those are four samples per pixel)
-const SKIP_DARK: bool = SKIP_DARK_N;
+const SKIP_DARK: bool = true;
 
 @fragment fn fs_comp(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let march_dims = vec2<i32>(textureDimensions(rays));

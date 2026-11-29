@@ -227,38 +227,6 @@ impl Core {
         (mat.alpha_blend || mat.device_states || item.alpha_test) && !self.solid.get(idx as usize).copied().unwrap_or(false)
     }
 
-    /// TEST GLUE `NFS_E9_RECV=oldcpu` (E9-RECV attribution): [`Core::draw_shadow_casters`] as before E9-RECV, one draw per caster
-    /// with its mesh's own buffer slices bound.
-    fn draw_shadow_casters_old(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Scene, casters: &[u32]) {
-        pass.set_bind_group(1, &self.object_bg, &[]);
-        let (mut cur_pipe, mut cur_mat, mut cur_mesh) = (None, u32::MAX, u32::MAX);
-        let mut material_bound = false;
-        for &idx in casters {
-            let item = &scene.items[idx as usize];
-            let mat = &self.res.materials[item.material.0 as usize];
-            let cut = self.shadow_cut(mat, item, idx);
-            if cur_pipe != Some(cut) {
-                pass.set_pipeline(if cut { &self.csm.pipe_cut } else { &self.csm.pipe_opaque });
-                cur_pipe = Some(cut);
-                cur_mat = u32::MAX;
-            }
-            // (the opaque pipeline's layout has the material group too, unread: a pass whose first caster is opaque binds that
-            // caster's, FOLIAGE-OVERDRAW: a solid cut-out can come first)
-            if (cut && cur_mat != item.material.0) || !material_bound {
-                pass.set_bind_group(2, &mat.bind_group, &[]);
-                cur_mat = item.material.0;
-                material_bound = true;
-            }
-            let mesh = &self.res.meshes[item.mesh.0 as usize];
-            if cur_mesh != item.mesh.0 {
-                mesh.bind(pass);
-                cur_mesh = item.mesh.0;
-            }
-            crate::prof::count_draw(u64::from(mesh.index_count / 3));
-            pass.draw_indexed(0..mesh.index_count, 0, idx..idx + 1);
-        }
-    }
-
     /// Draw `casters` (indices into `scene.items`) into a depth-only shadow pass whose light group (0) is set: E9's opaque /
     /// cut-out pipelines, the object buffer as group 1 (E9's cascades, E15's headlight map and E47's lamp maps).
     /// PERF (E9-RECV, picture identical): an arena's whole buffers are bound once and each mesh is addressed by its first index and
@@ -266,14 +234,11 @@ impl Core {
     /// in the items (consecutive indices) with one mesh and one pipeline / material go in one instanced draw: the same vertices,
     /// indices and objects as one draw per caster, at a fraction of the CPU (the passes' draws were most of E9's CPU cost).
     pub(super) fn draw_shadow_casters(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Scene, casters: &[u32]) {
-        if crate::dbg::flags().e9_recv.oldcpu {
-            return self.draw_shadow_casters_old(pass, scene, casters);
-        }
         // PERF (CPU-FRAME, picture identical): the pass is depth only and tests `Less` (`depth_pass`, the E9 pipelines), so each texel
         // ends with its nearest fragment's depth whatever order the casters are drawn in: they are drawn grouped by pipeline (opaque,
         // cut-out), then by the cut-outs' texture bind group, then by arena, in item order within a group. On a track of mostly distinct
         // meshes that is the same draws with a fraction of the state changes (alps: 221 pipeline and 2210 bind group changes a frame
-        // in its 6 cascade passes -> at most 2 and 805). TEST GLUE `NFS_SHADOW_ORDER=items`: the items' order, as before.
+        // in its 6 cascade passes -> at most 2 and 805).
         let mut order: Vec<(bool, u64, u32, u32)> = Vec::with_capacity(casters.len());
         order.extend(casters.iter().map(|&idx| {
             let item = &scene.items[idx as usize];
@@ -284,9 +249,7 @@ impl Core {
             let arena = self.res.meshes.get(item.mesh.0 as usize).map_or(0, |m| m.vb_serial);
             (cut, key, arena, idx)
         }));
-        if !crate::dbg::flags().shadow_items_order {
-            order.sort_unstable();
-        }
+        order.sort_unstable();
         let base_vertex = self.base_vertex;
         pass.set_bind_group(1, &self.object_bg, &[]);
         let (mut cur_pipe, mut cur_key, mut cur_mesh, mut cur_vb, mut cur_ib) = (None, u64::MAX, u32::MAX, u32::MAX, u32::MAX);

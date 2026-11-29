@@ -1,6 +1,5 @@
 //! ENHANCEMENT E23 (E23-LOWRES, at level 2, "normal"): the street lamps' light of the main view's opaque track items worked out at
-//! quarter size, read by the mesh shader instead of its loop, in a frame whose gate is open. TEST GLUE `NFS_E23_LOWRES=0` (`dbg::LampLow`)
-//! turns it off: the loop everywhere, as before.
+//! quarter size ([`DIV`]), read by the mesh shader instead of its loop, in a frame whose gate is open.
 //!
 //! * the gate ([`LampGate`]): the lamps' estimated share of the view (each lit lamp's reach as a disc on the screen, the lower half,
 //!   summed), opened after it stays at or over `GATE_ON` for `GATE_OPEN_S`, closed after it stays under `GATE_OFF` for `GATE_CLOSE_S`
@@ -13,7 +12,7 @@
 //! * those items draw with their variant without the lamps' loop and with the `LAMPTEX` part (`fill::ItemVariant` bit 4), which reads
 //!   the light back with one bilinear sample (`lamp_low_fetch`); every other receiver keeps its variant without the read.
 //!
-//! E23 below level 2, E23 off, `NFS_ENH=off` or `NFS_E23_LOWRES=0`: nothing of it exists (no part, no pass, the loop's shaders and
+//! E23 below level 2, E23 off or `NFS_ENH=off`: nothing of it exists (no part, no pass, the loop's shaders and
 //! frame). The picture differs from the loop's where the gate is open (the light is taken at the reduced size).
 
 use super::*;
@@ -24,6 +23,8 @@ use crate::gfx;
 const POS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const NRM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const LIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The reduced size's divisor (quarter size)
+const DIV: u32 = 4;
 
 /// The pass's pipelines and targets.
 pub(super) struct LampLowPass {
@@ -124,13 +125,10 @@ impl LampLowPass {
 }
 
 impl Core {
-    /// TEST GLUE (E23-LOWRES): this frame's divisor: the switch's, in the race's main view (not the mirror, an environment face, a
-    /// temporal view or a 2-D pass) with the lamps on and the part in the shaders; 0 = no pass this frame.
+    /// ENHANCEMENT E23 (E23-LOWRES): this frame's divisor ([`DIV`]), in the race's main view (not the mirror, an environment face, a
+    /// temporal view or a 2-D pass) with the lamps on, the part in the shaders and the gate open; 0 = no pass this frame.
     pub(super) fn lamp_low_div(&mut self, scene: &Scene, camera: &Camera, aspect: f32, with_sprites: bool, depth_far: f32, temporal: bool, lamps_on: bool, n: usize) -> u32 {
-        let glue = crate::dbg::flags().lamp_low;
-        let div = glue.div;
-        let on = div > 0
-            && lamps_on
+        let on = lamps_on
             && n > 0
             && !with_sprites
             && depth_far == VIEW_FAR
@@ -138,10 +136,10 @@ impl Core {
             && !self.modes.no_reflections
             && !self.env.building
             && crate::classes::mesh_features(&self.enhancements) & feat::LAMPTEX != 0;
-        // (the pass's pipelines are built on a thread of their own from the first main-view frame with the glue on; the gate opens
+        // (the pass's pipelines are built on a thread of their own from the first main-view frame with the part; the gate opens
         // only once they are there: no frame waits for them)
         let main = n > 0 && !with_sprites && depth_far == VIEW_FAR && !temporal && !self.modes.no_reflections && !self.env.building;
-        let ready = div > 0 && main && crate::classes::mesh_features(&self.enhancements) & feat::LAMPTEX != 0 && self.lamp_low_ready();
+        let ready = main && crate::classes::mesh_features(&self.enhancements) & feat::LAMPTEX != 0 && self.lamp_low_ready();
         if !on {
             // (a main-view frame without lamps closes the gate at once: nothing to light; the mirror's and the faces' frames leave it)
             if !lamps_on && n > 0 && !with_sprites && depth_far == VIEW_FAR && !temporal && !self.modes.no_reflections && !self.env.building {
@@ -150,22 +148,15 @@ impl Core {
             return 0;
         }
         let share = lamp_view_share(scene, camera, aspect);
-        let open = glue.no_gate || self.lamp_gate.frame(share, glue.on_pct.map_or(GATE_ON, |p| p as f32 / 100.0), glue.off_pct.map_or(GATE_OFF, |p| p as f32 / 100.0));
+        let open = self.lamp_gate.frame(share, GATE_ON, GATE_OFF);
         if open != self.lamp_gate_was {
             self.lamp_gate_was = open;
             tracing::info!(open, share, ready, "E23 lamp light gate flips");
         }
-        if glue.gate_log {
-            use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-            static FRAMES: AtomicU32 = AtomicU32::new(0);
-            if FRAMES.fetch_add(1, Relaxed) % 60 == 0 {
-                tracing::info!(share, open, lamps = scene.lamps.n, "E23 lamp light gate (TEST GLUE)");
-            }
-        }
-        if open && ready && (self.lamp_low_sets || glue.no_gate) { div } else { 0 }
+        if open && ready && self.lamp_low_sets { DIV } else { 0 }
     }
 
-    /// TEST GLUE (E23-LOWRES): whether the pass's pipelines for this switch set are built; starts their build on a thread of its own
+    /// ENHANCEMENT E23 (E23-LOWRES): whether the pass's pipelines for this switch set are built; starts their build on a thread of its own
     /// (once per set of parts) when they are not.
     fn lamp_low_ready(&mut self) -> bool {
         let feats = crate::classes::mesh_features(&self.enhancements) & (feat::LAMPS | feat::LSHAD | feat::LAMPTEX);
@@ -191,7 +182,7 @@ impl Core {
         false
     }
 
-    /// TEST GLUE (E23-LOWRES): the prepass of `items` (the frame's picked opaque track receivers, in order) and the light pass at
+    /// ENHANCEMENT E23 (E23-LOWRES): the prepass of `items` (the frame's picked opaque track receivers, in order) and the light pass at
     /// 1 / `div` of `size`; returns the main pass's globals bind group with the light bound.
     pub(super) fn lamp_low_pass(&mut self, encoder: &mut wgpu::CommandEncoder, draws: &[ItemDraw], items: &[u32], size: (u32, u32), div: u32) -> wgpu::BindGroup {
         let mut p = self.lamp_low.take().expect("the gate opens only with the pipelines built");

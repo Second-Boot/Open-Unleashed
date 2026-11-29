@@ -205,12 +205,7 @@ switches! {
     nfs_race_loading = "NFS_RACE_LOADING",
     nfs_refl_live = "NFS_REFL_LIVE",
     nfs_refl_faces = "NFS_REFL_FACES",
-    nfs_refl_order = "NFS_REFL_ORDER",
     nfs_refl_seq = "NFS_REFL_SEQ",
-    nfs_refl_every = "NFS_REFL_EVERY",
-    nfs_refl_view = "NFS_REFL_VIEW",
-    // TEST GLUE (E8-FACE): the environment faces' parts cut or cheapened (`app/reflections.rs` `E8Cut`)
-    nfs_e8_cut = "NFS_E8_CUT",
     nfs_replay_hover = "NFS_REPLAY_HOVER",
     nfs_replay_press = "NFS_REPLAY_PRESS",
     nfs_resim_gpu = "NFS_RESIM_GPU",

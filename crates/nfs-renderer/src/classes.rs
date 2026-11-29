@@ -172,16 +172,7 @@ pub(crate) fn wgsl_consts() -> String {
         s += &format!("const {name}: array<f32, {n}> = array<f32, {n}>({});\n", items.join(", "), n = t.len());
     }
     s += &e9_recv_wgsl(&crate::dbg::flags().e9_recv);
-    s += &e8_face_wgsl(&crate::dbg::flags().e8_cut);
     s
-}
-
-/// TEST GLUE `NFS_E8_CUT` (ENHANCEMENT E49, E8-FACE, `dbg::E8Cut`): the coat lookup's variants as the shader's `E8F_*` constants
-/// (unset: the shader's own path, `E8F_HITCACHE` 1 = the hit reused, PERF E8-FACE; a constant condition the shader compiler folds away).
-pub(crate) fn e8_face_wgsl(c: &crate::dbg::E8Cut) -> String {
-    let b = |v: bool| if v { 1.0f32 } else { 0.0 };
-    let steps = c.steps.unwrap_or(3);
-    format!("// TEST GLUE `NFS_E8_CUT` (E8-FACE, E8-FUSE)\nconst E8F_HITCACHE: f32 = {:?};\nconst E8F_OVER_NOHIT: f32 = {:?};\nconst E8F_STEPS: i32 = {steps};\nconst E8F_FACESTAT: i32 = {};\n", b(!c.nohitcache), b(c.overnohit), c.facestat)
 }
 
 /// TEST GLUE `NFS_E9_RECV` (ENHANCEMENT E9, E9-RECV, `dbg::E9Recv`): the receiver's variant as the shader's `E9R_*` constants (unset:
@@ -320,7 +311,7 @@ pub(crate) mod binding {
         CONTACTS = 24,
         /// ENHANCEMENT E47: the lamps' shadow maps
         LAMP_SHADOW = 25,
-        /// TEST GLUE (ENHANCEMENT E23, E23-LOWRES): the reduced-size lamps' light (`gpu/lamp_low.rs`)
+        /// ENHANCEMENT E23 (E23-LOWRES): the reduced-size lamps' light (`gpu/lamp_low.rs`)
         LAMP_LOW = 26,
     }
 }
@@ -383,7 +374,7 @@ pub(crate) mod feat {
         /// ENHANCEMENT E15 / E23 (PERF, TUNNEL-LIGHTS): the per-item light masks' tests in the two loops (`refl.y`,
         /// `gpu/light_mask.rs`); with either switch on (`tl_masks_on`)
         TLMASK = 17,
-        /// ENHANCEMENT E23 (E23-LOWRES, level 2; TEST GLUE `NFS_E23_LOWRES=0` off): an opaque track item reads the lamps' light from the reduced-size
+        /// ENHANCEMENT E23 (E23-LOWRES, level 2): an opaque track item reads the lamps' light from the reduced-size
         /// light pass (`gpu/lamp_low.rs`) instead of running the loop: a per-item part (`fill::ItemVariant` bit 4), only in the sets of
         /// a frame whose gate is open
         LAMPTEX = 18,
@@ -400,7 +391,7 @@ pub(crate) mod feat {
     pub const NOT_IN_MIRROR: u32 = CSM | CONTACT | SPOT | LAMPS | LSHAD | COAT | MOON | CARSH | NEAR | FOCUS | TLMASK | LAMPTEX;
 }
 
-/// ENHANCEMENT E9 (E9-FOLVAR, the default; TEST GLUE `NFS_E9_FOLVAR=0` off): the lean receiver's cuts, bits above [`feat`]'s, set (never in a
+/// ENHANCEMENT E9 (E9-FOLVAR, the default): the lean receiver's cuts, bits above [`feat`]'s, set (never in a
 /// family: [`mesh_features`] has none) only in the sets of the lean item variant (`fill::ItemVariant::LEAN`, `pipelines.rs`
 /// `variant_feats`). A bit cuts the full shader's code (`//@if !NAME` in `shader.wgsl`) that the item's uniform and bounds keep from running:
 /// without a bit the text is the full shader's, line for line.
@@ -440,7 +431,7 @@ pub(crate) fn mesh_features(e: &crate::Enhancements) -> u32 {
         (e.is_on(crate::E49) && e.is_on(crate::E8), feat::NEAR),
         (e.is_on(crate::E9), feat::FOCUS),
         (tl_masks_on(e), feat::TLMASK),
-        (e.level(crate::E23) >= LAMP_LOW_LEVEL && crate::dbg::flags().lamp_low.div > 0, feat::LAMPTEX),
+        (e.level(crate::E23) >= LAMP_LOW_LEVEL, feat::LAMPTEX),
     ] {
         if on {
             f |= bit;
@@ -454,11 +445,8 @@ pub(crate) fn mesh_features(e: &crate::Enhancements) -> u32 {
 pub(crate) const LAMP_LOW_LEVEL: u8 = 2;
 
 /// ENHANCEMENT E23 / E15 (PERF, TUNNEL-LIGHTS): whether the items carry their light masks (`gpu/light_mask.rs`, `feat::TLMASK`): with
-/// either switch on (MONACO-LAMPS; TUNNEL-LIGHTS had both, so E15 at 0 took the masks from E23's loop: TEST GLUE `NFS_ML_ATTR` 64).
+/// either switch on (MONACO-LAMPS; TUNNEL-LIGHTS had both, so E15 at 0 took the masks from E23's loop).
 pub(crate) fn tl_masks_on(e: &crate::Enhancements) -> bool {
-    if crate::dbg::flags().ml_attr & ml_attr::TL_BOTH != 0 {
-        return e.is_on(crate::E15) && e.is_on(crate::E23);
-    }
     e.is_on(crate::E15) || e.is_on(crate::E23)
 }
 
@@ -494,183 +482,14 @@ pub(crate) fn mesh_shader_source(feats: u32) -> String {
         }
     }
     assert!(stack.is_empty(), "shader.wgsl: an //@if is not closed");
-    // TEST GLUE `NFS_TL_OLD` / `NFS_TL_ATTR` (TUNNEL-LIGHTS measurement): the lights' loops patched (unset: the text as it is)
-    if feats & (feat::SPOT | feat::LAMPS) != 0 {
-        let d = crate::dbg::flags();
-        kept = tunnel_lights_variant(kept, d.tl_old, d.tl_attr);
-    }
-    // TEST GLUE `NFS_ML_ATTR` (MONACO-LAMPS measurement): the lights' work patched (unset: the text as it is)
-    let ml = crate::dbg::flags().ml_attr;
-    if ml != 0 {
-        kept = monaco_lamps_variant(kept, ml);
-    }
-    // TEST GLUE `NFS_E9_FOLVAR` (E9-FOLVAR attribution): parts cut from the cut-out entries (unset: the text as it is)
-    let fv = crate::dbg::flags().e9_folvar.cut;
-    if fv != 0 {
-        kept = folvar_attr_variant(kept, fv);
-    }
     // (`ign`: the front-end focus shadow's per-pixel turn, ENH-FE3D; the turns: the Vogel discs, the water's ripple)
     crate::wgsl::compose(&[&wgsl_consts(), crate::wgsl::IGN, crate::wgsl::ANGLES, crate::wgsl::BYTE, crate::wgsl::NDC_UV, crate::wgsl::LINEAR_Z, SH_LUMA, &faces_wgsl(), OBJECT_WGSL, &kept])
-}
-
-/// TEST GLUE `NFS_TL_ATTR` bits (TUNNEL-LIGHTS measurement, [`tunnel_lights_variant`]): the street lamps' loop empty, the spots'
-/// loop empty, the spots' shadow lookup gone (fully lit).
-pub(crate) mod tl_attr {
-    pub const NO_LAMPS: u32 = 1;
-    pub const NO_SPOTS: u32 = 2;
-    pub const NO_SPOT_SHADOW: u32 = 4;
-    #[cfg(test)]
-    pub const ALL: u32 = 7;
-}
-
-/// TEST GLUE `NFS_TL_OLD=1` / `NFS_TL_ATTR=<bits>` (ENHANCEMENT E23 / E15, TUNNEL-LIGHTS measurement, `dbg::Flags`): `shader.wgsl`'s
-/// lights' loops patched. `old`: without the per-item mask tests (every light of the frame looked at, the text before
-/// TUNNEL-LIGHTS); `attr` ([`tl_attr`]) cuts a part for the attribution of the cost. Panics when the text it patches has moved.
-pub(crate) fn tunnel_lights_variant(src: String, old: bool, attr: u32) -> String {
-    const LAMPS_TEST: &str = "        if i < TL_LAMP_BITS && (bitcast<u32>(object.refl.y) & (1u << u32(i))) == 0u {\n            continue;\n        }\n";
-    const SPOTS_TEST: &str = "        if (bitcast<u32>(object.refl.y) & (1u << u32(i + TL_LAMP_BITS))) == 0u {\n            continue;\n        }\n";
-    const SPOT_SHADOW: &str = "        if f32(i) < spots.shadow.x {\n";
-    let patch = |src: String, from: &str, to: &str| {
-        // (a part the feature set cut is not there: nothing to patch)
-        match src.matches(from).count() {
-            0 => src,
-            1 => src.replacen(from, to, 1),
-            _ => panic!("NFS_TL_*: `{from}` is not unique in shader.wgsl"),
-        }
-    };
-    let mut s = src;
-    if old {
-        s = patch(s, LAMPS_TEST, "");
-        s = patch(s, SPOTS_TEST, "");
-    }
-    if attr & tl_attr::NO_LAMPS != 0 {
-        s = patch(s, "    let count = i32(lamps.params.x);\n", "    let count = 0;\n");
-    }
-    if attr & tl_attr::NO_SPOTS != 0 {
-        s = patch(s, "    let count = i32(spots.params.x);\n", "    let count = 0;\n");
-    }
-    if attr & tl_attr::NO_SPOT_SHADOW != 0 {
-        s = patch(s, SPOT_SHADOW, "        if false {\n");
-    }
-    s
-}
-
-/// TEST GLUE `NFS_E9_FOLVAR` attribution bits (ENHANCEMENT E9, E9-FOLVAR, `dbg::E9FolVar`): the parts [`folvar_attr_variant`] cuts
-/// from the cut-out entries.
-pub(crate) mod folvar {
-    pub const LAYER: u32 = 1;
-    pub const COVER: u32 = 2;
-    pub const BAND: u32 = 4;
-    pub const CARSH: u32 = 8;
-    pub const CONTACT: u32 = 16;
-    pub const BLOB: u32 = 32;
-    pub const DECAL: u32 = 64;
-    pub const FOGSUN: u32 = 128;
-    pub const ALL: u32 = 255;
-}
-
-/// TEST GLUE `NFS_E9_FOLVAR=c<part>` (ENHANCEMENT E9, E9-FOLVAR attribution, `dbg::E9FolVar`): `shader.wgsl` patched so the parts in
-/// `cut` ([`folvar`]) do not run in the cut-out entries (those that call `e9r_cutout`: `fs_opaque_a2c`, `fs_main`, `fs_layers`); the
-/// shader compiler folds the flag (a constant after inlining), so the code is gone from those entries only. A text the feature set
-/// cut is not there and is left alone; one that moved panics.
-pub(crate) fn folvar_attr_variant(src: String, cut: u32) -> String {
-    let patch = |src: String, from: &str, to: &str| match src.matches(from).count() {
-        0 => src,
-        1 => src.replacen(from, to, 1),
-        _ => panic!("NFS_E9_FOLVAR: `{from}` is not unique in shader.wgsl"),
-    };
-    let mut s = patch(src, "var<private> e9r_entry: f32 = 0.0;\n", "var<private> e9r_entry: f32 = 0.0;\nvar<private> fv_cut: bool = false;\n");
-    s = patch(s, "    e9r_entry = max(E9R_FOL1, E9R_FOLSKIP * 2.0);\n", "    e9r_entry = max(E9R_FOL1, E9R_FOLSKIP * 2.0);\n    fv_cut = true;\n");
-    let rows: [(u32, &str, &str); 8] = [
-        (folvar::LAYER, "        if csm.dir.w > 0.5 || (globals.refl.z > 0.0 && object.refl.z > 0.5) {", "        if !fv_cut && (csm.dir.w > 0.5 || (globals.refl.z > 0.0 && object.refl.z > 0.5)) {"),
-        (folvar::COVER, "    if E9R_NOCOVER > 0.5 {", "    if E9R_NOCOVER > 0.5 || fv_cut {"),
-        (folvar::BAND, "        if t > 0.0 {", "        if t > 0.0 && !fv_cut {"),
-        (folvar::CARSH, "        let carsh = csm.carsh.x > 0.5 && s < a0;", "        let carsh = csm.carsh.x > 0.5 && s < a0 && !fv_cut;"),
-        (folvar::CONTACT, "    let contact_rx = contacts.params.x > 0.5 && object.sky_on.w > 0.5;", "    let contact_rx = contacts.params.x > 0.5 && object.sky_on.w > 0.5 && !fv_cut;"),
-        (folvar::BLOB, "            if csm.dir.w > 0.5 && csm_mode_is(SHADOW_SUN) {", "            if csm.dir.w > 0.5 && csm_mode_is(SHADOW_SUN) && !fv_cut {"),
-        (folvar::DECAL, "    if csm.dir.w > 0.5 && object.lit_d.w > RECV_DECAL - 0.5 {", "    if csm.dir.w > 0.5 && object.lit_d.w > RECV_DECAL - 0.5 && !fv_cut {"),
-        (folvar::FOGSUN, "    if globals.fogsun.w > 0.0 && object.sky_on.z <= 0.0 {", "    if globals.fogsun.w > 0.0 && object.sky_on.z <= 0.0 && !fv_cut {"),
-    ];
-    for (bit, from, to) in rows {
-        if cut & bit != 0 {
-            s = patch(s, from, to);
-        }
-    }
-    s
-}
-
-/// TEST GLUE `NFS_ML_ATTR` bits (MONACO-LAMPS measurement, [`monaco_lamps_variant`]; the picture is wrong with most of them, only the
-/// time counts): the street lamps' loop kept but run 0 times (a count the compiler cannot know), E47's lookup kept but never taken,
-/// the spots' loop kept but run 0 times, the per-pixel view of the lights' work (R the lamps past the distance test, G E47's
-/// lookups, 0.2 each, B the entry: 0 `fs_opaque_solid`, 0.25 `fs_opaque_a2c`, 0.5 `fs_opaque`, 0.75 `fs_main`), E47's maps and E15's
-/// map cleared but not drawn (`gpu/lamps.rs`, `gpu/spot.rs`); the light masks only with both E15 and E23 on (before MONACO-LAMPS,
-/// `tl_masks_on`); the lamps' loop without its early exit above the cone (before MONACO-LAMPS); with the view, B the lamps past
-/// the cone's exit instead of the entry (0.2 each).
-pub(crate) mod ml_attr {
-    pub const LAMPS_RUN0: u32 = 1;
-    pub const LSHAD_NEVER: u32 = 2;
-    pub const SPOTS_RUN0: u32 = 4;
-    pub const VIEW: u32 = 8;
-    pub const NO_LAMP_MAPS: u32 = 16;
-    pub const NO_SPOT_MAP: u32 = 32;
-    pub const TL_BOTH: u32 = 64;
-    pub const NO_CONE_EXIT: u32 = 128;
-    pub const VIEW_CONE: u32 = 256;
-}
-
-/// TEST GLUE `NFS_ML_ATTR=<bits>` (ENHANCEMENT E23 / E15 / E47, MONACO-LAMPS measurement, `dbg::Flags`): `shader.wgsl`'s lights' work
-/// patched ([`ml_attr`]). A text the feature set cut is not there and is left alone; one that moved panics.
-pub(crate) fn monaco_lamps_variant(src: String, attr: u32) -> String {
-    let patch = |src: String, from: &str, to: &str| match src.matches(from).count() {
-        0 => src,
-        1 => src.replacen(from, to, 1),
-        _ => panic!("NFS_ML_ATTR: `{from}` is not unique in shader.wgsl"),
-    };
-    let mut s = src;
-    if attr & ml_attr::LAMPS_RUN0 != 0 {
-        s = patch(s, "    let count = i32(lamps.params.x);\n", "    let count = select(0, i32(lamps.params.x), lamps.params.x > 1.0e9);\n");
-    }
-    if attr & ml_attr::LSHAD_NEVER != 0 {
-        s = patch(s, "        if lamps.col[i].w > 0.5 && w > 0.0 && cone", "        if lamps.col[i].w > 1.0e9 && w > 0.0 && cone");
-    }
-    if attr & ml_attr::NO_CONE_EXIT != 0 {
-        s = patch(s, "        if l.y <= LAMP_CONE_START {\n            continue;\n        }\n", "");
-    }
-    if attr & ml_attr::SPOTS_RUN0 != 0 {
-        s = patch(s, "    let count = i32(spots.params.x);\n", "    let count = select(0, i32(spots.params.x), spots.params.x > 1.0e9);\n");
-    }
-    if attr & ml_attr::VIEW != 0 {
-        s = patch(s, "fn held(c0: vec4<f32>) -> vec4<f32> {\n    var c = c0;\n", "var<private> ml_reach: u32;\nvar<private> ml_look: u32;\nvar<private> ml_kind: u32;\nfn held(c0: vec4<f32>) -> vec4<f32> {\n    var c = vec4<f32>(f32(min(ml_reach, 5u)) * 0.2, f32(min(ml_look, 5u)) * 0.2, f32(ml_kind) * 0.25, c0.a);\n");
-        s = patch(s, "        if dist >= radius {\n            continue;\n        }\n", "        if dist >= radius {\n            continue;\n        }\n        ml_reach += 1u;\n");
-        s = patch(s, "    let info = lamps.sinfo[k];\n", "    ml_look += 1u;\n    let info = lamps.sinfo[k];\n");
-        for (entry, kind) in [("fs_opaque_a2c", 1), ("fs_opaque", 2), ("fs_main", 3)] {
-            s = patch(s, &format!("fn {entry}(in: VsOut) -> @location(0) vec4<f32> {{\n"), &format!("fn {entry}(in: VsOut) -> @location(0) vec4<f32> {{\n    ml_kind = {kind}u;\n"));
-        }
-        if attr & ml_attr::VIEW_CONE != 0 {
-            s = patch(s, "f32(ml_kind) * 0.25, c0.a);\n", "f32(min(ml_cone, 5u)) * 0.2, c0.a);\n");
-            s = patch(s, "var<private> ml_kind: u32;\n", "var<private> ml_kind: u32;\nvar<private> ml_cone: u32;\n");
-            s = patch(s, "        if l.y <= LAMP_CONE_START {\n            continue;\n        }\n", "        if l.y <= LAMP_CONE_START {\n            continue;\n        }\n        ml_cone += 1u;\n");
-        }
-    }
-    s
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     /// TEST GLUE `NFS_E9_RECV` (E9-RECV): unset, the emitted constants keep the shader's own path (no cascade lit or one-tap, the
     /// shader's own blend band, no entry cut); the parts parse as documented.
-    /// ENHANCEMENT E49 (PERF, E8-FACE): unset, the coat reuses the overlay's REFL-DEPTH hit and the glue's variants are off;
-    /// `nohitcache` is the path before it.
-    #[test]
-    fn the_e8_face_glue_unset_reuses_the_hit() {
-        let d = e8_face_wgsl(&crate::dbg::E8Cut::default());
-        for want in ["const E8F_HITCACHE: f32 = 1.0;", "const E8F_OVER_NOHIT: f32 = 0.0;", "const E8F_STEPS: i32 = 3;", "const E8F_FACESTAT: i32 = 0;"] {
-            assert!(d.contains(want), "{want}");
-        }
-        let c = crate::dbg::E8Cut::parse("nohitcache, steps1");
-        assert!(e8_face_wgsl(&c).contains("const E8F_HITCACHE: f32 = 0.0;") && e8_face_wgsl(&c).contains("const E8F_STEPS: i32 = 1;"));
-    }
-
     #[test]
     fn the_e9_recv_glue_unset_keeps_the_shader_path() {
         let d = e9_recv_wgsl(&crate::dbg::E9Recv::default());
@@ -678,8 +497,8 @@ pub(crate) mod tests {
             assert!(d.contains(want), "{want}");
         }
         assert!(d.contains(&format!("const E9R_BAND: f32 = {CASCADE_BLEND:?};")));
-        let r = crate::dbg::E9Recv::parse("one2, lit3,band16,noblend,fol1,oldcpu");
-        assert_eq!((r.one_from, r.lit_from, r.band, r.fol1, r.oldcpu), (2, 3, 0, true, true));
+        let r = crate::dbg::E9Recv::parse("one2, lit3,band16,noblend,fol1");
+        assert_eq!((r.one_from, r.lit_from, r.band, r.fol1), (2, 3, 0, true));
     }
 
     use super::*;
@@ -736,27 +555,18 @@ pub(crate) mod tests {
         assert_eq!(mesh_features(&crate::Enhancements::ORIGINAL), 0);
     }
 
-    /// TEST GLUE (TUNNEL-LIGHTS): every `NFS_TL_OLD` / `NFS_TL_ATTR` variant of the full shader patches its text (each patch finds
-    /// what it replaces) and validates; the old loops are the plain `for i < count` ones.
+    /// ENHANCEMENT E23 / E15 (TUNNEL-LIGHTS): the full shader's two lights' loops test the item's masks, and the lamps' bit count is
+    /// the Rust side's.
     #[test]
-    fn the_tunnel_lights_variants_validate() {
+    fn the_lights_loops_test_the_masks() {
         let base = mesh_shader_source(feat::ALL);
-        let old = tunnel_lights_variant(base.clone(), true, 0);
-        assert_eq!((base.matches("bitcast<u32>(object.refl.y)").count(), old.matches("bitcast<u32>(object.refl.y)").count()), (2, 0));
+        assert_eq!(base.matches("bitcast<u32>(object.refl.y)").count(), 2);
         assert!(base.contains(&format!("const TL_LAMP_BITS: i32 = {};", crate::gpu::TL_LAMP_BITS)));
-        for o in [false, true] {
-            for attr in 0..=tl_attr::ALL {
-                let s = tunnel_lights_variant(base.clone(), o, attr);
-                assert!(attr == 0 && !o || s != base, "{o} {attr} patched nothing");
-                let module = naga::front::wgsl::parse_str(&s).unwrap_or_else(|e| panic!("{o} {attr}: {e}"));
-                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{o} {attr}: {e:?}"));
-            }
-        }
+        assert!(!mesh_shader_source(feat::ALL & !feat::TLMASK).contains("bitcast<u32>(object.refl.y)"));
     }
 
-    /// TEST GLUE (E9-FOLVAR): every attribution patch finds its text in the full shader and the patched shader validates; every lean
-    /// set validates, each lean cut cuts something, and a shader without a lean bit is the same text as before (the full one is
-    /// shader.wgsl's: `the_parts_are_marked`)
+    /// ENHANCEMENT E9 (E9-FOLVAR): every lean set validates, each lean cut cuts something, and a shader without a lean bit is the
+    /// same text as before (the full one is shader.wgsl's: `the_parts_are_marked`)
     #[test]
     fn the_folvar_variants_validate() {
         let validate = |s: &str, what: &str| {
@@ -764,11 +574,6 @@ pub(crate) mod tests {
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{what}: {e:?}"));
         };
         let base = mesh_shader_source(feat::ALL);
-        let none = folvar_attr_variant(base.clone(), 0);
-        for k in 0..8 {
-            assert_ne!(folvar_attr_variant(base.clone(), 1 << k), none, "attribution bit {k} patched nothing");
-        }
-        validate(&folvar_attr_variant(base.clone(), folvar::ALL), "attribution, all");
         for (name, bit) in lean::NAMES {
             let s = mesh_shader_source(feat::ALL | bit);
             assert!(s.len() < base.len(), "{name} cuts nothing");
@@ -780,7 +585,7 @@ pub(crate) mod tests {
         assert_eq!(lean::ALL & feat::ALL, 0, "the lean cuts' bits are above the parts'");
     }
 
-    /// TEST GLUE (E23-LOWRES): the sets the glue builds validate: an item's set without the lamps' loop that reads the reduced-size
+    /// ENHANCEMENT E23 (E23-LOWRES): the sets the pass builds validate: an item's set without the lamps' loop that reads the reduced-size
     /// light (with and without the spots), and the light pass's module (the lamps without the masks)
     #[test]
     fn the_lamp_low_sets_validate() {
@@ -791,23 +596,6 @@ pub(crate) mod tests {
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{f:#x}: {e:?}"));
         }
         assert!(!mesh_shader_source(feat::ALL & !feat::LAMPTEX).contains("lamp_low"));
-    }
-
-    /// TEST GLUE (MONACO-LAMPS): every shader-text bit of `NFS_ML_ATTR` patches the full shader (and the view the original's) and
-    /// validates.
-    #[test]
-    fn the_monaco_lamps_variants_validate() {
-        let base = mesh_shader_source(feat::ALL);
-        let shader_bits = [ml_attr::LAMPS_RUN0, ml_attr::LSHAD_NEVER, ml_attr::SPOTS_RUN0, ml_attr::VIEW, ml_attr::NO_CONE_EXIT];
-        for attr in (1..512u32).filter(|a| a & (ml_attr::NO_LAMP_MAPS | ml_attr::NO_SPOT_MAP | ml_attr::TL_BOTH) == 0) {
-            let s = monaco_lamps_variant(base.clone(), attr);
-            assert!(shader_bits.iter().all(|&b| attr & b == 0 || monaco_lamps_variant(base.clone(), b) != base), "{attr} patched nothing");
-            let module = naga::front::wgsl::parse_str(&s).unwrap_or_else(|e| panic!("{attr}: {e}"));
-            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{attr}: {e:?}"));
-        }
-        let off = monaco_lamps_variant(mesh_shader_source(0), ml_attr::VIEW);
-        assert!(off.contains("ml_kind = 1u;"));
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&naga::front::wgsl::parse_str(&off).unwrap()).unwrap();
     }
 
     /// The size in bytes of the mesh shader's struct `name` (every part in: the layout naga gives it, the one the GPU reads).

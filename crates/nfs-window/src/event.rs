@@ -10,12 +10,6 @@ pub enum ElementState {
     Released,
 }
 
-impl ElementState {
-    pub fn is_pressed(self) -> bool {
-        self == Self::Pressed
-    }
-}
-
 /// A mouse button (SDL's 1 left, 2 middle, 3 right, 4 / 5 the side buttons).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MouseButton {
