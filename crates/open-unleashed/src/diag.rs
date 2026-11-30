@@ -114,24 +114,33 @@ fn report(headline: &str, detail: &str, log: Option<&PathBuf>) {
         return;
     }
     let log = log.map_or_else(|| "(no log file was written)".to_string(), |p| p.display().to_string());
-    message_box(&format!("{headline}\n\n{detail}\n\nLog: {log}"));
+    message_box(&format!("{headline}\n\n{detail}\n\nLog: {log}"), true);
+}
+
+/// A message (not an error) in the same native box, for a run that has no window (`--export-textures`); printed too.
+pub fn notice(text: &str) {
+    println!("{text}");
+    if cfg!(debug_assertions) || std::env::var_os("NFS_NO_FOCUS").is_some() {
+        return;
+    }
+    message_box(text, false);
 }
 
 #[cfg(windows)]
-fn message_box(text: &str) {
+fn message_box(text: &str, error: bool) {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn MessageBoxW(hwnd: *mut core::ffi::c_void, text: *const u16, caption: *const u16, ty: u32) -> i32;
     }
     let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
     let (t, c) = (wide(text), wide(crate::brand::TITLE));
-    // MB_OK | MB_ICONERROR
-    unsafe { MessageBoxW(core::ptr::null_mut(), t.as_ptr(), c.as_ptr(), 0x10) };
+    // MB_OK | MB_ICONERROR, else MB_OK | MB_ICONINFORMATION
+    unsafe { MessageBoxW(core::ptr::null_mut(), t.as_ptr(), c.as_ptr(), if error { 0x10 } else { 0x40 }) };
 }
 
 /// macOS: a Core Foundation alert, which needs no running `NSApplication` (the error comes before the window exists).
 #[cfg(target_os = "macos")]
-fn message_box(text: &str) {
+fn message_box(text: &str, error: bool) {
     use std::ffi::c_void;
     type CFStringRef = *const c_void;
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -152,7 +161,7 @@ fn message_box(text: &str) {
             response: *mut usize,
         ) -> i32;
     }
-    // kCFStringEncodingUTF8; flags 0 = kCFUserNotificationStopAlertLevel; null buttons = one "OK"
+    // kCFStringEncodingUTF8; flags 0 = kCFUserNotificationStopAlertLevel, 1 = NoteAlertLevel; null buttons = one "OK"
     const UTF8: u32 = 0x0800_0100;
     let cf = |s: &str| unsafe { CFStringCreateWithBytes(std::ptr::null(), s.as_ptr(), s.len() as isize, UTF8, 0) };
     let (header, message) = (cf(crate::brand::TITLE), cf(text));
@@ -162,7 +171,7 @@ fn message_box(text: &str) {
     let null = std::ptr::null();
     let mut response = 0usize;
     unsafe {
-        CFUserNotificationDisplayAlert(0.0, 0, null, null, null, header, message, null, null, null, &mut response);
+        CFUserNotificationDisplayAlert(0.0, usize::from(!error), null, null, null, header, message, null, null, null, &mut response);
         CFRelease(header);
         CFRelease(message);
     }
@@ -170,11 +179,12 @@ fn message_box(text: &str) {
 
 /// Linux and the other Unixes: the desktop's own dialog tool when one is installed (GNOME / KDE), else only the log and stderr.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn message_box(text: &str) {
+fn message_box(text: &str, error: bool) {
     use std::process::Command;
     let title = crate::brand::TITLE;
-    if Command::new("zenity").args(["--error", "--no-markup", "--title", title, "--text", text]).status().is_ok() {
+    let (zenity, kdialog) = if error { ("--error", "--error") } else { ("--info", "--msgbox") };
+    if Command::new("zenity").args([zenity, "--no-markup", "--title", title, "--text", text]).status().is_ok() {
         return;
     }
-    let _ = Command::new("kdialog").args(["--title", title, "--error", text]).status();
+    let _ = Command::new("kdialog").args(["--title", title, kdialog, text]).status();
 }

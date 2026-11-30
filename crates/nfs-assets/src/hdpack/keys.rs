@@ -17,6 +17,9 @@ pub fn safe(name: &str) -> String {
     out
 }
 
+/// The first component of every key (the `key_*` functions below).
+pub const KEY_CLASSES: &[&str] = &["track", "sky", "car", "carglobal"];
+
 /// `track/<track>/<entry>`
 pub fn key_track(track: &str, entry: &str) -> String {
     format!("track/{}/{}", safe(track), safe(entry))

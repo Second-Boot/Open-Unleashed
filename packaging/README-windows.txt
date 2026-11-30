@@ -14,6 +14,8 @@ The first start may show a Windows Firewall prompt: network races use UDP port 9
 dxcompiler.dll and dxil.dll beside the executable are the official DirectX Shader Compiler (licences in licenses\dxc):
 the DirectX 12 backend compiles shaders with them much faster; without them the game still runs. An Intel integrated
 GPU uses DirectX 12 by default; set WGPU_BACKEND=vulkan (or dx12 / gl) to choose the backend by hand.
+HD textures from your own upscaler: export_textures.bat writes every texture, named as the pack needs, into the exported_textures
+folder here; upscale them 4x keeping the folders and names, put the result in hd_textures/x4 (docs/en/enhanced.md).
 Saves, settings and open-unleashed.log: %APPDATA%\PorscheUnleashed (NFS5_SAVE_DIR overrides).
 More: docs/en/install.md in the source repository.
 
@@ -34,5 +36,7 @@ More: docs/en/install.md in the source repository.
 dxcompiler.dll и dxil.dll рядом с программой - официальный DirectX Shader Compiler (лицензии в licenses\dxc):
 с ними DirectX 12 компилирует шейдеры намного быстрее; без них игра всё равно работает. Встроенная видеокарта Intel
 по умолчанию работает через DirectX 12; WGPU_BACKEND=vulkan (или dx12 / gl) выбирает API вручную.
+HD-текстуры своим апскейлером: export_textures.bat выписывает все текстуры с нужными пакету именами в папку exported_textures
+рядом; увеличьте их в 4 раза, сохранив папки и имена, и положите результат в hd_textures/x4 (docs/ru/enhanced.md).
 Сохранения, настройки и open-unleashed.log: %APPDATA%\PorscheUnleashed (NFS5_SAVE_DIR меняет папку).
 Подробнее: docs/ru/install.md в репозитории с исходниками.

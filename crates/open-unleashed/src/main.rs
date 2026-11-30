@@ -78,6 +78,27 @@ fn main() {
     }
 }
 
+/// ENHANCEMENT E41: `--export-textures <dir>`: every track's and car's textures as RGBA PNGs named by their HD pack keys
+/// (`nfs_assets::hdpack::export`, what `asset-extractor hd-export --all` writes), for a player to upscale x4 into `hd_textures/x4`.
+/// The end is shown in a box (a release build on Windows has no console).
+fn export_textures(out: &std::path::Path) -> Result<()> {
+    let paths = GamePaths::locate()?;
+    tracing::info!(root = %paths.root.display(), out = %out.display(), "HD texture export (ENHANCEMENT E41)");
+    let opts = nfs_assets::hdpack::export::ExportOptions { all: true, png: true, ..Default::default() };
+    let s = nfs_assets::hdpack::export::export(&paths, out, &opts, &mut |note, line| match note {
+        nfs_assets::hdpack::export::Note::Info => tracing::info!("{line}"),
+        nfs_assets::hdpack::export::Note::Warning => tracing::warn!("{line}"),
+    })?;
+    tracing::info!(pngs = s.pngs, rows = s.rows, "HD texture export done (ENHANCEMENT E41)");
+    let out = std::path::absolute(out).unwrap_or_else(|_| out.to_path_buf());
+    diag::notice(&format!(
+        "{} textures written to\n{}\n\nUpscale them 4x, keep the folders and the file names, and put the result in hd_textures/x4 beside the game.",
+        s.pngs,
+        out.display()
+    ));
+    Ok(())
+}
+
 /// The front end's catalogues at start-up (`FeCatalogues` before any profile): the kind-0 car lists in the original's order, the track lists on
 /// the chronicle's first year, and the launch's laps / traffic / cops / direction — the block of `run` that built the menu, moved out whole.
 fn initial_menu(catalog: &[nfs_formats::fedata::CarCatalogEntry], track_all: Vec<String>, track_looped: Vec<String>, num_laps: u32, fe: &nfs_formats::fetxt::RaceSettings, backwards: bool, records: &Records) -> FeCatalogues {
@@ -168,6 +189,10 @@ fn initial_menu(catalog: &[nfs_formats::fedata::CarCatalogEntry], track_all: Vec
 
 fn run() -> Result<()> {
     let cli = cli::Cli::from_env();
+    // ENHANCEMENT E41: `--export-textures <dir>`: the originals under their pack names for a player's upscaler, then quit (no window)
+    if let Some(dir) = cli.export_textures.as_deref() {
+        return export_textures(std::path::Path::new(dir));
+    }
     // PLATFORM GLUE: the start-up crash guard (`guard.rs`): a start after a crashed one asks for a plain GPU device
     // (a headless re-simulation makes no GPU device: nothing for the guard to protect, and a crash of it must not put the next windowed start in safe mode)
     let headless = cli.headless_resim();
@@ -505,9 +530,18 @@ fn run() -> Result<()> {
             guard::clear_safe();
         }
     }
-    // ENHANCEMENT E41: the textures' row is available only with a pack beside the game (the original mode looks for no pack file)
+    // ENHANCEMENT E41: the textures' row is available only with a pack beside the game of which at least one image is named by a
+    // texture of the install (the original mode looks for no pack file)
     if enh_mode == nfs_game::enhanced::Mode::Normal {
-        nfs_renderer::set_hd_textures_available(nfs_assets::hdpack::HdPack::global(&paths).is_some());
+        let state = match nfs_assets::hdpack::HdPack::global(&paths) {
+            None => nfs_renderer::HdTextures::Missing,
+            Some(p) if p.matches_install(&paths) => nfs_renderer::HdTextures::Usable,
+            Some(p) => {
+                tracing::warn!(dir = %p.dir().display(), "HD texture pack: none of its images is named by a texture of the game, the enhanced-textures row stays off (ENHANCEMENT E41)");
+                nfs_renderer::HdTextures::Unmatched
+            }
+        };
+        nfs_renderer::set_hd_textures(state);
     }
     nfs_game::enhanced::init(enh_mode);
     // ENH-VIEW: the last run ended in the original-look view (the `0` key / the panel's «графика» row): start in it, the player's

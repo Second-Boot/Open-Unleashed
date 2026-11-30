@@ -822,7 +822,8 @@ impl Sky {
                 Some(crate::world::HdJob { base: *id, key: nfs_assets::hdpack::key_sky(&track.name, &t.name), orig: t, alpha: nfs_renderer::MipAlpha::Blend })
             })
             .collect();
-        let set = crate::world::upload_hd_twins(r, pack, &jobs, "sky");
+        let known: Vec<String> = track.sky_textures.iter().map(|t| nfs_assets::hdpack::key_sky(&track.name, &t.name)).collect();
+        let set = crate::world::upload_hd_twins(r, pack, &jobs, &known, "sky");
         crate::world::replace_hd_set(r, &mut self.hd, set);
     }
 

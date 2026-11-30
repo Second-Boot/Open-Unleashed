@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+# ENHANCEMENT E41: the HD texture export (`hdpack::export`) reports with context
+anyhow.workspace = true
 nfs-devdata.workspace = true
 nfs-formats.workspace = true
 thiserror.workspace = true

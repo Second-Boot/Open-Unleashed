@@ -192,6 +192,9 @@ pub fn reason_text(dep: &nfs_renderer::EnhancementDependency, by: u8, russian: b
         // UPSCALE-SOFT: a temporal backend chosen with E7 off
         (C::TemporalNeedsHdr, false) => format!("inactive: the temporal {up} works on the HDR image: needs '{}' (or MetalFX 'simple')", name("E7")),
         (C::TemporalNeedsHdr, true) => format!("не действует: временному {up} нужно HDR-изображение: нужен «{}» (или «простой» MetalFX)", name("E7")),
+        // (a pack folder whose files match no texture of the game: the log names one and the file names it expects)
+        (C::NoHdPack, false) if nfs_renderer::hd_textures() == nfs_renderer::HdTextures::Unmatched => "not available: no file in hd_textures matches the game's textures (see the log)".to_string(),
+        (C::NoHdPack, true) if nfs_renderer::hd_textures() == nfs_renderer::HdTextures::Unmatched => "недоступно: файлы в hd_textures не подходят к текстурам игры (см. лог)".to_string(),
         (C::NoHdPack, false) => "not available: no hd_textures folder".to_string(),
         (C::NoHdPack, true) => "недоступно: нет папки hd_textures".to_string(),
     }

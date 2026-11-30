@@ -848,6 +848,7 @@ dependencies = [
 name = "nfs-assets"
 version = "0.2.0"
 dependencies = [
+ "anyhow",
  "bcdec_rs",
  "glam",
  "image",

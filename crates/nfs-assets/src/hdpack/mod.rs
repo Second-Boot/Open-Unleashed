@@ -42,6 +42,7 @@
 pub const ENHANCED_FOLDERS: [&str; 2] = ["enhanced", "remaster"];
 
 mod alpha;
+pub mod export;
 mod keys;
 mod manifest;
 
@@ -50,12 +51,15 @@ pub use keys::*;
 pub use manifest::*;
 
 use crate::GamePaths;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// Pack scale when `pack.txt` has none.
 pub const DEFAULT_SCALE: u32 = 4;
+
+/// How many distinct `.fsh` files [`HdPack::matches_install`] reads at most before it gives up.
+pub const MATCH_FILES: usize = 6;
 
 /// The pack scale of a level of the switch E41: 0 off, none; 1 on, the x4 pack.
 pub fn scale_of_level(level: u8) -> Option<u32> {
@@ -120,10 +124,13 @@ const MAX_LISTING_DEPTH: usize = 8;
 /// `std::fs::metadata` saw them (symbolic links followed, as `is_file` / `is_dir` do). A key's lookup is then a set probe
 /// instead of one `stat` per format per texture (thousands at a track's load). The pack is not re-read: a file added
 /// while the game runs is not seen (the pack is a shipped, read-only folder). A name that is not UTF-8 cannot be a key
-/// ([`safe`] makes ASCII) and is left out.
+/// ([`safe`] makes ASCII) and is left out. The names are matched without regard to case (the keys are lower-case, a pack made
+/// by hand on Windows often is not: `Track/Alps/AL01.PNG` is `track/alps/al01`).
 #[derive(Debug, Default)]
 struct Listing {
-    files: HashSet<String>,
+    /// lower-cased relative path -> the path as it is on disk
+    files: HashMap<String, String>,
+    /// lower-cased relative paths
     dirs: HashSet<String>,
 }
 
@@ -142,10 +149,10 @@ impl Listing {
                         if depth + 1 < MAX_LISTING_DEPTH {
                             stack.push((p, r.clone(), depth + 1));
                         }
-                        l.dirs.insert(r);
+                        l.dirs.insert(r.to_lowercase());
                     }
                     Ok(m) if m.is_file() => {
-                        l.files.insert(r);
+                        l.files.insert(r.to_lowercase(), r);
                     }
                     _ => {}
                 }
@@ -183,7 +190,7 @@ impl HdPack {
             let flat = root.join("pack.txt").is_file().then(|| Self::open(root)).flatten()?;
             (flat.scale == DEFAULT_SCALE).then_some(flat)
         })?;
-        pack.listing.files.iter().any(|f| FORMATS.iter().any(|(ext, _)| f.ends_with(&format!(".{ext}")))).then_some(pack)
+        pack.listing.files.keys().any(|f| FORMATS.iter().any(|(ext, _)| f.ends_with(&format!(".{ext}")))).then_some(pack)
     }
 
     /// Where the pack lives: `$NFS_HD_TEX_DIR` (a pack root; alone when set), else [`candidates`], and in a development build the
@@ -208,7 +215,18 @@ impl HdPack {
         PACK.get_or_init(|| {
             let p = Self::locate(paths);
             match &p {
-                Some(p) => tracing::info!(dir = %p.dir.display(), scale = p.scale, "HD texture pack (ENHANCEMENT E41)"),
+                Some(p) => {
+                    let (images, keyed, example) = p.key_census();
+                    tracing::info!(dir = %p.dir.display(), scale = p.scale, images, keyed, "HD texture pack (ENHANCEMENT E41)");
+                    if keyed < images {
+                        tracing::warn!(
+                            unnamed = images - keyed,
+                            example = example.as_deref().unwrap_or(""),
+                            "HD texture pack: images outside the key folders are never used; a texture's file is <class>/<scope>/<entry>.ktx2 or .png, \
+                             e.g. track/alps/al01.png for the entry al01 of GameData/Track/alps.fsh (ENHANCEMENT E41)"
+                        );
+                    }
+                }
                 None => tracing::info!("no HD texture pack beside the game (ENHANCEMENT E41): the original textures"),
             }
             p
@@ -228,7 +246,7 @@ impl HdPack {
     fn file(&self, key: &str) -> Option<(PathBuf, &'static str, Decoder)> {
         FORMATS.iter().find_map(|&(ext, dec)| {
             let name = format!("{key}.{ext}");
-            self.listing.files.contains(&name).then(|| (self.dir.join(name), ext, dec))
+            self.listing.files.get(&name).map(|real| (self.dir.join(real), ext, dec))
         })
     }
 
@@ -236,6 +254,79 @@ impl HdPack {
     /// anything in the pack at all.
     pub fn has_dir(&self, rel: &str) -> bool {
         rel.is_empty() || self.listing.dirs.contains(rel)
+    }
+
+    /// The pack's images as keys (the lower-cased path without the extension), in name order.
+    fn image_keys(&self) -> Vec<&str> {
+        self.images().into_iter().map(|(k, _)| k).collect()
+    }
+
+    /// [`Self::image_keys`], each with its path as it is on disk without the extension (the name a log shows).
+    fn images(&self) -> Vec<(&str, &str)> {
+        let mut v: Vec<(&str, &str)> = self
+            .listing
+            .files
+            .iter()
+            .filter_map(|(f, real)| FORMATS.iter().find_map(|(ext, _)| Some((f.strip_suffix(ext)?.strip_suffix('.')?, real.rsplit_once('.')?.0))))
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// For the start-up log: the pack's images, how many of them sit in a key folder ([`KEY_CLASSES`] then a scope:
+    /// `track/alps/al01`), and the first (by name) of those that do not.
+    fn key_census(&self) -> (usize, usize, Option<String>) {
+        let images = self.images();
+        let keyed = |k: &str| k.split_once('/').is_some_and(|(class, rest)| KEY_CLASSES.contains(&class) && rest.contains('/'));
+        let example = images.iter().find(|(k, _)| !keyed(k)).map(|(_, real)| real.to_string());
+        (images.len(), images.iter().filter(|(k, _)| keyed(k)).count(), example)
+    }
+
+    /// Whether at least one of the pack's images is named by a texture of the install at `paths` (the search ends at the first):
+    /// a `track/` / `sky/` / `carglobal/` / damage key is looked up among the entry names of its `.fsh`, a car page key
+    /// (`car/<model>/f<N>/..`, whose entries sit in the `.tpg`'s embedded packs) needs only the model's `.tpg`. At most
+    /// [`MATCH_FILES`] distinct `.fsh` files are read (a track's is ~6 MB packed), so a pack of misnamed files costs a bounded time.
+    pub fn matches_install(&self, paths: &GamePaths) -> bool {
+        let (tracks, cars) = (paths.track_dir(), paths.car_model_dir());
+        let mut read: HashMap<PathBuf, HashSet<String>> = HashMap::new();
+        let mut names_of = |path: Option<PathBuf>, damage: bool| -> Option<HashSet<String>> {
+            let path = path?;
+            if !read.contains_key(&path) {
+                if read.len() >= MATCH_FILES {
+                    return None;
+                }
+                let fsh = crate::read_pack(&path).ok().and_then(|d| nfs_formats::fsh::Fsh::parse(&d).ok());
+                let names = fsh.map_or_else(HashSet::new, |f| {
+                    f.entries.iter().enumerate().map(|(i, e)| if damage { format!("{i:03}_{}", safe(&e.name)) } else { safe(&e.name) }).collect()
+                });
+                read.insert(path.clone(), names);
+            }
+            read.get(&path).cloned()
+        };
+        self.image_keys().into_iter().any(|k| {
+            let parts: Vec<&str> = k.split('/').collect();
+            let ci = |dir: &Path, name: String| GamePaths::find_file(dir, &name);
+            match parts.as_slice() {
+                ["track", t, e] => names_of(ci(&tracks, format!("{t}.fsh")), false).is_some_and(|n| n.contains(*e)),
+                ["sky", t, e] => names_of(ci(&tracks.join("Sky"), format!("{t}.fsh")), false).is_some_and(|n| n.contains(*e)),
+                ["carglobal", f, e] => names_of(ci(&cars, format!("{f}.fsh")), false).is_some_and(|n| n.contains(*e)),
+                ["car", m, d, e] if d.starts_with("damage_") => {
+                    let file = format!("{m}{}.fsh", if *d == "damage_l" { 'L' } else { 'D' });
+                    names_of(ci(&cars, file), true).is_some_and(|n| n.contains(*e))
+                }
+                ["car", m, f, _] if f.starts_with('f') => ci(&cars, format!("{m}.tpg")).is_some(),
+                _ => false,
+            }
+        })
+    }
+
+    /// The pack's images in the folders of `keys` (each key's path up to its last `/`, e.g. `track/alps`) that are none of
+    /// `keys`: how many, and the first by name. For the load log: a file there that no texture is named by (a wrong entry name).
+    pub fn unmatched_in_scope<'a>(&self, keys: impl IntoIterator<Item = &'a str>) -> (usize, Option<String>) {
+        let keys: HashSet<&str> = keys.into_iter().collect();
+        let scopes: HashSet<&str> = keys.iter().filter_map(|k| k.rsplit_once('/').map(|(s, _)| s)).collect();
+        let odd: Vec<(&str, &str)> = self.images().into_iter().filter(|(k, _)| k.rsplit_once('/').is_some_and(|(s, _)| scopes.contains(s)) && !keys.contains(k)).collect();
+        (odd.len(), odd.first().map(|(_, real)| real.to_string()))
     }
 
     /// Whether the pack holds an image for `key`.
@@ -348,6 +439,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A pack is usable when one image is named by a texture of the install: a real track entry, a damage decal by its index, a
+    /// car page of a model that exists; a flat folder, a misnamed entry or an unknown track is not.
+    #[test]
+    fn a_pack_matches_the_install_by_a_real_texture_name() {
+        let root = nfs_devdata::need_game!();
+        let paths = GamePaths { root };
+        let dir = std::env::temp_dir().join(format!("nfs_hdpack_match_{}", std::process::id()));
+        let pack = |files: &[&str]| {
+            let _ = std::fs::remove_dir_all(&dir);
+            for f in files {
+                let p = dir.join(f);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, b"x").unwrap();
+            }
+            HdPack::open(&dir).unwrap().matches_install(&paths)
+        };
+        assert!(!pack(&["al01.png", "alps_al01.png"]), "a flat folder");
+        assert!(!pack(&["track/alps/al01_x4.png", "track/nowhere/al01.png"]), "a misnamed entry, an unknown track");
+        assert!(pack(&["track/alps/al01_x4.png", "track/alps/al01.ktx2"]));
+        assert!(pack(&["sky/alps/horz.png"]));
+        assert!(pack(&["car/993/f0/abcd.png"]), "a car page of a model the install has");
+        assert!(!pack(&["car/no_such_car/f0/abcd.png"]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The start-up census counts the images in key folders, and a track's load finds the images of its folder no texture is
+    /// named by: a flat folder of upscaled files (the issue's case) has none keyed, a misnamed entry shows up as unmatched.
+    #[test]
+    fn the_census_finds_images_outside_the_keys() {
+        let dir = std::env::temp_dir().join(format!("nfs_hdpack_census_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("track/alps")).unwrap();
+        std::fs::create_dir_all(dir.join("textures")).unwrap();
+        for f in ["track/alps/al01.png", "track/alps/al02.ktx2", "track/alps/al01_x4.png", "Alps_al03.png", "textures/b.png", "track/alps/notes.txt"] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        let p = HdPack::open(&dir).unwrap();
+        assert_eq!(p.key_census(), (5, 3, Some("Alps_al03".to_string())));
+        let keys = [key_track("alps", "al01"), key_track("alps", "al02"), key_track("alps", "al04")];
+        assert_eq!(p.unmatched_in_scope(keys.iter().map(String::as_str)), (1, Some("track/alps/al01_x4".to_string())));
+        assert_eq!(p.unmatched_in_scope([key_track("coastal", "c1").as_str()]), (0, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 
     /// the listing read at `open` picks the same file for every key as the old `stat` per format did
     /// (`dir/<key>.<ext>` `is_file`, FORMATS in order), and `has_dir` answers as `is_dir` did — on a pack made in a temp dir:
@@ -383,4 +518,19 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A pack made by hand with capitals in its folders and names (`Track/Alps/AL01.PNG`) is found by the lower-case keys.
+    #[test]
+    fn the_keys_match_without_regard_to_case() {
+        let dir = std::env::temp_dir().join(format!("nfs_hdpack_case_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Track/Alps")).unwrap();
+        std::fs::write(dir.join("Track/Alps/AL01.PNG"), b"x").unwrap();
+        std::fs::write(dir.join("Track/Alps/9s10.Ktx2"), b"x").unwrap();
+        let pack = HdPack::open(&dir).expect("pack");
+        assert_eq!(pack.file("track/alps/al01").map(|(p, ext, _)| (p, ext)), Some((dir.join("Track/Alps/AL01.PNG"), "png")));
+        assert_eq!(pack.file("track/alps/9s10").map(|(_, ext, _)| ext), Some("ktx2"));
+        assert!(pack.has_dir("track/alps") && pack.has_dir("track"));
+        assert_eq!(pack.key_census().1, 2, "both are keyed");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

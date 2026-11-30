@@ -394,7 +394,7 @@ impl ShaftsPass {
             (Some(_), false) => self.mask_comp.get(samples, || comp_pipe("shafts composite (mask)", "fs_comp_mask")),
             (None, _) => &pipes.comp,
         };
-        // the image is remade when the size or the scale changes (`PostTarget` keys on the size, which decides the scale)
+        // the image is remade when the size or the scale changes (`PostTarget` keys on both)
         let rays_view = &PostTarget::ensure(&mut self.image, device, "shafts rays", size, div, gfx::RAYS_FORMAT).view;
         let (ubuf_res, sampler) = (&self.ubuf.buf, &self.sampler);
         let make = || {

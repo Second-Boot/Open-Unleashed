@@ -32,6 +32,12 @@ stage_game_dir() {
   mkdir -p "$1"
   brand_readme packaging/GAME-DATA.txt > "$1/PUT-GAME-DATA-HERE.txt"
 }
+# the double-click script of the game's --export-textures (the originals under their HD pack names, for a player's upscaler):
+# stage_export_textures <stage dir> <export_textures.bat | export_textures.sh | export_textures.command>
+stage_export_textures() {
+  sed "s/@APP@/$APP_ID/g" "packaging/$2" > "$1/$2"
+  chmod +x "$1/$2"
+}
 stage_enhanced_layouts() {
   mkdir -p "$1/enhanced"
   cp -R enhanced/layouts "$1/enhanced/"

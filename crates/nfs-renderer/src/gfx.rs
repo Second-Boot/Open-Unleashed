@@ -411,10 +411,12 @@ pub(crate) fn fullscreen_pass(encoder: &mut wgpu::CommandEncoder, label: &str, p
 }
 
 /// An image a pass renders into, `1 / div` of the size it is made for in each direction (rounded up, at least 1),
-/// remade only when that size changes.
+/// remade only when that size or the division changes.
 pub(crate) struct PostTarget {
     /// the size it was made for (before the division)
     pub size: (u32, u32),
+    /// the division it was made with (a level that changes it, E14's quarter / half, needs the image remade)
+    pub div: u32,
     /// (the view keeps its texture alive)
     pub view: wgpu::TextureView,
 }
@@ -425,11 +427,11 @@ impl PostTarget {
     /// The scale of a quarter-size image (the haze's march, ENHANCEMENT E36).
     pub const QUARTER: u32 = 4;
 
-    /// `slot`'s image for `size` (made when missing or of another size).
+    /// `slot`'s image for `size` / `div` (made when missing, of another size or of another division).
     pub fn ensure<'s>(slot: &'s mut Option<PostTarget>, device: &wgpu::Device, label: &str, size: (u32, u32), div: u32, format: wgpu::TextureFormat) -> &'s PostTarget {
-        if slot.as_ref().is_none_or(|i| i.size != size) {
+        if slot.as_ref().is_none_or(|i| i.size != size || i.div != div) {
             let view = texture_2d(device, label, size.0.div_ceil(div).max(1), size.1.div_ceil(div).max(1), format, RT_USAGE).create_view(&Default::default());
-            *slot = Some(PostTarget { size, view });
+            *slot = Some(PostTarget { size, div, view });
         }
         slot.as_ref().expect("post target")
     }

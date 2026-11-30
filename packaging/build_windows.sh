@@ -52,6 +52,7 @@ mkdir -p "$STAGE/licenses/dxc"
 cp "$DXC_CACHE"/unpacked/LICENSE-*.txt "$STAGE/licenses/dxc/"
 printf 'DirectX Shader Compiler %s (%s)\nhttps://github.com/microsoft/DirectXShaderCompiler\nThe dxcompiler.dll and dxil.dll next to the exe are the unmodified official x64 binaries. Licence: LLVM Apache-2.0 with LLVM exceptions, MIT, Microsoft (see the LICENSE-*.txt here).\n' "$DXC_TAG" "$DXC_ZIP" > "$STAGE/licenses/dxc/README.txt"
 brand_readme packaging/README-windows.txt > "$STAGE/README.txt"
+stage_export_textures "$STAGE" export_textures.bat
 stage_legal "$STAGE" x86_64-pc-windows-msvc "$DXC_CACHE/unpacked"
 OUT=$DIST/$APP_ID-windows-x64-$COMMIT$SUFFIX.zip
 rm -f "$OUT"

@@ -38,6 +38,7 @@ chmod +x "$STAGE/run.sh"
 # the icon, for a launcher entry the player makes (packaging/brand/render_icons.py)
 cp packaging/brand/icon-256.png "$STAGE/$APP_ID.png"
 brand_readme packaging/README-linux.txt > "$STAGE/README.txt"
+stage_export_textures "$STAGE" export_textures.sh
 stage_legal "$STAGE" x86_64-unknown-linux-gnu
 OUT=$DIST/$APP_ID-linux-x86_64-$COMMIT$SUFFIX.tar.gz
 # bsdtar (macOS) would add AppleDouble / xattr entries without these flags; GNU tar (a Linux runner) has neither flag

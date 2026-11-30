@@ -13,10 +13,12 @@
 //!         [--quick-knockout] [--backwards] [--mirror] [--record run.csv] [--replay FILE]
 //!         [--career ID] [--mission] [--resim PACKAGE [--resim-out REPORT]]
 //!         [--net host[:PORT] | --net join:HOST[:PORT] [--net-name NAME]] [--net-browse SECS]
+//! open-unleashed --export-textures DIR
 //! ```
 
 /// The flags that take a value: the token after one of them is never a positional argument.
-const FLAGS_WITH_VALUE: [&str; 14] = [
+const FLAGS_WITH_VALUE: [&str; 15] = [
+    "--export-textures",
     "--screenshot",
     "--perf-bench",
     "--autotest",
@@ -97,6 +99,8 @@ pub(crate) struct Cli {
     pub net_browse: Option<f32>,
     /// one of `--autotest`, `--screenshot`, `--layout-sweep`, `--record` given
     pub scripted: bool,
+    /// ENHANCEMENT E41: `--export-textures <dir>`: write every texture of the install under its HD pack name into `<dir>` and quit
+    pub export_textures: Option<String>,
 }
 
 impl Cli {
@@ -165,6 +169,7 @@ impl Cli {
             net_name: value("--net-name").cloned(),
             net_browse: value("--net-browse").and_then(|v| v.parse().ok()),
             scripted: SCRIPTED_FLAGS.iter().any(|f| has(f)),
+            export_textures: value("--export-textures").cloned(),
         }
     }
 }

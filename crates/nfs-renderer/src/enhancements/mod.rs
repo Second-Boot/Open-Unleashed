@@ -293,19 +293,37 @@ pub enum Cond {
     /// UPSCALE-SOFT: the chosen upscaler is a TEMPORAL one (FSR 3.1, MetalFX's temporal mode) and E7 is off: the temporal backends take
     /// the float scene (`temporal_frame` / `enh_fsr` need `hdr`), so nothing is upscaled (MetalFX's spatial mode works without E7)
     TemporalNeedsHdr,
-    /// no HD texture pack was found beside the game ([`set_hd_textures_available`])
+    /// no usable HD texture pack beside the game ([`set_hd_textures`]: none, or none of its images matches)
     NoHdPack,
 }
 
-/// Whether this run has an HD texture pack, set once at start-up: E41's row is grey without one.
-static HD_TEXTURES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What this run found of an HD texture pack, set once at start-up ([`set_hd_textures`]): E41's row is grey unless [`Self::Usable`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HdTextures {
+    /// no pack folder beside the game
+    Missing,
+    /// a pack folder, but none of its images is named by a texture of the game (`hdpack::HdPack::matches_install`)
+    Unmatched,
+    /// a pack with at least one image the game uses
+    Usable,
+}
 
-pub fn set_hd_textures_available(yes: bool) {
-    HD_TEXTURES.store(yes, std::sync::atomic::Ordering::Relaxed);
+static HD_TEXTURES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_hd_textures(state: HdTextures) {
+    HD_TEXTURES.store(state as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn hd_textures() -> HdTextures {
+    match HD_TEXTURES.load(std::sync::atomic::Ordering::Relaxed) {
+        2 => HdTextures::Usable,
+        1 => HdTextures::Unmatched,
+        _ => HdTextures::Missing,
+    }
 }
 
 pub fn hd_textures_available() -> bool {
-    HD_TEXTURES.load(std::sync::atomic::Ordering::Relaxed)
+    hd_textures() == HdTextures::Usable
 }
 
 /// The row "`entry` has no effect while `on` is off" (a [`Cond::Needs`] row).

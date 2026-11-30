@@ -766,7 +766,7 @@ impl TrackWorld {
         }
         let Some(pack) = hd_pack_for(r, track) else { return };
         let jobs = track_hd_jobs(track, &self.tex_ids);
-        let set = upload_hd_twins(r, pack, &jobs, "track (live)");
+        let set = upload_hd_twins(r, pack, &jobs, &track_hd_keys(track), "track (live)");
         replace_hd_set(r, &mut self.hd, set);
     }
 
@@ -857,7 +857,7 @@ impl TrackWorld {
         let mut hd_set: Option<HdSet> = None;
         if let Some(pack) = hd_pack_for(r, track) {
             let jobs = track_hd_jobs(track, &tex_ids);
-            hd_set = Some(upload_hd_twins(r, pack, &jobs, "track"));
+            hd_set = Some(upload_hd_twins(r, pack, &jobs, &track_hd_keys(track), "track"));
         }
         let methods = track.crp.render_methods(&track.crp_data).unwrap_or_default();
         let mut mat_ids: HashMap<u16, MaterialId> = HashMap::new();

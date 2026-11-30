@@ -84,7 +84,9 @@ pub(crate) fn replace_hd_set(r: &mut Renderer, cur: &mut Option<HdSet>, new: HdS
 /// ([`nfs_renderer::mip_chain`]; an alpha-tested texture keeps its coverage, `Test(10)`) for a PNG), so the sampler path is the
 /// original's. BC7 files are uploaded as they are when the device takes BC (`TEXTURE_COMPRESSION_BC`), else decoded on the CPU. The pixels are
 /// read and chained on worker threads and uploaded in runs of `HD_RUN` textures, so the CPU never holds the whole HD set.
-pub(crate) fn upload_hd_twins(r: &mut Renderer, pack: &nfs_assets::hdpack::HdPack, jobs: &[HdJob<'_>], what: &str) -> HdSet {
+/// `known`: the key of every entry of the original's file (whether a job or not), for the log's count of the pack's images no entry is
+/// named by.
+pub(crate) fn upload_hd_twins(r: &mut Renderer, pack: &nfs_assets::hdpack::HdPack, jobs: &[HdJob<'_>], known: &[String], what: &str) -> HdSet {
     const HD_RUN: usize = 24;
     type Loaded = Option<HdLoaded>;
     let started = std::time::Instant::now();
@@ -136,7 +138,18 @@ pub(crate) fn upload_hd_twins(r: &mut Renderer, pack: &nfs_assets::hdpack::HdPac
             set.twins.push(id);
         }
     }
-    tracing::info!(what, scale = pack.scale(), twins = set.twins.len(), bc7 = direct, total = jobs.len(), hd_mib = bytes >> 20, original_mib_resident_next_to_it = orig_bytes >> 20, ms = started.elapsed().as_millis() as u64, "HD textures uploaded next to the originals (ENHANCEMENT E41)");
+    // (the pack's images in these textures' folders that no entry of the original's file is named by: a misnamed file is never used)
+    let (unmatched, example) = pack.unmatched_in_scope(known.iter().map(String::as_str));
+    tracing::info!(what, scale = pack.scale(), twins = set.twins.len(), bc7 = direct, total = jobs.len(), unmatched, hd_mib = bytes >> 20, original_mib_resident_next_to_it = orig_bytes >> 20, ms = started.elapsed().as_millis() as u64, "HD textures uploaded next to the originals (ENHANCEMENT E41)");
+    if set.twins.is_empty() && !jobs.is_empty() {
+        let folder = jobs[0].key.rsplit_once('/').map_or("", |(s, _)| s);
+        let expected = jobs[0].key.as_str();
+        if unmatched > 0 {
+            tracing::warn!(what, folder, unmatched, example = example.as_deref().unwrap_or(""), expected, "HD texture pack: no image here is named by one of these textures, the originals are used; a file is <folder>/<entry>.ktx2 or .png, the entry's name in the original's .fsh, at exactly x4 its size (ENHANCEMENT E41)");
+        } else {
+            tracing::info!(what, folder, expected, "HD texture pack has nothing for these textures: the originals (ENHANCEMENT E41)");
+        }
+    }
     set
 }
 
@@ -157,4 +170,9 @@ pub(super) fn track_hd_jobs<'a>(track: &'a TrackAssets, ids: &HashMap<String, (n
             Some(HdJob { base, key: nfs_assets::hdpack::key_track(&track.name, &t.name), orig: t, alpha })
         })
         .collect()
+}
+
+/// ENHANCEMENT E41: the key of every texture of the track's `.fsh` (the log's [`upload_hd_twins`] `known`).
+pub(super) fn track_hd_keys(track: &TrackAssets) -> Vec<String> {
+    track.textures.iter().map(|t| nfs_assets::hdpack::key_track(&track.name, &t.name)).collect()
 }

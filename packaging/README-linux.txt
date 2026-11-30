@@ -11,6 +11,8 @@ Game data: copy GameData and FEData of your installed game into the "game" folde
 Start: ./run.sh   (or ./@APP@ from this folder)
 Runtime packages (Debian / Ubuntu): libasound2 or libasound2t64 (sound), libudev1 (gamepads), libvulkan1 and a
 Vulkan driver (mesa-vulkan-drivers or the vendor's), or else OpenGL 3.3 (libegl1 + libgl1-mesa-dri); an X11 or Wayland session. glibc 2.36 or newer.
+HD textures from your own upscaler: ./export_textures.sh writes every texture, named as the pack needs, into the exported_textures
+folder here; upscale them 4x keeping the folders and names, put the result in hd_textures/x4 (docs/en/enhanced.md).
 Network races use UDP port 9442 (open it in the firewall to host).
 Saves, settings and open-unleashed.log: $XDG_DATA_HOME/PorscheUnleashed, else ~/.local/share/PorscheUnleashed (NFS5_SAVE_DIR overrides).
 More: docs/en/install.md in the source repository.
@@ -29,6 +31,8 @@ More: docs/en/install.md in the source repository.
 Запуск: ./run.sh   (или ./@APP@ из этой папки)
 Пакеты (Debian / Ubuntu): libasound2 или libasound2t64 (звук), libudev1 (геймпады), libvulkan1 и драйвер Vulkan
 (mesa-vulkan-drivers или драйвер производителя), а без него OpenGL 3.3 (libegl1 + libgl1-mesa-dri); сеанс X11 или Wayland. glibc 2.36 или новее.
+HD-текстуры своим апскейлером: ./export_textures.sh выписывает все текстуры с нужными пакету именами в папку exported_textures
+рядом; увеличьте их в 4 раза, сохранив папки и имена, и положите результат в hd_textures/x4 (docs/ru/enhanced.md).
 Сетевые гонки идут через UDP-порт 9442 (откройте его в брандмауэре, если создаёте игру).
 Сохранения, настройки и open-unleashed.log: $XDG_DATA_HOME/PorscheUnleashed, иначе ~/.local/share/PorscheUnleashed (NFS5_SAVE_DIR меняет папку).
 Подробнее: docs/ru/install.md в репозитории с исходниками.

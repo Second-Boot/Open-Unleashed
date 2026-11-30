@@ -52,6 +52,7 @@ and `THIRD-PARTY-LICENSES.txt` — never any file of the original game.
 | `--replay <file>` | play back a saved replay |
 | `--fe=<screen>` | open the front end on a given screen (`garage`, `carcompare`, …) |
 | `--debug-menu` | the developer text menu |
+| `--export-textures <dir>` | write every texture under its HD pack name as a PNG into `<dir>` and quit, no window (`enhanced.md`, HD textures) |
 | `--autotest <s> [--follow]` | drive for `s` seconds without a window, then exit (testing) |
 | `--screenshot <png>` | render one frame to a file |
 | `--perf-bench <frames>` | with `--screenshot` (a race or a `--fe=<screen>` still): before the still, draw the frozen frame again (warm-up, then `<frames>` measured) and log a `PERF` line (median / p95 GPU and CPU ms) and a `PERFSTAGE` line (GPU ms per stage); `scripts/perf_bench.sh` runs the fixed scenes |
