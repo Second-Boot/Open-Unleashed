@@ -339,14 +339,26 @@ impl WallSet {
 /// else the second does (0x489EC8…0x489F07). A negative discriminant gives a NaN root (the plain
 /// `fsqrt` 0x5327D0), which no comparison accepts; a segment wholly inside the circle has
 /// `t1 < 0 < 1 < t2` and is refused.
+///
+/// The register chain at control word 0x27F (53-bit, [`crate::x87::wide`]): `dx` stays in the register, `dz` (0x489E03),
+/// `a` (0x489E11), `b` (0x489E33) and the discriminant (0x489E93) are stored to `f32`; `c` is formed whole in the register
+/// (0x489E39…0x489E85). Its terms are the squares of world coordinates (~3e6 on a track), so a `c` summed in `f32` is off by
+/// up to a few tenths and an edge 0.75 from the point came and went from one tick to the next (the chase camera jumping
+/// while the car stood near a wall).
 fn circle_cross(w: &Wall, p: Vec2, r: f32) -> bool {
-    let d = w.b - w.a;
-    let a = d.x * d.x + d.y * d.y;
-    let b = 2.0 * (d.x * (w.a.x - p.x) + d.y * (w.a.y - p.y));
-    let c = w.a.x * w.a.x + w.a.y * w.a.y + p.x * p.x + p.y * p.y - 2.0 * (w.a.x * p.x + w.a.y * p.y) - r * r;
-    let s = (b * b - 4.0 * a * c).sqrt();
-    let t1 = (-b - s) / (2.0 * a);
-    let t2 = (s - b) / (2.0 * a);
+    use crate::x87::wide;
+    let dx = wide(w.b.x) - wide(w.a.x);
+    let dz = (wide(w.b.y) - wide(w.a.y)) as f32;
+    let a = (wide(dz) * wide(dz) + dx * dx) as f32;
+    let b = (((wide(w.a.y) - wide(p.y)) * wide(dz) + (wide(w.a.x) - wide(p.x)) * dx) * 2.0) as f32;
+    let (x0, z0, px, pz) = (wide(w.a.x), wide(w.a.y), wide(p.x), wide(p.y));
+    let c = x0 * x0 + z0 * z0 + px * px + pz * pz - (x0 * px + z0 * pz) * 2.0 - wide(r) * wide(r);
+    let disc = (wide(b) * wide(b) - wide(a) * c * 4.0) as f32;
+    let s = wide(disc).sqrt();
+    let two_a = wide(a) * 2.0;
+    let t1 = ((-wide(b) - s) / two_a) as f32;
+    // `t1` is compared as stored (0x489EB6, 0x489EC8), `t2` from the register (0x489EC4…0x489EEB)
+    let t2 = (s - wide(b)) / two_a;
     (0.0..=1.0).contains(&t1) || (0.0..=1.0).contains(&t2)
 }
 
@@ -394,6 +406,17 @@ mod camera_push_tests {
         let tree = tree_for(&set);
         let mut eye = Vec3::new(0.0, 3.0, 5.5);
         assert!(!set.camera_push(&mut eye, Vec3::new(3.0, 1.0, 8.0), 0.0, false, &tree));
+    }
+
+    #[test]
+    fn an_edge_near_a_far_point_is_found_every_time() {
+        // Coastal: a wall edge 0.75 from the chase camera's eye at x ~1770; the two eyes are a tenth of a millimetre
+        // apart, as two ticks of a parked car leave them. Summed in `f32`, `c` (squares of ~3e6) lost the edge on one.
+        let set = WallSet::build([([1775.9589, 14.0, -772.5984], [1769.4313, 14.0, -761.25586], 0x60)].into_iter(), 30.0);
+        let w = &set.walls()[0];
+        for q in [Vec2::new(1769.918, -763.6051), Vec2::new(1769.9182, -763.6052)] {
+            assert!(circle_cross(w, q, 1.0), "{q}");
+        }
     }
 
     #[test]
