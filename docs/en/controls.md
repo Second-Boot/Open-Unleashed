@@ -116,7 +116,7 @@ Pictures are saved as PNG to `PorscheUnleashed` in the user's Pictures folder: `
 ## Window and full screen
 
 The game starts in full screen: a borderless window over the whole display at the desktop's own resolution (the display's
-mode is never switched). **Alt+Enter** switches between full screen and a window, in the menus, in a race and during the
+mode is never switched; on macOS it is the system's own full screen, a Space of its own). **Alt+Enter** switches between full screen and a window, in the menus, in a race and during the
 movies; on macOS the system's own full-screen control does the same (the green button, **Cmd+Ctrl+F**). The choice is
 remembered for the next start (`display.json` in the saves folder, beside `enhancements.json`).
 
