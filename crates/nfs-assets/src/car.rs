@@ -639,7 +639,7 @@ impl CarAssets {
     /// Build the texture pages the car materials index (`RE/notes/car-model.md` §2.2, CONFIRMED):
     /// each embedded `sf#k` SHPI corresponds to `.tpg` `file(k+1)`; `[file(k+1).details] tpage=N`
     /// selects the page (1-based) — a page with `sourcetpage=M` is built again from page M's file —
-    /// and entries are blitted at `(misc[2] & 0xFFF, misc[3] & 0xFFF)`, a `mirror=1` file's twice
+    /// and entries are blitted at the signed 12-bit `(misc[2], misc[3])` ([`sign12`]), a `mirror=1` file's twice
     /// (the second at `mirroroffsetx/y`), each copy followed by its text (0x444880); `global=K`
     /// files come from `CarModel/{Shadow,INTGLASS,Suit,Head,Cabrio}.fsh`.
     /// Alternates (`[fileN.<entry>]` with `typeK != 0`, `frontend=1`) are skipped (coupe defaults).
@@ -753,8 +753,12 @@ impl CarAssets {
                 }
                 let b = &entry.blocks[0];
                 let Some(fmt) = nfs_formats::fsh::PixelFormat::from_code(b.format_code()) else { continue };
-                let x = (b.misc[2] & 0xFFF) as i64;
-                let y = (b.misc[3] & 0xFFF) as i64;
+                // the place is signed: every blit path of the builder takes the dword at `+0xC` as two
+                // sign-extended 12-bit fields (0x444264…0x44427E, `shl 4 / sar 20` for y, `shl 20 / sar 20`
+                // for x; again at 0x44433B, 0x444412, 0x4444BC). Two traffic models start an entry one texel
+                // off the page: `eas2`'s roof (`top`, x = −1) and the `eas3` bus's whole front (`fro`, y = −1),
+                // which read as 4095 left the bus with no front at all.
+                let (x, y) = (sign12(b.misc[2]), sign12(b.misc[3]));
                 // The tint flag `bl` is the car object's vtable slot 12 (+0x30), called by the
                 // builder at 0x444063 — and a race car is the same `R3DCar` as the front end's:
                 // `Car_init` 0x410F1C and the front end's 0x4D1381 both construct it with 0x437920,
@@ -810,8 +814,7 @@ impl CarAssets {
                 // text again — on the same surface, `ebx`, at the same place: 0x444880 takes
                 // (page, entry, file, name) and no offsets.
                 let text_page = self.page_text.as_ref().zip(lower_sec);
-                let (sx, sy) = (sign12(b.misc[2]), sign12(b.misc[3]));
-                let rect = (sx, sy, b.width as i64, b.height as i64);
+                let rect = (x, y, b.width as i64, b.height as i64);
                 // ENHANCEMENT E41: this entry's pack image, read once for both copies. Not for an entry that carries
                 // page text (the plate, the race number: drawn at the original size over the finished texels) nor for
                 // a tinted palette entry on a 565 page (the original's writer leaves the page as it was there)
@@ -1975,5 +1978,40 @@ mod page_format_tests {
         assert_eq!(pal[1], [0, 0, 0, 0]);
         // no palette block: a null pointer
         assert_eq!(clut_block(&d[..0x12], 0), None);
+    }
+}
+
+#[cfg(test)]
+mod signed_place_tests {
+    use super::*;
+
+    /// The place fields are 12 bits, signed: 0xFFF is −1, the top four bits of the word are not part of it.
+    #[test]
+    fn the_place_is_a_signed_12_bit_field() {
+        assert_eq!([sign12(0), sign12(5), sign12(0x7FF), sign12(0x800), sign12(0xFFF), sign12(0xF005)], [0, 5, 2047, -2048, -1, 5]);
+    }
+
+    /// An entry placed at y = −1 loses its first row and lands the rest from the page's top row down.
+    #[test]
+    fn an_entry_above_the_page_is_clipped_not_lost() {
+        let mut page = TexturePage { width: 2, height: 2, rgba: vec![0; 16], is_window: false, is_alpha: false, bpp: page_bpp::ARGB8888 };
+        let src: Vec<u8> = [[10, 0, 0, 255], [20, 0, 0, 255], [30, 0, 0, 255], [40, 0, 0, 255], [50, 0, 0, 255], [60, 0, 0, 255]].concat();
+        blit(&mut page, &src, 2, 3, (0, sign12(0xFFF)), BlitPath::Blitter, &[[0; 3]; 18]);
+        let reds: Vec<u8> = page.rgba.chunks(4).map(|t| t[0]).collect();
+        assert_eq!(reds, [30, 40, 50, 60]);
+    }
+
+    /// The bus's front panel reads the corner of its body page that `fro` fills from y = −1; read as 4095
+    /// the corner stayed empty and every face of the front was alpha-tested away.
+    #[test]
+    fn the_bus_front_is_on_its_page() {
+        let root = nfs_devdata::need_game!();
+        let paths = GamePaths { root };
+        let Ok(car) = CarAssets::load(&paths, "eas3") else { return };
+        let pages = car.build_pages(&paths, Paint::from([0x8C, 0x8C, 0x90]), &CarStyle::default()).expect("eas3 pages");
+        let p = &pages[0];
+        // `fro` is 64 x 48 at (0, −1): rows 0…46, columns 0…63
+        let hole = (0..47u32).flat_map(|y| (0..64u32).map(move |x| (x, y))).filter(|&(x, y)| p.rgba[((y * p.width + x) * 4 + 3) as usize] == 0).count();
+        assert!(hole < 64 * 47 / 10, "{hole} of the front's texels are see-through");
     }
 }
