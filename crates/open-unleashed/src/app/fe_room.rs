@@ -749,12 +749,8 @@ impl App {
                     // types 1 and 2 swapped and the port negated x to compensate, which put type 3
                     // on the left, under the damage panel; type 3's widget `ID_Used3DCar` is hidden by 0x4F71E2…0x4F726D
                     // and 0x4F7384 in every state, so nothing shipped draws it.)*
-                    let m = Mat4::from_rotation_translation(
-                        // the widget's own rotation (0x4C0806 / 0x4C0839) is not read; this stand-in keeps
-                        // the sense it had before PA-SRV2 turned the room's (`spin_turns`) round
-                        Quat::from_rotation_y(-spin * std::f32::consts::TAU),
-                        Vec3::new(p[0], p[1], p[2]),
-                    );
+                    let position_type = widget.map_or(0, |w| w.position_type);
+                    let m = Mat4::from_rotation_translation(boxed_car_rotation(self.fe.ms, position_type), Vec3::new(p[0], p[1], p[2]));
                     // **The widget lights its own car**, not the room: `FECar3DControl` slot 25
                     // **0x4C0A90**, which the frame calls on every widget of every layer's screen
                     // (0x4D31CF → the screen's slot 39 0x4E0CA0) after the car was queued and
@@ -831,7 +827,15 @@ impl App {
             .as_ref()
             .map(|r| r.size())
             .unwrap_or((1280, 800));
-        let (camera, ambient, sun) = (self.camera, self.scene.ambient, self.scene.sun_direction);
+        let (mut camera, ambient, sun) = (self.camera, self.scene.ambient, self.scene.sun_direction);
+        // The boxed cars (`positiontype` 1…3) stand where 0x4BFF1F…0x4BFF75 puts them for a 4:3
+        // screen, and the widget draws its view into the 4:3 middle of the window
+        // (`draw_3d_car`). So the view is rendered 4:3, with the 4:3 camera: rendered at the
+        // window's shape it carried the original's horizontal angle over the whole width, and
+        // the pillar box then squeezed the car sideways (`usedcardamage.lay`'s car on a 32:9
+        // screen came out at less than half its width).
+        let (w, h) = box_view_size(w, h);
+        camera.fov_y_radians = nfs_game::camera::fov_y_window_at(BOX_VIEW_HALF_ANGLE, 4.0 / 3.0);
         let mut rendered: Vec<(usize, nfs_renderer::TextureId)> = Vec::new();
         for (slot, items) in views {
             let reuse = self.fe.layout_preview.as_ref().and_then(|l| l.car_view(slot));
@@ -1399,4 +1403,86 @@ fn fe_blob_shadow(blob: (nfs_renderer::MeshId, nfs_renderer::MaterialId), place:
         depth_bias: bias,
         ..nfs_renderer::DrawItem::new(blob.0, blob.1, place * Mat4::from_scale(Vec3::new(half.x, 1.0, half.z)))
     })
+}
+
+/// The half-angle of the view the boxed cars are drawn in. The front end's frame makes its
+/// second 3D view `[0x65B928]+0x104` current (0x4D3195 → 0x467230) before the widgets' per-frame
+/// pass, so a `NFS5.3DCAR` widget's car (0x4C0ACC → 0x4D15E0) goes into that view, not into the
+/// room's `+0xFC`. The view is built with 45 (0x4673D5), set to 45 again at the front end's
+/// start (0x4D3925…0x4D3936), and no room touches it: 0x4D6240 writes only `+0xFC`'s angle, and
+/// `nfs5.dll` patches 37.5 sites, not this one. Drawn with the room's 37.5 the used-car screen's
+/// car stood low and to the right and came out wider than its box.
+const BOX_VIEW_HALF_ANGLE: f32 = 45.0;
+
+/// The size a boxed car's view is rendered at: the 4:3 part of a `w × h` window, as tall as the
+/// window (or as wide, on a window narrower than 4:3).
+fn box_view_size(w: u32, h: u32) -> (u32, u32) {
+    if w * 3 >= h * 4 {
+        (((h as f32) * 4.0 / 3.0).round() as u32, h)
+    } else {
+        (w, ((w as f32) * 3.0 / 4.0).round() as u32)
+    }
+}
+
+#[cfg(test)]
+mod box_view_tests {
+    use super::box_view_size;
+
+    #[test]
+    fn the_box_view_is_the_4_3_part_of_the_window() {
+        assert_eq!(box_view_size(7680, 2160), (2880, 2160));
+        assert_eq!(box_view_size(1920, 1080), (1440, 1080));
+        assert_eq!(box_view_size(1024, 768), (1024, 768));
+        assert_eq!(box_view_size(1280, 1024), (1280, 960));
+    }
+}
+
+/// The turn `FECar3DControl`'s tick gives a boxed car (`positiontype` 1…3, 0x4C086C…0x4C08BD):
+/// the clock over twenty seconds' worth of its rate as the yaw (0x4D1600 → 0x532600, about y),
+/// the other way round for type 2 (0x4C0896 `fchs`), then a fixed −0.02 turn about x on top
+/// (0x4D1620 → 0x5325A0). The car's own rotation, not the room's spin.
+fn boxed_car_rotation(ms: u64, position_type: i64) -> Quat {
+    let turns = (ms % 20_000) as f32 / 20_000.0;
+    let yaw = if position_type == 2 { turns } else { -turns };
+    Quat::from_rotation_x(-0.02 * std::f32::consts::TAU) * Quat::from_rotation_y(yaw * std::f32::consts::TAU)
+}
+
+#[cfg(test)]
+mod box_view_angle_tests {
+    use super::BOX_VIEW_HALF_ANGLE;
+
+    /// Where a point of the boxed view lands on the 640 × 480 design screen.
+    fn design_xy(p: [f32; 3]) -> (f32, f32) {
+        let ty = (nfs_game::camera::fov_y_window_at(BOX_VIEW_HALF_ANGLE, 4.0 / 3.0) * 0.5).tan();
+        let tx = ty * 4.0 / 3.0;
+        (320.0 + 320.0 * p[0] / p[2] / tx, 240.0 - 240.0 * p[1] / p[2] / ty)
+    }
+
+    #[test]
+    fn the_used_car_sits_in_its_box() {
+        // `usedcardamage.lay`'s `ID_Used3DCar` (positiontype 3) in its panel: x 327…595, y 188…357
+        let (x, y) = design_xy([2.4, -1.2, 6.2]);
+        assert!((327.0..595.0).contains(&x) && (188.0..357.0).contains(&y), "{x} {y}");
+        // a 4.4 m car side on still fits across the box
+        let (l, _) = design_xy([2.4 - 2.2, -1.2, 6.2]);
+        let (r, _) = design_xy([2.4 + 2.2, -1.2, 6.2]);
+        assert!(l > 327.0 && r < 595.0, "{l} {r}");
+    }
+}
+
+#[cfg(test)]
+mod boxed_car_rotation_tests {
+    use super::boxed_car_rotation;
+    use glam::{Quat, Vec3};
+
+    #[test]
+    fn one_turn_every_twenty_seconds_with_the_tilt() {
+        let tilt = Quat::from_rotation_x(-0.02 * std::f32::consts::TAU);
+        assert!(boxed_car_rotation(0, 3).abs_diff_eq(tilt, 1e-6));
+        assert!(boxed_car_rotation(20_000, 3).abs_diff_eq(tilt, 1e-6));
+        // a quarter turn in five seconds, type 2 the mirror of types 1 and 3
+        let a = boxed_car_rotation(5_000, 3) * Vec3::Z;
+        let b = boxed_car_rotation(5_000, 2) * Vec3::Z;
+        assert!((a.x + b.x).abs() < 1e-5 && a.x.abs() > 0.9, "{a} {b}");
+    }
 }

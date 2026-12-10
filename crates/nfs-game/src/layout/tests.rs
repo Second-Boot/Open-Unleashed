@@ -396,3 +396,29 @@ fn a_tab_change_under_way_is_finished_at_once() {
     assert!(l.finish_tab_change());
     assert_eq!(outer(&l).current, Some(next));
 }
+
+/// A hidden 3D car widget keeps its car on screen (0x4C0A90 has no hidden test); every other
+/// class stays hidden.
+#[test]
+fn only_the_3d_car_draws_when_hidden() {
+    assert!(draws_when_hidden(WidgetClass::Car3d));
+    for class in [WidgetClass::ScreenFill, WidgetClass::GouraudBox, WidgetClass::Panel, WidgetClass::DeadZone] {
+        assert!(!draws_when_hidden(class), "{class:?}");
+    }
+}
+
+/// The used-car screen's 3D car sits in the embedded `usedcardamage.lay`, so the screen has to
+/// report it with a flat index that routes into that panel; before, `car_3d` only read the
+/// screen's own sections and the car was never loaded.
+#[test]
+fn the_used_car_screen_finds_its_embedded_3d_car() {
+    let _root = nfs_devdata::need_game!();
+    let Ok(paths) = GamePaths::locate() else { return };
+    let mut r = Renderer::headless((640, 480));
+    let l = LayoutScreen::load(&mut r, &paths, "usedcars").expect("usedcars.lay");
+    let cars = l.car_3d();
+    let used: Vec<_> = cars.iter().filter(|w| w.accessor.as_deref() == Some("UsedCar.Car") && w.position_type == 3).collect();
+    assert_eq!(used.len(), 1, "one ID_Used3DCar: {cars:?}");
+    assert!(used[0].index >= l.layout.elements.len(), "it lives in an embedded layout");
+    assert!(l.route(used[0].index).is_some(), "its index routes into that layout");
+}
