@@ -38,6 +38,7 @@ pub const GROUPS: &[([&str; 2], &[EnhancementSwitch])] = &[
     (["surfaces", "Поверхности"], &[E8, E49, E17, E26, E40, E41, E42, E52]),
     (["atmosphere and effects", "Атмосфера и эффекты"], &[E10, E11, E13, E19, E36, E44, E21, E18, E12]),
     (["camera", "Камера"], &[E27, E28, E29, E48, E31]),
+    (["career", "Карьера"], &[E54]),
 ];
 
 /// The registry entries the upscaler choice (E38) carries as settings rows, not rows of their own.

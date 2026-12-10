@@ -1255,6 +1255,31 @@ impl Career {
         car
     }
 
+    /// ENHANCEMENT E54 (not in the original): every untouched generated car of the market gets its
+    /// wear ([`used_car_wear`]) and is priced again by its own value, as the market prices it
+    /// (0x4F8E50). The original leaves market cars as new: 0x4F82C0 never touches the body zones
+    /// and every `nfs5.prt` record ships `+0x164 = 0` ([`Self::generate_used_car`]). A car that
+    /// already carries wear is left alone, and the wear is a function of the car itself, so running
+    /// this again (every market tick, every load) changes nothing. The market's random streams are
+    /// not touched. Returns how many cars were worn.
+    pub fn wear_market(&mut self, tables: &CareerTables) -> usize {
+        let mut worn = 0;
+        for i in 0..self.market.len() {
+            let car = &self.market[i];
+            if car.damage.iter().any(|z| *z > 0.0) || car.part_state.iter().any(|(_, s)| *s > 0.0) {
+                continue;
+            }
+            let mut car = self.market[i].clone();
+            if !used_car_wear(tables, &mut car) {
+                continue;
+            }
+            car.asking_price = Some(self.value_of(tables, &car).unwrap_or(0).max(0) as u32);
+            self.market[i] = car;
+            worn += 1;
+        }
+        worn
+    }
+
     /// `0x4F8590(car)` — which parts a market car comes with. It clears the installed list, takes
     /// the parts that fit the car (`0x517D10`, this port's [`Career::parts_for`]), rolls a
     /// **percentage** from `USED_PART_PCT` and installs `pct × available / 100` of them, truncated
@@ -2340,6 +2365,56 @@ pub fn car_value_from(price: u32, curve_pct: f32, mileage: u32, damage_pct: f64,
     if (value as f64) < floor { floor as i64 } else { value }
 }
 
+/// ENHANCEMENT E54 (not in the original): the wear a used car shows for the distance it has done.
+/// The share `t` is its mileage over the market's top band (100 000 km, `USED_MILEAGE`); a car
+/// under 5 000 km stays as new. Up to four of the ten body zones get a dent of `t · (20…80) %`,
+/// the `"Body"` part carrying their sum over ten as the race's fold does (0x4EDD86), and every
+/// other installed part `t · (15…60) %` of wear. The draws come from the car's own fields, not
+/// from the market's streams, so the same car always wears the same way. `damage_pct` follows
+/// (0x4EF960). Returns whether anything changed.
+pub fn used_car_wear(tables: &CareerTables, car: &mut OwnedCar) -> bool {
+    if car.mileage < 5_000 {
+        return false;
+    }
+    let t = (car.mileage as f32 / 100_000.0).min(1.0);
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64 ^ ((car.car_id as u64) << 48 | (car.mileage as u64) << 16 | (car.wins as u64) << 8 | car.paint_set as u64);
+    for id in &car.parts {
+        seed = seed.rotate_left(13) ^ (*id as u16 as u64);
+    }
+    let mut next = move || {
+        // splitmix64
+        seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    let mut unit = move || (next() >> 40) as f32 / (1u64 << 24) as f32;
+    let dents = ((t * 4.0).round() as usize).clamp(1, 4);
+    let mut zones = [0.0f32; 10];
+    let mut left: Vec<usize> = (0..10).collect();
+    for _ in 0..dents {
+        let k = ((unit() * left.len() as f32) as usize).min(left.len() - 1);
+        zones[left.swap_remove(k)] = (t * (20.0 + 60.0 * unit())).min(100.0);
+    }
+    let body_state = (zones.iter().map(|z| *z as f64).sum::<f64>() * 0.1f32 as f64) as f32;
+    let mut state = Vec::with_capacity(car.parts.len());
+    for id in &car.parts {
+        let Some(p) = tables.parts.iter().find(|p| p.id == *id) else { continue };
+        let s = if is_body_part(p) { body_state } else { t * (15.0 + 45.0 * unit()) };
+        state.push((*id, s.min(100.0)));
+    }
+    car.damage = zones;
+    for (id, s) in state {
+        match car.part_state.iter_mut().find(|(pid, _)| *pid == id) {
+            Some((_, v)) => *v = s,
+            None => car.part_state.push((id, s)),
+        }
+    }
+    car.damage_pct = car_damage_pct(tables, car);
+    true
+}
+
 /// The body-damage total the tournament bonus is judged on: the ten zones `car+0x4E4..` summed
 /// into an integer **truncating after every add** — `fild [acc] / fadd [zone] / call _ftol`, at
 /// 0x426AEF…0x426B08 for the start and 0x4276E0…0x4276FB for the finish. The x87 runs at MSVC's
@@ -2987,6 +3062,60 @@ mod tests {
         assert_eq!(c.owned_list(&t, false), vec![0, 1]);
         c.year = 1996;
         assert_eq!(c.owned_list(&t, true), vec![0, 1], "the model year itself is listed");
+    }
+
+    /// ENHANCEMENT E54: a worn market car shows dents and part wear that grow with its mileage, the
+    /// `"Body"` part carries the zones' sum over ten, and the same car always wears the same way.
+    #[test]
+    fn a_used_car_wears_with_its_mileage() {
+        let t = stock_tables(stock_parts(), &[2, 3, 4, 5], &[]);
+        let mut car = OwnedCar::construct(&t, 76, 0, 0);
+        car.mileage = 4_000;
+        assert!(!used_car_wear(&t, &mut car), "under 5 000 km a car stays as new");
+        assert_eq!((car.damage, car.damage_pct), ([0.0; 10], 0.0));
+        let worn_at = |km: u32| {
+            let mut c = OwnedCar::construct(&t, 76, 0, 0);
+            c.mileage = km;
+            assert!(used_car_wear(&t, &mut c));
+            c
+        };
+        let (light, heavy) = (worn_at(10_000), worn_at(100_000));
+        assert!(heavy.damage_pct > light.damage_pct, "{} vs {}", heavy.damage_pct, light.damage_pct);
+        assert!(heavy.damage.iter().filter(|z| **z > 0.0).count() == 4 && light.damage.iter().filter(|z| **z > 0.0).count() == 1);
+        assert!(heavy.damage.iter().all(|z| (0.0..=80.0).contains(z)));
+        let body: f32 = heavy.part_state.iter().find(|(id, _)| *id == 5).unwrap().1;
+        assert!((body - heavy.damage.iter().sum::<f32>() * 0.1).abs() < 1e-3);
+        for (id, s) in &heavy.part_state {
+            if *id != 5 {
+                assert!((15.0..=60.0).contains(s), "part {id}: {s}");
+            }
+        }
+        let again = worn_at(100_000);
+        assert_eq!((again.damage, again.part_state.clone()), (heavy.damage, heavy.part_state.clone()));
+    }
+
+    /// ENHANCEMENT E54: the market wears its untouched cars once, prices them down by their own value
+    /// and draws nothing from the market's streams; a second pass changes nothing.
+    #[test]
+    fn the_market_wears_its_cars_once() {
+        let t = stock_tables(stock_parts(), &[2, 3, 4, 5], &[]);
+        let mut c = Career { year: 1975, ..Career::default() };
+        for km in [0, 30_000, 90_000] {
+            let mut car = OwnedCar::construct(&t, 76, 0, 0);
+            car.mileage = km;
+            car.asking_price = c.value_of(&t, &car).map(|v| v as u32);
+            c.market.push(car);
+        }
+        let before: Vec<Option<u32>> = c.market.iter().map(|m| m.asking_price).collect();
+        assert_eq!(c.wear_market(&t), 2);
+        assert_eq!(c.market[0].asking_price, before[0], "a new car keeps its price");
+        for i in 1..3 {
+            assert!(c.market[i].damage_pct > 0.0);
+            assert!(c.market[i].asking_price < before[i], "car {i}: {:?} vs {:?}", c.market[i].asking_price, before[i]);
+        }
+        let snapshot: Vec<_> = c.market.iter().map(|m| (m.damage, m.part_state.clone(), m.asking_price)).collect();
+        assert_eq!(c.wear_market(&t), 0);
+        assert_eq!(c.market.iter().map(|m| (m.damage, m.part_state.clone(), m.asking_price)).collect::<Vec<_>>(), snapshot);
     }
 
     /// 0x4F8165…0x4F8174: the top-up's cap of 25 counts the whole used-car list, the player's

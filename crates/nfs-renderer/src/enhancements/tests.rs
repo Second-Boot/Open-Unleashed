@@ -257,12 +257,18 @@ fn the_real_registry_is_well_formed() {
     assert_eq!(REGISTRY[E52.0 as usize].token, "E52");
     assert_eq!(REGISTRY[E52.0 as usize].default_level, 1); // the picture wall without seams: on
     assert_eq!(REGISTRY[E52.0 as usize].levels.len(), 2);
-    // ENHANCEMENT E53: sharp menus, the last entry: off / letters / letters and pictures, off by default
-    assert_eq!(E53.0 as usize, REGISTRY.len() - 1);
+    // ENHANCEMENT E53: sharp menus: off / letters / letters and pictures, off by default
     assert_eq!(E53.0, E52.0 + 1);
     assert_eq!(REGISTRY[E53.0 as usize].token, "E53");
     assert_eq!(REGISTRY[E53.0 as usize].default_level, 0);
     assert_eq!(REGISTRY[E53.0 as usize].levels.len(), 3);
+    // ENHANCEMENT E54: worn used cars, the last entry: off / on, off by default (the original's market), and out of the light preset
+    assert_eq!(E54.0 as usize, REGISTRY.len() - 1);
+    assert_eq!(E54.0, E53.0 + 1);
+    assert_eq!(REGISTRY[E54.0 as usize].token, "E54");
+    assert_eq!(REGISTRY[E54.0 as usize].default_level, 0);
+    assert_eq!(REGISTRY[E54.0 as usize].levels.len(), 2);
+    assert!(LITE_PRESET.iter().all(|(s, _)| *s != E54));
     assert_eq!((E39.0, E40.0, E41.0, E42.0, E43.0, E44.0, E47.0), (35, 36, 37, 38, 39, 40, 41));
     // ENHANCEMENT E48: the steady slope lift of the chase cameras, index 43, on by default, off / on
     assert_eq!(E48.0, 42);

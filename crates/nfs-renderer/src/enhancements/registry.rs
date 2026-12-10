@@ -587,4 +587,20 @@ pub const REGISTRY: &[Entry] = &[
         default_level: 0,
         platforms: Platforms::All,
     },
+    // ENHANCEMENT E54: worn used cars (registered after E53; USED-WEAR). Not a picture change: the original's used-car market
+    // (0x4F82C0) sells every car as new, its parts at the table's 0 % and its body untouched, whatever its mileage. With this on, a
+    // market car that has done 5 000 km or more shows wear for the distance (`nfs_game::career::used_car_wear`): dents in up to four
+    // of the ten body zones, worn parts, the condition bars and repair costs that follow, and a price its own value comes to. The
+    // wear is drawn from the car itself, not from the market's random streams. Off = the original's market.
+    Entry {
+        token: "E54",
+        name: ["worn used cars", "подержанные машины с износом"],
+        help: [
+            "in the original every car on the used-car market is like new: whatever its mileage, its parts are at 100 % and the body has no dents. With this on, a car that has done 5 000 km or more shows wear for the distance it has done: dents on the body, worn parts, lower condition bars, repair costs and a lower price. Changes the career, not only the picture",
+            "в оригинале каждая машина на рынке подержанных как новая: при любом пробеге её детали на 100 %, а на кузове нет вмятин. Со включённым улучшением машина с пробегом от 5 000 км изношена по пробегу: вмятины на кузове, изношенные детали, ниже полосы состояния, есть стоимость ремонта и ниже цена. Меняет карьеру, а не только картинку",
+        ],
+        levels: ON_OFF,
+        default_level: 0,
+        platforms: Platforms::All,
+    },
 ];

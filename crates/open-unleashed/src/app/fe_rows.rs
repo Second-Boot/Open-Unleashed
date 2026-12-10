@@ -392,7 +392,25 @@ impl App {
         }
     }
 
+    /// ENHANCEMENT E54: the used-car market's cars show their wear ([`nfs_game::career::Career::wear_market`]) before any
+    /// list reads them. Every screen binds its lists, the market tick's callers included, and a car is worn only once, so this
+    /// covers a loaded profile's market and every car a tick adds. Off: the original's market, untouched. It follows the
+    /// player's set even while the `0` key shows the original's picture (`enh_stash`): the view is a picture A/B, and the
+    /// market must not change with it.
+    fn wear_used_market(&mut self) {
+        if self.enh_stash.unwrap_or(self.enh).level(nfs_renderer::E54) == 0 {
+            return;
+        }
+        if let Some(c) = self.career.as_mut() {
+            let worn = c.career.wear_market(&c.tables);
+            if worn > 0 {
+                tracing::info!(worn, "ENHANCEMENT E54: used cars worn by their mileage");
+            }
+        }
+    }
+
     pub(crate) fn bind_lists(&mut self) {
+        self.wear_used_market();
         self.sync_track_lists();
         self.fe_owned_select();
         let Some(l) = self.fe.layout_preview.as_ref() else {
