@@ -1237,9 +1237,10 @@ impl Career {
     /// it is not below calls 0x4EF960 again and pops the result (`fstp st(0)`): nothing is
     /// stored, so the loop changes nothing and is not ported.
     ///
-    /// Nothing here damages the car: the generator never touches the body zones, and every
-    /// `nfs5.prt` record ships `+0x164 = 0`, so a market car's parts are undamaged and its
-    /// condition bars read 100. Its price is discounted by mileage alone.
+    /// The parts' tail is the car's **wear** (0x4F8C69…0x4F8DCB, [`wear_used_car`]): dented body
+    /// zones and worn parts, so a market car's condition bars and its price show its past. (The
+    /// port read 0x4F8590 only as far as the back-fill until 2026-12-10 and sold every market car
+    /// as new.)
     pub fn generate_used_car(&self, tables: &CareerTables, record: &CarCatalogEntry, rand: &mut impl FnMut() -> u32, crt: &mut impl FnMut() -> u32) -> OwnedCar {
         let (paint_set, trim) = used_car_trim(record.paint_sets.len(), record.interior_colours.len(), tables.package_count, rand, crt);
         // 0x4F82C0 builds the car through the constructor 0x4EEBA0, so its stock list is there
@@ -1250,6 +1251,8 @@ impl Career {
         let fitted = self.generate_used_parts(tables, record, &car.stock, rand);
         car.parts = fitted.iter().map(|(id, _)| *id).collect();
         car.part_state = fitted;
+        wear_used_car(tables, &mut car, rand);
+        car.damage_pct = car_damage_pct(tables, &car);
         car.wins = weighted_band(&USED_WINS, rand).max(0) as u32;
         car.asking_price = Some(self.value_of(tables, &car).unwrap_or(0).max(0) as u32);
         car
@@ -2165,6 +2168,8 @@ pub type Band = (i32, i32, i32, i32);
 
 /// `0x5B7B08`: what share of the parts that fit go on a market car.
 pub const USED_PART_PCT: [Band; 4] = [(0, 5, 0, 0), (6, 45, 1, 10), (46, 75, 11, 20), (76, 100, 21, 50)];
+/// `0x5B7B88`: how worn a market car's body zone or part is, in per cent.
+pub const USED_WEAR: [Band; 4] = [(0, 5, 0, 0), (6, 20, 1, 20), (21, 80, 20, 40), (81, 100, 40, 100)];
 /// `0x5B7B48`: the odometer.
 pub const USED_MILEAGE: [Band; 4] = [(0, 5, 0, 0), (6, 20, 2000, 15000), (21, 80, 15000, 25000), (81, 100, 25000, 100000)];
 /// `0x5B7BC8`: the win count.
@@ -2210,6 +2215,30 @@ pub fn package_count(dir: &Path) -> u32 {
     let ini = nfs_formats::ini::Ini::parse(&text);
     // 0x523AD0: `atoi` of the value, or the default 1 the caller pushes (0x443A7C)
     ini.section("header").map_or(0, |h| h.get("count").map_or(1, |v| v.trim().parse::<i64>().unwrap_or(0).max(0) as u32))
+}
+
+/// The tail of **0x4F8590**, 0x4F8C69…0x4F8DCB: a market car's wear, drawn after its parts.
+///
+/// ```text
+/// 0x4F8C7F…0x4F8CE9  ten times: zone k (FECar+0x6A8+4k) = band(0x5B7B88); sum += zone (f32)
+/// 0x4F8CEF…0x4F8D06  body = sum · 0.1f (0x5B49B4)
+/// 0x4F8D10…0x4F8DC5  each installed part in order: category 10 named "Body" (0x5DA748)
+///                    takes `body` with no draw; any other takes band(0x5B7B88) (0x4F8DAF)
+/// ```
+///
+/// A band draw is [`weighted_band`]'s: `rand() % 100` picks the band, and a second `rand()`
+/// the value inside it.
+pub fn wear_used_car(tables: &CareerTables, car: &mut OwnedCar, rand: &mut impl FnMut() -> u32) {
+    let mut sum = 0.0f32;
+    for z in car.damage.iter_mut() {
+        *z = weighted_band(&USED_WEAR, rand) as f32;
+        sum += *z;
+    }
+    let body = (sum as f64 * 0.1f32 as f64) as f32;
+    for (id, state) in car.part_state.iter_mut() {
+        let is_body = tables.parts.iter().find(|p| p.id == *id).is_some_and(is_body_part);
+        *state = if is_body { body } else { weighted_band(&USED_WEAR, rand) as f32 };
+    }
 }
 
 pub fn weighted_band(bands: &[Band], rand: &mut impl FnMut() -> u32) -> i32 {
@@ -3158,15 +3187,40 @@ mod tests {
         let tables = tables(vec![]);
         let rec = nfs_formats::fedata::parse_car_catalog(&vec![0u8; nfs_formats::fedata::CAR_RECORD_SIZE]).unwrap().remove(0);
         // no paint sets / interiors: the appearance takes the two CRT rolls only (both failing);
-        // mileage 10 → band 6…20, 1000 % 13000; share 0 → band 0…5, no second draw; wins 90 →
-        // band 81…100, 7 % 39 — all the front end's generator
-        let (mut r, used) = script(&[10, 1000, 0, 90, 7]);
+        // mileage 10 → band 6…20, 1000 % 13000; share 0 → band 0…5, no second draw; the ten
+        // body zones' wear, each 0 → band 0…5, no second draw; wins 90 → band 81…100, 7 % 39 —
+        // all the front end's generator
+        let mut seq = vec![10, 1000, 0];
+        seq.extend([0; 10]);
+        seq.extend([90, 7]);
+        let (mut r, used) = script(&seq);
         let (mut crt, crt_used) = script(&[0, 0]);
         let car = c.generate_used_car(&tables, &rec, &mut r, &mut crt);
-        assert_eq!((used.get(), crt_used.get()), (5, 2));
+        assert_eq!((used.get(), crt_used.get()), (15, 2));
         assert_eq!((car.mileage, car.wins), (3000, 18));
         assert!(car.parts.is_empty());
         assert_eq!(car.trim, Trim::default());
+    }
+
+    /// 0x4F8C69…0x4F8DCB: ten zone draws, the "Body" part takes a tenth of their sum with no draw
+    /// of its own, every other part its own draw, in the installed order.
+    #[test]
+    fn a_market_car_is_worn_like_0x4f8590s_tail() {
+        let mut t = tables(vec![]);
+        t.parts = vec![stock_part(1, 1, "Engine", 100), stock_part(2, 10, "Body", 100), stock_part(3, 2, "Brakes", 100)];
+        let mut car = OwnedCar::new(76, 0, 0);
+        car.part_state = vec![(1, 0.0), (2, 0.0), (3, 0.0)];
+        // zones: roll 10 → band 6…20, 1 + 4 % 19 = 5; roll 50 → band 21…80, 20 + 7 % 20 = 27;
+        // roll 0 → 0 (no second draw); then the engine roll 90 → 40 + 30 % 60 = 70 and the
+        // brakes roll 3 → 0
+        let mut seq = vec![10, 4, 50, 7];
+        seq.extend([0; 8]);
+        seq.extend([90, 30, 3]);
+        let (mut r, used) = script(&seq);
+        wear_used_car(&t, &mut car, &mut r);
+        assert_eq!(used.get(), seq.len());
+        assert_eq!(car.damage, [5.0, 27.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(car.part_state, vec![(1, 70.0), (2, 3.2), (3, 0.0)]);
     }
 
     /// 0x443A60: `[header] count`, 1 when the key is missing, 0 without the file or the section.
