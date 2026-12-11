@@ -147,6 +147,7 @@ impl App {
                         self.fe.repair_ticks.clear();
                     }
                     self.bind_checks();
+                    self.bind_repair_bars();
                     self.bind_indicator_bars();
                     return;
                 }
@@ -1383,7 +1384,10 @@ impl App {
                 if !self.fe.repair_ticks.remove(*k) {
                     self.fe.repair_ticks.insert(k);
                 }
+                // the screen's tick 0x50F3F0 then clears the nine under OVERALL and shows the ticked rows' bands
+                overall_clears_the_rest(&mut self.fe.repair_ticks);
                 self.bind_checks();
+                self.bind_repair_bars();
                 return;
             }
             if let Some(n) = controls.iter().position(|c| c.index == hit) {
