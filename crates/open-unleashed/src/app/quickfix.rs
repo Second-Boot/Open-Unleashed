@@ -30,9 +30,49 @@ pub(crate) const QUICKFIX_NAMES: [&str; 10] = [
     "ENGINE", "BRAKES", "TRANSMISSION", "SUSPENSION", "SHOCKS", "BODYWORK", "SWAYBARS", "TIRES", "COSMETIC", "OVERALL",
 ];
 
+/// **0x50F3F0**, the repair screen's tick, before anything else (0x50F427…0x50F4AA): while `QUICKFIX.OVERALL` is ticked
+/// (`[this+0x2A8]`, slot 0x6C) every other box is set false (slot 0x2C(0) on `[this+0x284]`…`[this+0x2A4]`). OVERALL
+/// stands for all of them, so ticking it clears the nine and a box ticked beside it is gone on the next frame: the fix
+/// (0x50F110) never counts a category twice.
+pub(crate) fn overall_clears_the_rest(ticks: &mut std::collections::BTreeSet<&'static str>) {
+    if ticks.contains("OVERALL") {
+        ticks.retain(|k| *k == "OVERALL");
+    }
+}
+
+/// Whether `ID_BAR<name>`, the row's red band, is shown: while the row is ticked (0x50F4BC…0x50F4CC, `hide = !ticked`).
+pub(crate) fn repair_bar_shown(ticks: &std::collections::BTreeSet<&'static str>, name: &str) -> bool {
+    ticks.contains(name)
+}
+
 #[cfg(test)]
 mod quickfix_tests {
-    use super::{QUICKFIX_NAMES, quickfix_kinds};
+    use super::{QUICKFIX_NAMES, overall_clears_the_rest, quickfix_kinds, repair_bar_shown};
+    use std::collections::BTreeSet;
+
+    /// 0x50F427…0x50F4AA: OVERALL ticked clears the other nine; without it the ticks stay as they are.
+    #[test]
+    fn overall_stands_for_every_row() {
+        let mut t: BTreeSet<&'static str> = ["ENGINE", "TIRES"].into_iter().collect();
+        overall_clears_the_rest(&mut t);
+        assert_eq!(t.iter().copied().collect::<Vec<_>>(), ["ENGINE", "TIRES"]);
+        t.insert("OVERALL");
+        overall_clears_the_rest(&mut t);
+        assert_eq!(t.iter().copied().collect::<Vec<_>>(), ["OVERALL"]);
+        // a box ticked while OVERALL is on goes again on the next frame
+        t.insert("BRAKES");
+        overall_clears_the_rest(&mut t);
+        assert_eq!(t.iter().copied().collect::<Vec<_>>(), ["OVERALL"]);
+    }
+
+    /// 0x50F4BC…0x50F4CC: a row's red band is its tick, nothing else.
+    #[test]
+    fn a_red_band_is_a_ticked_row() {
+        let t: BTreeSet<&'static str> = ["BRAKES", "COSMETIC"].into_iter().collect();
+        let shown: Vec<&str> = QUICKFIX_NAMES.iter().copied().filter(|k| repair_bar_shown(&t, k)).collect();
+        assert_eq!(shown, ["BRAKES", "COSMETIC"]);
+        assert!(QUICKFIX_NAMES.iter().all(|k| !repair_bar_shown(&BTreeSet::new(), k)));
+    }
 
     /// 0x50F14A…0x50F22B: slot k of +0x284…+0x2A8 adds 0x4EFBC0, 0x4EFC20, 0x4EFC80, 0x4EFCE0,
     /// 0x4EFD40, 0x4EFDA0, 0x4EFE60, 0x4EFEC0, 0x4EFF20, 0x4EFF80 — their `cmp word [part+0x26]`s.

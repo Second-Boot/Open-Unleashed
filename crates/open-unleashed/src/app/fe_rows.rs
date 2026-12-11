@@ -855,24 +855,19 @@ impl App {
         l.set_disabled_flag(index, !circuit);
     }
 
-    /// `repair.lay`'s ten damage bars are **hidden** when their category has nothing in it.
-    ///
-    /// 0x50F4AD…0x50F609 is ten copies of one block:
+    /// The repair screen's red row bands, `ID_BAR<K>` (`0xCCC60000` rectangles behind each row). Its per-frame tick
+    /// **0x50F3F0** (the screen's vtable `0x5B9AB0`) shows a band only while its row is ticked: 0x50F4AD…0x50F609 is ten
+    /// copies of
     ///
     /// ```text
-    /// 0x50F4BC  ok = [this + 0x284 + 4k]->slot27(&[this + 0x2AC + 4k])   ; the category accessor
-    /// 0x50F4C1  sete al                                                  ; hide = !ok
+    /// 0x50F4BC  ticked = [this + 0x284 + 4k]->slot 0x6C()   ; the row's QUICKFIX.<K> bool, as 0x50F110 reads it
+    /// 0x50F4C1  sete al                                     ; hide = !ticked
     /// 0x50F4CC  0x50D910(screen, "ID_BAR<K>", hide)
     /// ```
     ///
-    /// in the order ENGINE, BRAKES, TRANSMISSION, SUSPENSION, SHOCKS, BODYWORK, SWAYBARS, TIRES,
-    /// COSMETIC, OVERALL — the same order as [`QUICKFIX_NAMES`]. So a category the car has no
-    /// part of does not draw an empty bar in the original: **the bar is not there at all**. This
-    /// port had been drawing a full-length one for `BODYWORK` on a 356, which has no part of
-    /// category 6 — the one row `RE/AUDIT.md` §10 recorded as "blank with state". §4.112.
-    ///
-    /// `OVERALL` is the tenth and is never hidden here: 0x4EF960 combines the other categories
-    /// itself and always answers.
+    /// in the order ENGINE … OVERALL ([`QUICKFIX_NAMES`]), so the band is the tick's highlight
+    /// ([`repair_bar_shown`]). *(Until 2026-12-10 the port read the slot as "the category has a part" and drew the band
+    /// on every row the car had parts for, ticked or not.)*
     pub(crate) fn bind_repair_bars(&mut self) {
         let Some(l) = self.fe.layout_preview.as_ref() else { return };
         let names: Vec<String> = QUICKFIX_NAMES.iter().map(|k| format!("ID_BAR{k}")).collect();
@@ -881,27 +876,12 @@ impl App {
         if want.is_empty() {
             return;
         }
-        let has: Vec<bool> = QUICKFIX_NAMES
-            .iter()
-            .map(|k| *k == "OVERALL" || self.category_has_parts(*k))
-            .collect();
-        tracing::debug!(hidden = ?QUICKFIX_NAMES.iter().zip(&has).filter(|(_, h)| !**h).map(|(k, _)| *k).collect::<Vec<_>>(), "repair bars");
+        let shown: Vec<bool> = QUICKFIX_NAMES.iter().map(|k| repair_bar_shown(&self.fe.repair_ticks, k)).collect();
         if let Some(l) = self.fe.layout_preview.as_mut() {
             for (index, which) in want {
-                l.set_hidden_flag(index, !has[which]);
+                l.set_hidden_flag(index, !shown[which]);
             }
         }
-    }
-
-    /// Whether the garage car has any installed part of the category `<K>DAMAGE` names — what
-    /// decides whether 0x50F4BC's accessor answers at all (§4.112).
-    fn category_has_parts(&self, key: &str) -> bool {
-        let Some(c) = self.career.as_ref() else { return true };
-        let name = format!("{key}DAMAGE");
-        let Some(cat) = PART_DAMAGE_CATEGORY.iter().find(|(n, _)| *n == name).map(|(_, c)| *c) else { return true };
-        let idx = c.car_sel.min(c.career.garage.len().saturating_sub(1));
-        let Some(owned) = c.career.garage.get(idx) else { return true };
-        owned.part_state.iter().any(|(id, _)| c.tables.parts.iter().any(|p| p.id == *id && p.kind == cat))
     }
 }
 
