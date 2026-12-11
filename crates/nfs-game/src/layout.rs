@@ -4186,6 +4186,15 @@ impl LayoutScreen {
     }
 }
 
+/// Whether a widget still reaches the screen after the screen hid it (`[+0x10C] & 0x20`). Only
+/// the 3D car does: its car is not painted by the widget's slot 15 but queued every frame by slot
+/// 25 (0x4C0A90), which the screen's per-frame pass (0x4E0CA0) calls on every widget with no
+/// hidden test, and 0x4C0A90 never reads the bit either. So `usedcars.lay`'s `ID_Used3DCar`, which
+/// the screen hides when it opens (0x4F71E2…0x4F726D), still shows the selected used car.
+fn draws_when_hidden(class: WidgetClass) -> bool {
+    matches!(class, WidgetClass::Car3d)
+}
+
 impl LayoutScreen {
     /// Draw the flourish of `glint_pieces` at the widget's origin, on the widget's own timer
     /// ([`glints::Flourish`]): a run of `rand() % 32 + 64` ticks, then `rand() % 256 + 256` of
@@ -4302,7 +4311,7 @@ impl LayoutScreen {
             let first = out.len();
             // the widget's `state` selects a part list that draws nothing at all — it is erased,
             // not undrawn, so it is not counted as a gap either
-            if self.state_draws_nothing(e) || self.hidden_flags.contains(&i) {
+            if self.state_draws_nothing(e) || (self.hidden_flags.contains(&i) && !draws_when_hidden(self.classes[i])) {
                 continue;
             }
             let mut closed = false;

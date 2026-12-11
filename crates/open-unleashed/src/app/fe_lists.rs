@@ -257,9 +257,7 @@ impl App {
         let mut at = None;
         let mut prev: Option<(u32, u32)> = None;
         for (n, (i, e)) in cars.iter().enumerate() {
-            let swatch = c.career.garage.get(*i).map_or([0, 0, 0, 0], |o| {
-                colour_rgba(o.custom[0].or_else(|| e.paint_sets.get(o.paint_set as usize).map(|p| p.packed[0])).unwrap_or(0))
-            });
+            let swatch = c.career.garage.get(*i).map_or([0, 0, 0, 0], |o| owned_swatch(o, e));
             if *i == select {
                 at = Some(rows.len());
             }
@@ -267,6 +265,22 @@ impl App {
             rows.push(self.car_list_row(e, &mut prev, CarRowKind::Owned { swatch }, !last, last && tail));
         }
         at
+    }
+
+    /// The used-car lot's drop-down rows. `UsedCar.Car` is an `FEOwnedCarAccessor` like the
+    /// garage's (registered at 0x4F221D), so its rows go through the same painter 0x4F5D10: the
+    /// year and the full name, the era and class headings, the exterior swatch. `(SHORT)` only
+    /// names the combo's caption, so every row reading the family ("356") was the port's.
+    pub(crate) fn market_rows(&self) -> Option<(Vec<ListRow>, Option<usize>)> {
+        let c = self.career.as_ref()?;
+        let cars: Vec<_> = self
+            .used_cars()
+            .into_iter()
+            .filter_map(|o| c.tables.car(o.car_id).map(|e| (e, owned_swatch(o, e))))
+            .collect();
+        let rows = owned_rows(&cars, true, &|id| self.fe.strings.get(id).unwrap_or_default().to_string());
+        let at = self.fe.usedcar_sel.min(rows.len().saturating_sub(1));
+        Some((rows, Some(at)))
     }
 
     /// A catalogue's drop-down rows — `FEGenericCarAccessor` (`GenericCar.Car`, `GenericCar2.Car`,
@@ -296,24 +310,48 @@ impl App {
     /// (the 3-byte copy at 0x4F5FAA…0x4F5FC4 / 0x4F3754…0x4F377A) — and the name from its fifth
     /// (`+4`, 0x4F6022 / 0x4F37DD). The `(SHORT)` modifier plays no part: it is the caption's.
     fn car_list_row(&self, e: &nfs_formats::fedata::CarCatalogEntry, prev: &mut Option<(u32, u32)>, kind: CarRowKind, rule_joins: bool, rule_tail: bool) -> ListRow {
-        let key = (e.era_string_id, e.class_string_id);
-        let s = |id: u32| self.fe.strings.get(id).unwrap_or_default().to_string();
-        let headings = match *prev {
-            Some(p) if p.0 == key.0 && p.1 == key.1 => vec![],
-            Some(p) if p.0 == key.0 => vec![s(key.1)],
-            _ => vec![s(key.0), s(key.1)],
-        };
-        *prev = Some(key);
-        ListRow::Car(Box::new(CarRow {
-            kind,
-            banner: None,
-            headings,
-            year: e.display_name.chars().take(3).collect(),
-            name: e.display_name.chars().skip(4).collect(),
-            rule_joins,
-            rule_tail,
-        }))
+        car_row(e, prev, kind, rule_joins, rule_tail, &|id| self.fe.strings.get(id).unwrap_or_default().to_string())
     }
+}
+
+/// One car's row of either painter (`App::car_list_row`), with the front end's strings passed in.
+fn car_row(e: &nfs_formats::fedata::CarCatalogEntry, prev: &mut Option<(u32, u32)>, kind: CarRowKind, rule_joins: bool, rule_tail: bool, strings: &dyn Fn(u32) -> String) -> ListRow {
+    let key = (e.era_string_id, e.class_string_id);
+    let headings = match *prev {
+        Some(p) if p.0 == key.0 && p.1 == key.1 => vec![],
+        Some(p) if p.0 == key.0 => vec![strings(key.1)],
+        _ => vec![strings(key.0), strings(key.1)],
+    };
+    *prev = Some(key);
+    ListRow::Car(Box::new(CarRow {
+        kind,
+        banner: None,
+        headings,
+        year: e.display_name.chars().take(3).collect(),
+        name: e.display_name.chars().skip(4).collect(),
+        rule_joins,
+        rule_tail,
+    }))
+}
+
+/// The rows an `FEOwnedCarAccessor` paints (0x4F5D10) for `cars` in list order: the column rule
+/// joins the next row on every row but the last (0x4F6049…0x4F6070), and runs on past the last
+/// when `tail` is set.
+fn owned_rows(cars: &[(&nfs_formats::fedata::CarCatalogEntry, [u8; 4])], tail: bool, strings: &dyn Fn(u32) -> String) -> Vec<ListRow> {
+    let mut prev = None;
+    cars.iter()
+        .enumerate()
+        .map(|(n, (e, swatch))| {
+            let last = n + 1 == cars.len();
+            car_row(e, &mut prev, CarRowKind::Owned { swatch: *swatch }, !last, last && tail, strings)
+        })
+        .collect()
+}
+
+/// An owned car's swatch, `FECar+0x674` (0x4F5F57): its saved custom colour, else colour 0 of
+/// its paint set.
+fn owned_swatch(o: &nfs_game::career::OwnedCar, e: &nfs_formats::fedata::CarCatalogEntry) -> [u8; 4] {
+    colour_rgba(o.custom[0].or_else(|| e.paint_sets.get(o.paint_set as usize).map(|p| p.packed[0])).unwrap_or(0))
 }
 
 /// The dealership's current car, paint set and interior rows (`DealerCar.Car`, `.Colour`,
@@ -629,5 +667,53 @@ mod dealer_sel_tests {
         d.paint = 1;
         d.slot11(0, 0);
         assert_eq!((d.car, d.paint), (0, 1), "already on row 0: nothing moves");
+    }
+}
+
+#[cfg(test)]
+mod owned_row_tests {
+    use super::{owned_rows, ListRow};
+    use nfs_formats::fedata::{parse_car_catalog, CarCatalogEntry, CAR_RECORD_SIZE};
+
+    fn car(name: &str, family: &str, era: u32, class: u32) -> CarCatalogEntry {
+        let mut e = parse_car_catalog(&[0u8; CAR_RECORD_SIZE]).unwrap().remove(0);
+        e.display_name = name.to_string();
+        e.family = family.to_string();
+        e.era_string_id = era;
+        e.class_string_id = class;
+        e
+    }
+
+    fn strings(id: u32) -> String {
+        format!("s{id}")
+    }
+
+    /// The used-car lot lists three cars, two of them 356s: each row carries its own year and
+    /// name, never the family, with the headings only where the era or class changes.
+    #[test]
+    fn each_row_names_its_own_car() {
+        let a = car("'56 356 A 1600 Coupé", "356", 521, 501);
+        let b = car("'56 356 A 1600 Cabriolet", "356", 521, 501);
+        let c = car("'65 911 2.0 Coupé", "911", 522, 502);
+        let cars = [(&a, [1, 2, 3, 255]), (&b, [0, 0, 0, 0]), (&c, [9, 9, 9, 255])];
+        let rows: Vec<_> = owned_rows(&cars, true, &strings)
+            .into_iter()
+            .map(|r| match r {
+                ListRow::Car(c) => *c,
+                other => panic!("not a car row: {other:?}"),
+            })
+            .collect();
+        let names: Vec<_> = rows.iter().map(|r| (r.year.as_str(), r.name.as_str())).collect();
+        assert_eq!(names, [("'56", "356 A 1600 Coupé"), ("'56", "356 A 1600 Cabriolet"), ("'65", "911 2.0 Coupé")]);
+        assert_eq!(rows[0].headings, ["s521", "s501"]);
+        assert!(rows[1].headings.is_empty());
+        assert_eq!(rows[2].headings, ["s522", "s502"]);
+        assert_eq!(rows.iter().map(|r| (r.rule_joins, r.rule_tail)).collect::<Vec<_>>(), [(true, false), (true, false), (false, true)]);
+        assert!(matches!(rows[0].kind, nfs_game::layout::CarRowKind::Owned { swatch: [1, 2, 3, 255] }));
+    }
+
+    #[test]
+    fn an_empty_lot_has_no_rows() {
+        assert!(owned_rows(&[], true, &strings).is_empty());
     }
 }

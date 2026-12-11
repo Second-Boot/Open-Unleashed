@@ -415,17 +415,11 @@ impl LayoutScreen {
         if x != 0.0 || y != 0.0 {
             let design_aspect = DESIGN.0 / DESIGN.1;
             let fw = if aspect > design_aspect { design_aspect / aspect } else { 1.0 };
-            let (dx, dy) = (x / DESIGN.0 * fw, y / DESIGN.1);
-            for sp in &mut inner {
-                sp.pos[0] += dx;
-                sp.pos[1] += dy;
-                // a per-corner triangle carries its own points
-                if let Some((t, _)) = sp.tri.as_mut() {
-                    for v in t {
-                        *v = [v[0] + dx, v[1] + dy];
-                    }
-                }
-            }
+            // a 3D car's view is the whole screen already, its car placed by the camera
+            // (`draw_3d_car`), so the layout's offset must not move it: `usedcardamage.lay` sits
+            // at the bottom right of `usedcars.lay`, and shifting the view took its car with it
+            let views: std::collections::HashSet<_> = g.car_views.values().copied().collect();
+            shift_sprites(&mut inner, x / DESIGN.0 * fw, y / DESIGN.1, |sp| views.contains(&sp.texture));
         }
         inner
     }
@@ -709,5 +703,38 @@ impl LayoutScreen {
         let c = self.controls.get(&e.class)?;
         let state = e.get("state").unwrap_or("normal");
         c.state_parts(state).iter().filter_map(|n| c.part(n)).find_map(|p| p.value(key)).filter(|v| !v.is_empty())
+    }
+}
+
+/// Move an embedded layout's sprites by its offset, all but the ones `keep` names.
+fn shift_sprites(sprites: &mut [Sprite], dx: f32, dy: f32, keep: impl Fn(&Sprite) -> bool) {
+    for sp in sprites.iter_mut().filter(|sp| !keep(sp)) {
+        sp.pos[0] += dx;
+        sp.pos[1] += dy;
+        // a per-corner triangle carries its own points
+        if let Some((t, _)) = sp.tri.as_mut() {
+            for v in t {
+                *v = [v[0] + dx, v[1] + dy];
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod shift_tests {
+    use super::shift_sprites;
+    use nfs_renderer::{Sprite, TextureId};
+
+    fn sprite(pos: [f32; 2], size: [f32; 2]) -> Sprite {
+        Sprite { texture: TextureId::default(), pos, size, uv_min: [0.0, 0.0], uv_max: [1.0, 1.0], color: [1.0; 4], rotation: 0.0, pivot: [0.5, 0.5], tri: None, corner_colors: None, depth: None }
+    }
+
+    /// The panel's art moves with the panel; a full-screen car view stays where it is.
+    #[test]
+    fn a_kept_sprite_is_not_moved() {
+        let mut s = [sprite([0.1, 0.2], [0.3, 0.1]), sprite([0.0, 0.0], [1.0, 1.0])];
+        shift_sprites(&mut s, 0.5, 0.25, |sp| sp.size == [1.0, 1.0]);
+        assert_eq!(s[0].pos, [0.6, 0.45]);
+        assert_eq!(s[1].pos, [0.0, 0.0]);
     }
 }

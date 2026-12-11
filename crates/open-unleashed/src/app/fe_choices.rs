@@ -268,18 +268,9 @@ impl App {
             // the car tables — `(SHORT)` is the family name, the plain form the display name,
             // exactly as the caption resolves them
             // `usedcars.lay`'s `ID_CHOOSEUSEDBOX` is a combo on `UsedCar.Car(SHORT)` — the market,
-            // one row per generated car, not the catalogue
-            "UsedCar.Car" => {
-                let c = self.career.as_ref()?;
-                let rows = self
-                    .used_cars()
-                    .into_iter()
-                    .filter_map(|o| c.tables.car(o.car_id))
-                    .map(|e| ListRow::Text(if modifier == "SHORT" { e.family.to_string() } else { e.display_name.to_string() }))
-                    .collect::<Vec<_>>();
-                let cur = self.fe.usedcar_sel.min(rows.len().saturating_sub(1));
-                Some((rows, Some(cur)))
-            }
+            // one row per generated car, not the catalogue;
+            // the garage painter's rows, not the caption's family name (`market_rows`)
+            "UsedCar.Car" => self.market_rows(),
             // **`OpponentCar.Car` is not a car list.** `FEOpponentCarAccessor`'s row text
             // (0x4F5720) is a jump table over five `FEStrings` ids — 640 `same car`, 642
             // `same era`, 643 `same class`, 644 `same era/class`, 641 `random car`, in that row
