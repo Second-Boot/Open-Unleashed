@@ -447,6 +447,9 @@ pub struct LayoutScreen {
     bars: HashMap<usize, i32>,
     /// element index of an `NFS5.ListBox` → its rows and the accessor's current row
     lists: HashMap<usize, (Vec<ListRow>, Option<usize>)>,
+    /// element index of the `Parts.AllParts` list → the row its second section header is on.
+    /// The rows above it (after row 0) are section one, the parts to buy (0x5152E0).
+    list_splits: HashMap<usize, usize>,
     /// element index of an `NFS5.ColorBox` → its accessor's current colour, `[+0x2C]` — what the
     /// closed box shows as a swatch (0x4C60FA…0x4C618B, §4.171.4)
     swatches: HashMap<usize, [u8; 4]>,
@@ -1428,7 +1431,7 @@ impl LayoutScreen {
         tracing::info!(name, elements = layout.elements.len(), art = shapes.len(), fonts = fonts.len(), skipped = unrendered.len(), "layout loaded");
         let classes: Vec<WidgetClass> = layout.elements.iter().map(|e| WidgetClass::from_class(&e.class)).collect();
         let hoverable: Vec<bool> = layout.elements.iter().map(|e| controls.get(&e.class).is_some_and(|c| c.has_state("hover"))).collect();
-        let screen = Self { layout, background: None, shapes, fonts, white, cursor_ms: 0, cursor_shape_at: std::cell::Cell::new((usize::MAX, 0)), cursor_held: std::cell::Cell::new(false), cursor_btn_at: std::cell::Cell::new((false, 0)), cursor_btn: false, car_spin: 0.0, car_parts: HashMap::new(), car_roof: Default::default(), covered: false, combo_hover: std::cell::Cell::new(None), overlay_mask: std::cell::Cell::new(None), unrendered, logos: HashMap::new(), checks: HashMap::new(), knobs: HashMap::new(), closed: std::collections::HashSet::new(), groups: HashMap::new(), bars: HashMap::new(), lists: HashMap::new(), swatches: HashMap::new(), car_views: HashMap::new(), track_maps: HashMap::new(), movies: HashMap::new(), ko_strip: HashMap::new(), badges: HashMap::new(),
+        let screen = Self { layout, background: None, shapes, fonts, white, cursor_ms: 0, cursor_shape_at: std::cell::Cell::new((usize::MAX, 0)), cursor_held: std::cell::Cell::new(false), cursor_btn_at: std::cell::Cell::new((false, 0)), cursor_btn: false, car_spin: 0.0, car_parts: HashMap::new(), car_roof: Default::default(), covered: false, combo_hover: std::cell::Cell::new(None), overlay_mask: std::cell::Cell::new(None), unrendered, logos: HashMap::new(), checks: HashMap::new(), knobs: HashMap::new(), closed: std::collections::HashSet::new(), groups: HashMap::new(), bars: HashMap::new(), lists: HashMap::new(), list_splits: HashMap::new(), swatches: HashMap::new(), car_views: HashMap::new(), track_maps: HashMap::new(), movies: HashMap::new(), ko_strip: HashMap::new(), badges: HashMap::new(),
             // `NFS_FE_CLOCK` preloads the screen clock in milliseconds, so a still can be taken
             // part way through an animation the front end would otherwise only show in motion
             clock_ms: crate::config::cfg().nfs_fe_clock.as_str().and_then(|v| v.parse().ok()).unwrap_or(0), glint, colb, arcs, parts_glyphs,

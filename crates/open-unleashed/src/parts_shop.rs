@@ -205,6 +205,18 @@ impl PartsShop {
         })?
     }
 
+    /// The row `Parts.AllParts` shows as current for the picked row `sel`: a category heading
+    /// stands for the part under it, so the part's own row lights up; a section header is never
+    /// current.
+    pub fn all_parts_current(kinds: &[AllPartsRow], sel: Option<usize>) -> Option<usize> {
+        let r = sel?;
+        match kinds.get(r)? {
+            AllPartsRow::Header => None,
+            AllPartsRow::Heading => kinds.get(r + 1).and_then(|k| matches!(k, AllPartsRow::Buy(_) | AllPartsRow::Sell(_)).then_some(r + 1)),
+            _ => Some(r),
+        }
+    }
+
     /// `Parts.ShoppingList` — each entry's part with its value at `ID_PRICEPOS` itself: a buy
     /// **negative**, its aged price negated (0x516032), a sale its resale (0x51603F).
     pub fn basket_rows(&self, c: &CareerUi, strings: &Strings) -> (Vec<ListRow>, Vec<usize>) {
@@ -607,6 +619,18 @@ mod tests {
     fn the_650_text_lists_the_names_after_two_spaces_then_commas() {
         assert_eq!(missing_parts_text("MISSING:", &["Brakes", "Engine"]), "MISSING:   Brakes, Engine");
         assert_eq!(missing_parts_text("MISSING:", &["Brakes"]), "MISSING:   Brakes");
+    }
+
+    #[test]
+    fn the_picked_part_is_the_current_row() {
+        let kinds = [AllPartsRow::Header, AllPartsRow::Heading, AllPartsRow::Buy(7), AllPartsRow::Buy(8), AllPartsRow::Header, AllPartsRow::Heading, AllPartsRow::Sell(2)];
+        assert_eq!(PartsShop::all_parts_current(&kinds, None), None);
+        assert_eq!(PartsShop::all_parts_current(&kinds, Some(0)), None);
+        assert_eq!(PartsShop::all_parts_current(&kinds, Some(1)), Some(2));
+        assert_eq!(PartsShop::all_parts_current(&kinds, Some(3)), Some(3));
+        assert_eq!(PartsShop::all_parts_current(&kinds, Some(4)), None);
+        assert_eq!(PartsShop::all_parts_current(&kinds, Some(5)), Some(6));
+        assert_eq!(PartsShop::all_parts_current(&kinds, Some(42)), None);
     }
 
     #[test]

@@ -1090,6 +1090,7 @@ impl App {
             }
             if let Some(r) = picked_part {
                 self.fe.parts_sel = Some(r);
+                self.bind_lists();
                 self.bind_parts_buttons();
                 return;
             }
