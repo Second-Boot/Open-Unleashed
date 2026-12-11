@@ -33,6 +33,14 @@ pub(super) fn write(u: &mut CsmUniform, cover: &[crate::CoverBox], eye: Vec3, vp
     // over every box for every fragment). Culled after the nearest 64 are picked, so the boxes that remain are exactly the ones
     // that could change a pixel before.
     near.retain(|&(_, i)| cover[i].may_cover_view(vp, COVER_VIEW_SLACK));
+    // PERF (ENHANCEMENT E9 / E50, E50-PERF, picture identical): nearest first. `cover_at` keeps the largest weight and stops at the
+    // first box that covers a point fully; the result does not depend on the order, but a fragment of the near road (most of the
+    // screen in a tunnel) now meets its own box within the first few instead of anywhere in the list (`select_nth_unstable_by`
+    // leaves it in no order)
+    // (TEST GLUE `NFS_E50_PERF=nosort`: the order before it)
+    if !crate::dbg::flags().e50_perf.nosort {
+        near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    }
     u.misc[0] = near.len() as f32;
     // PERF (FOREST-E9PERF, picture identical): the world box round them all (a degenerate box: round everything), widened a
     // little against rounding; a point outside it skips the loop

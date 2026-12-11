@@ -179,7 +179,7 @@ impl App {
             } else {
                 RaceState::Racing
             };
-            o.vehicle.draft = nfs_physics::vehicle::draft_factor(o.vehicle.position, o.vehicle.forward(), o.vehicle.v_long(), &others);
+            o.vehicle.draft_others = others;
             o.vehicle.wet_track = wet(o.vehicle.position);
             o.vehicle.step32(&c, &o.specs, grid);
         }
@@ -201,7 +201,7 @@ impl App {
                 }
             }
             if let Some(path) = nfs_game::config::cfg().nfs_net_dump.as_str()
-                && let Ok(f) = std::fs::File::create(&path)
+                && let Ok(f) = std::fs::File::create(path)
             {
                 self.net_dump = Some(std::io::BufWriter::new(f));
                 // the cars as the race starts, by race index: the specs and the vehicle, in `Debug`
@@ -294,7 +294,7 @@ impl App {
         let tick = self.tick;
         self.exchange_in = None;
         if self.exchange_in.is_none()
-            && tick % 2 == 0
+            && tick.is_multiple_of(2)
             && let Some(rn) = self.replay_net.as_ref()
             && self.replay.stream.as_ref().is_some_and(|r| matches!(r.mode, nfs_game::replay::Mode::Playing | nfs_game::replay::Mode::Exhausted))
         {
@@ -323,7 +323,7 @@ impl App {
                 }
             }
             let sample = |i: u32| samples.get(&i).copied().unwrap_or([0; 4]);
-            if tick % 64 == 0 {
+            if tick.is_multiple_of(64) {
                 tracing::debug!(target: "netplay", tick, samples = ?order.iter().map(|i| (*i, sample(*i))).collect::<Vec<_>>(), "network replay: this tick's samples");
             }
             self.exchange_in = Some(ExchangeIn {
@@ -388,11 +388,11 @@ impl App {
         self.exchange_in = None;
         if let Some(n) = net.as_mut()
             && n.exchanging()
-            && tick % 2 == 0
+            && tick.is_multiple_of(2)
             && let Some(local_index) = n.local_race_index()
         {
             n.exchange_latch((tick / 2) as u32);
-            if tick % 64 == 0 {
+            if tick.is_multiple_of(64) {
                 tracing::debug!(target: "netplay", tick, received = n.exch.received, wall = n.exch.timer.wall, pending = n.exch.ring.pending(0), "input exchange: the tick clock");
             }
             let mirror = self.mirror;
@@ -618,11 +618,11 @@ impl App {
     }
 
     /// The human cars of an input-exchange race in registration order (race index), from the session —
-    /// empty outside one. [`ExchangeIn::humans`] is the same list at an even tick; the audio update
-    /// (odd ticks) has no latched samples, only the session.
+    /// empty outside one. [`ExchangeIn::humans`] is the same list at an even tick; the loop producers
+    /// (`tick_loop_producers`) read it from the session.
     pub(crate) fn exch_human_order(&self) -> Vec<HumanCar> {
         // `--resim` re-runs such a race with no session and no sound: the same order from the record, so that the local car's draw on the
-        // shared stream (`simulate_audio`) is made as in the race it re-runs, not in the producer gated on the sound
+        // shared stream (`tick_loop_producers`) is made as in the race it re-runs, not in the producer gated on the sound
         if self.resim.is_some()
             && let Some(rn) = self.replay_net.as_ref()
         {

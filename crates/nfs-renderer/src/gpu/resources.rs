@@ -65,6 +65,7 @@ impl Core {
                 Cmd::Gamma(g) => self.set_gamma(g),
                 Cmd::TemporalCut => self.temporal_cut(),
                 Cmd::PrewarmPipelines => self.prewarm_pipelines(),
+                Cmd::PrewarmFrontEnd => self.prewarm_front_end(),
                 Cmd::ExactPipelines(on) => self.pipes.exact = on,
                 Cmd::AutoProbe(on) => self.set_auto_probe(on),
                 Cmd::ModeFrame(size) => {
@@ -355,8 +356,8 @@ impl Core {
         self.add_texture(t)
     }
 
-    /// ENHANCEMENT E53: [`Self::upload_texture`] of a bitmap font's glyph atlas (alpha = a glyph's coverage), which E53 samples as
-    /// letters on a front-end screen; everywhere else it is an ordinary texture.
+    /// ENHANCEMENT E53: [`Self::upload_texture`] of a bitmap font's glyph atlas (alpha = a glyph's coverage): E53's level 2 leaves
+    /// it out of the pictures it samples bicubically, so a glyph is always sampled as with E53 off.
     pub fn upload_glyph_atlas(&mut self, tex: &TextureData) -> TextureId {
         let mut t = self.tex_maker().rgba(tex.width, tex.height, &tex.mips, None);
         t.glyphs = true;

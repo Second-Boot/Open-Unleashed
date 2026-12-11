@@ -25,12 +25,26 @@ const CEIL_MARGIN: f32 = 0.5;
 /// is under cover (m). Deeper inside, everything in view is covered (no sun-shadow darkening there) except the exterior far down the
 /// tube, so the pass is skipped (its cost, about 1.5 ms on an M1 Pro, is not spent on nothing); it eases back in (the gate's 0.5 s)
 /// while the mouth is still this far away, where the open ground through it is a few pixels. APPROXIMATION: judged by eye.
-const OPEN_VIEW: f32 = 160.0;
+pub(crate) const OPEN_VIEW: f32 = 160.0;
+/// ENHANCEMENT E50 (E50-PERF): [`OPEN_VIEW`] of the moon's frame. The moon's shadow is faint (`MOON_STRENGTH`) and gated off where
+/// the lamps light the bake, so the open ground at the far end of the tube shows none of it to see from inside; the pass and the
+/// per-pixel receiver (every tunnel pixel loops over the covered boxes) were paid for nothing there: an Intel Iris Plus G1 spent
+/// ~20 ms of a 72 ms frame on it in monaco1's harbour tunnel. The pass is on while the mouth is this near (eased in over the gate's
+/// 0.5 s on the way out). APPROXIMATION (enhancement content, judged by stills).
+pub(crate) const MOON_OPEN_VIEW: f32 = 30.0;
+
+/// TEST GLUE `NFS_E50_PERF=…,nogate,…` (ENHANCEMENT E50, E50-PERF A/B; the renderer reads the other parts): the moon's frame takes
+/// the sun's [`OPEN_VIEW`], as before E50-PERF. Read once.
+pub(crate) fn moon_gate_glue_off() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var("NFS_E50_PERF").is_ok_and(|v| v.split(',').any(|p| p.trim() == "nogate")))
+}
 
 /// ENHANCEMENT E9 (SHADOW-REAL): whether the sun's shadow can show from `eye`: the eye is not wholly covered, or a covered run's end (a
-/// box whose weights ramp, the first / last metres of a run) is within [`OPEN_VIEW`].
-pub(crate) fn cover_open_view(boxes: &[CoverBox], eye: Vec3) -> bool {
-    nfs_renderer::cover_weight(boxes, eye) < 1.0 || boxes.iter().any(|b| b.w_back.min(b.w_front) < 1.0 && b.centre.distance_squared(eye) < OPEN_VIEW * OPEN_VIEW)
+/// box whose weights ramp, the first / last metres of a run) is within `reach` ([`OPEN_VIEW`]; ENHANCEMENT E50: the moon's
+/// [`MOON_OPEN_VIEW`]).
+pub(crate) fn cover_open_view(boxes: &[CoverBox], eye: Vec3, reach: f32) -> bool {
+    nfs_renderer::cover_weight(boxes, eye) < 1.0 || boxes.iter().any(|b| b.w_back.min(b.w_front) < 1.0 && b.centre.distance_squared(eye) < reach * reach)
 }
 
 impl App {

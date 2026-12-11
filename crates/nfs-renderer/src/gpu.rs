@@ -365,7 +365,8 @@ struct GpuTexture {
     /// ENHANCEMENT E1 (FOLIAGE-OVERDRAW): the smallest alpha (bytes) any texel of any level has, or a bound below it (`solid.rs`; 0
     /// when not known)
     min_alpha: u8,
-    /// ENHANCEMENT E53: a bitmap font's glyph atlas ([`crate::Renderer::upload_glyph_atlas`]): its alpha is a glyph's coverage
+    /// ENHANCEMENT E53: a bitmap font's glyph atlas ([`crate::Renderer::upload_glyph_atlas`]), never sampled as a picture by E53's
+    /// level 2
     glyphs: bool,
 }
 
@@ -510,29 +511,10 @@ pub(crate) struct Core {
     head_tex: Option<TextureId>,
     sky_bgs: Vec<Option<wgpu::BindGroup>>,
     compute_supported: bool,
-    /// ENHANCEMENT E12: the depth converter (built on first use), and the 1 x 1 image the binding
-    /// holds while no soft depth is bound
-    soft: Option<crate::soft::SoftDepth>,
-    /// ENHANCEMENT E12: the split pass's globals bind group with the soft depth image bound, and the image and the plain globals
-    /// bind group it was made from ([`Core::soft_globals_bg`])
-    soft_globals: Option<(wgpu::TextureView, wgpu::BindGroup, wgpu::BindGroup)>,
-    /// ENHANCEMENT E14: the corner-shading passes (built on first use)
-    ssao: Option<crate::ao::Ssao>,
-    /// ENHANCEMENT E23 (E23-LOWRES): the reduced-size lamps' light pass (built on first use)
-    lamp_low: Option<lamp_low::LampLowPass>,
-    /// ENHANCEMENT E23 (E23-LOWRES): the pass's gate (open, hysteresis)
-    lamp_gate: lamp_low::LampGate,
-    lamp_gate_was: bool,
-    /// ENHANCEMENT E23 (E23-LOWRES): the sets the open gate draws with are built (`Core::prewarm_lamp_low`)
-    lamp_low_sets: bool,
-    /// ENHANCEMENT E23 (E23-LOWRES): the pass's pipelines being built on their own thread (for this set of parts)
-    lamp_low_build: Option<(u32, std::sync::mpsc::Receiver<lamp_low::LampLowPass>)>,
-    /// ENHANCEMENT E13: the light-shafts pass (built on first use)
-    shafts: Option<crate::shafts::ShaftsPass>,
-    /// ENHANCEMENT E36: the haze pass (built on first use)
-    haze: Option<crate::haze::HazePass>,
-    /// ENHANCEMENT E44: the lighthouse beam pass (built on first use)
-    lbeam: Option<crate::lbeam::LBeamPass>,
+    /// the optional passes over the main view's scene (E12 / E13 / E14 / E35 / E36 / E44), each built at its first use
+    passes: state::EnhPasses,
+    /// ENHANCEMENT E23 (E23-LOWRES): the reduced-size lamps' light pass and its gate
+    lamp_low: state::LampLow,
     /// the adapter draws with a base vertex (`DownlevelFlags::BASE_VERTEX`; every Metal, Vulkan and
     /// Direct3D 12 device, not every OpenGL one): the draws of one arena bind its buffers once and
     /// address a mesh by `first_index` / `base_vertex` ([`Core::draw_run`])
@@ -556,56 +538,22 @@ pub(crate) struct Core {
     /// ENHANCEMENT E7: the tone-map mode of the 3D pass being encoded (0 = as the original, 1 =
     /// ACES); `None` = the original's 8-bit target. Set around `encode_frame` by the E7 paths only.
     cur_hdr: Option<u32>,
-    /// ENHANCEMENT E7: the rear-view mirror's own float image + tone map (its size differs from the
-    /// main view's)
-    scale_blit_mirror: Option<ScaleBlit>,
-    /// PERF (PERF-B): per item of the frame, its variant ([`fill::ItemVariant::of`])
-    item_var: Vec<fill::ItemVariant>,
-    /// ENHANCEMENT E23 (E23-LOWRES): the frame's items drawn into the reduced-size prepass (`gpu/lamp_low.rs`)
-    lamp_low_items: Vec<u32>,
-    /// ENHANCEMENT E1 (FOLIAGE-OVERDRAW): per item of the frame, whether its alpha test can never fail ([`Core::solid_draws`])
-    solid: Vec<bool>,
-    /// ENHANCEMENT E1: multisampled colour + depth targets by (width, height, samples)
-    ms_cache: std::collections::HashMap<(u32, u32, u32), (wgpu::TextureView, wgpu::TextureView)>,
-    /// ENHANCEMENT E3: the scaled 3D image and the blit that lays it over the window-sized image
-    scale_blit: Option<ScaleBlit>,
     /// PORT-DEVIATION D11: the race's video mode (a window or full screen; `Renderer::set_mode_frame`)
     mode_frame: Option<(u32, u32)>,
-    /// ENHANCEMENT ENH-TEMPORAL: the temporal foundation (jitter, motion vectors, masks, the debug pass), made when
-    /// `NFS_TEMPORAL_DEBUG` is set or a temporal upscaler is on ([`Self::temporal_want`]); `None` = off, master's frame
-    temporal: Option<crate::temporal::Temporal>,
-    /// ENHANCEMENT ENH-TEMPORAL: the object pass's second layout (the reprojection matrices), made at first use
-    temporal_gpu: Option<crate::temporal::Gpu>,
-    /// ENHANCEMENT ENH-TEMPORAL: the targets and bind group of the frame being encoded (set around `encode_frame`)
-    cur_temporal: Option<crate::temporal::Cur>,
-    /// ENHANCEMENT ENH-TEMPORAL: the reprojection matrices of the frame being encoded (kept between frames)
-    motion: crate::temporal::Motion,
-    /// ENHANCEMENT ENH-TEMPORAL: the last temporal main view's inputs for an upscaler
-    temporal_inputs: Option<crate::temporal::Inputs>,
+    /// ENHANCEMENT ENH-TEMPORAL: the temporal foundation and the state of the frame being encoded
+    taa: state::Taa,
     /// ENHANCEMENTS E37 / E34 / E39: the upscalers ([`Upscaling`])
     up: Upscaling,
-    /// ENHANCEMENT UPSCALE-SOFT: the texture LOD bias added to every material's own while an upscaler's main view is encoded
-    /// (`upscale::mip_bias`); 0 otherwise, and then the object uniforms are master's bytes
-    cur_lod_shift: f32,
-    /// ENHANCEMENT E35: SMAA 1x over the tone-mapped image, made at first use
-    smaa: Option<crate::smaa::Smaa>,
     /// ENHANCEMENTS E10 / E21 / E27 / the depth of field (photo mode, E31) / E40 / E28: the post chain's passes (each built at its first use)
     post: chain::PostPasses,
     object_buf: wgpu::Buffer,
     object_bg: wgpu::BindGroup,
-    sprite_pipeline: wgpu::RenderPipeline,
-    /// `sprite_pipeline` for a sprite pass with no depth image (no sprite of the frame has a depth state)
-    sprite_flat_pipeline: wgpu::RenderPipeline,
-    /// The front end's depth-state sprites (`Sprite::depth`): depth writes on, the alpha test, the
-    /// compare `LESSEQUAL` \[0\] / `GREATEREQUAL` \[1\].
-    sprite_depth_pipelines: [wgpu::RenderPipeline; 2],
-    /// ENHANCEMENT E53: the colour format the sprite pipelines are made for, and the front end's sharp-sampling pipelines (made at
-    /// their first use)
-    sprite_format: wgpu::TextureFormat,
-    sprite_sharp: Option<fe_sharp::SharpPipelines>,
+    /// the 2D pass's pipelines, vertex buffer and colour format
+    sprites: state::Sprites,
+    /// what the frame builds and keeps between frames: per-item arrays, buckets, size-keyed target caches
+    cache: state::FrameCaches,
     /// offscreen render targets handed out by [`Core::render_offscreen`], by texture index
     offscreen: std::collections::HashMap<u32, (u32, u32)>,
-    sprite_buf: wgpu::Buffer,
     /// the per-frame upload path: every buffer write of a frame (globals, objects, sprites, the
     /// dynamic meshes' vertices) is a copy out of a recycled mapped chunk, recorded into the
     /// frame's own encoder — `Queue::write_buffer` makes a fresh staging buffer per call
@@ -616,12 +564,6 @@ pub(crate) struct Core {
     frame_cmds: FrameCmds,
     /// the main view is being recorded ([`Core::whole_frame`]): its post chain is submitted apart from its 3-D image
     frame_main: bool,
-    /// depth targets by size, shared by every offscreen pass of that size (each pass clears it)
-    depth_cache: std::collections::HashMap<(u32, u32), wgpu::TextureView>,
-    /// the pass's item indices by stage (sky, opaque, blended, overlay), kept between frames
-    buckets: [Vec<u32>; 4],
-    /// the per-item arrays `encode_frame` builds every frame, kept between frames (no allocation per frame)
-    frame_scratch: FrameScratch,
     /// ENHANCEMENT E9: the sun shadow maps' pipelines, uniform and map
     csm: csm::CsmState,
     /// ENHANCEMENT E51 (CARSH-FADE): the near cars' measured share of the sun (built on first use; level 1 with compute shaders)
@@ -699,8 +641,8 @@ enum BackendState {
     Unavailable,
 }
 
-/// ENHANCEMENTS E37 / E34 / E39: the upscalers' backends (each built at its first use), their images and the frame's choice
-/// (`encode_with_gamma_inner`).
+/// ENHANCEMENTS E37 / E34 / E39 (and E3's scaled 3D image, E7's mirror image): the upscalers' backends (each built at its first use), their
+/// images, the scale-blit images and the frame's choice (`encode_with_gamma_inner`).
 #[derive(Default)]
 struct Upscaling {
     /// ENHANCEMENT E37: the temporal upscaler's backend (FSR 3.1, or MetalFX's temporal scaler: `temporal_kind`; built at first use) and its state (unavailable: logged once)
@@ -730,6 +672,14 @@ struct Upscaling {
     upscale_present: Option<ScaleBlit>,
     /// ENHANCEMENT E39 (UPSCALE-SOFT): the sharpening after the MetalFX scalers (built at first use)
     sharpen: Option<crate::sharpen::Sharpen>,
+    /// ENHANCEMENT E3: the scaled 3D image and the blit that lays it over the window-sized image
+    scale_blit: Option<ScaleBlit>,
+    /// ENHANCEMENT E7: the rear-view mirror's own float image + tone map (its size differs from the
+    /// main view's)
+    scale_blit_mirror: Option<ScaleBlit>,
+    /// ENHANCEMENT UPSCALE-SOFT: the texture LOD bias added to every material's own while an upscaler's main view is encoded
+    /// (`upscale::mip_bias`); 0 otherwise, and then the object uniforms are master's bytes
+    cur_lod_shift: f32,
 }
 
 /// At most this many frames are queued to the GPU ahead of the one being built (host pacing, no

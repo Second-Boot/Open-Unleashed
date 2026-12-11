@@ -397,9 +397,9 @@ impl LobbyStub {
         match m.first().copied() {
             Some(lobby::kind::BACK) => self.leave_game(mi, gi, pid),
             Some(kind::DESCRIPTION) => {
-                // the host re-sends the descriptor (0x4913B1, in-game arm)
+                // a player in the room re-sends the descriptor (0x4913B1's in-game arm, 0x491486…0x4914A9: 0x48BA70 replaces it whoever
+                // sends it; the client sends it only while 0x48CAA0 names it the room's first record, 0x509A70)
                 if let Some(g) = Game::parse(m)
-                    && pid == 0
                     && let Some(game) = self.games[gi].as_mut()
                 {
                     game.room.desc.name = crate::comm::desc::name_field(&g.desc.name, &g.desc.version);
@@ -460,14 +460,18 @@ impl LobbyStub {
         let slot = self.members[mi].slot;
         let g = self.games[gi].as_mut().unwrap();
         let out = g.room.remove(pid);
+        // 0x48BDA0: the room's `0xB1 (pid)` goes to every record of the room's list while the leaver is still on it (0x48BE05, target 0
+        // = the list `room+0xA8` that `room+0x68` points at, 0x48B9CB; the record is unlinked only at 0x48BE37) — so the leaver hears
+        // its own `0xB1` first
+        self.deliver_after_leave(gi, out);
+        let g = self.games[gi].as_mut().unwrap();
         g.seats.retain(|(q, _)| *q != pid);
         let remaining: Vec<(i32, Vec<u8>)> = g.room.room.players.iter().map(|p| (p.id, p.name.clone())).collect();
-        // what the returner hears: the leave of everybody left, then `0xB2 (-2, "")`
+        // then the leave of everybody left (0x48BE8D), then `0xB2 (-2, "")` (0x48BEB2)
         for (i, _) in remaining {
             self.send(slot, &room::player_out(i));
         }
         self.send(slot, &room::your_id(-2, b""));
-        self.deliver_after_leave(gi, out);
         let empty = self.games[gi].as_ref().is_some_and(|g| g.seats.is_empty() && g.phantom == 0);
         if empty {
             let id = self.games[gi].as_ref().unwrap().id;
@@ -497,8 +501,9 @@ impl LobbyStub {
         }
     }
 
+    /// The room's output at a leave without its description (the stub announces the count itself): to the seats as they are now —
+    /// [`Self::leave_game`] calls it with the leaver still seated, a lost link ([`Self::drop_member`]) after its seat is gone.
     fn deliver_after_leave(&mut self, gi: usize, out: Vec<(To, Vec<u8>)>) {
-        // the leaver is already off the seats: its own `0xB1` has no addressee
         self.deliver(gi, out.into_iter().filter(|(_, m)| m.first() != Some(&kind::DESCRIPTION)).collect());
     }
 

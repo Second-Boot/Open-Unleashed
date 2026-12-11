@@ -10,7 +10,7 @@ use crate::race::SliceTable;
 use crate::spatial::SliceIndex;
 use glam::{Mat4, Vec3};
 use nfs_assets::track::TrackAssets;
-use nfs_formats::flare::FlareDef;
+use nfs_formats::flare::FlareTable;
 use nfs_renderer::CoverBox;
 
 /// A lamp's colour as the flare record's wide glow layer gives it: scaled so its largest channel is 1, then stretched to
@@ -254,7 +254,7 @@ pub fn class_of(id: u32) -> Option<LampClass> {
 pub struct SiteInputs<'a> {
     pub world: Option<&'a crate::world::TrackWorld>,
     pub slices: Option<&'a SliceTable>,
-    pub flare_defs: &'a [FlareDef],
+    pub flare_defs: &'a FlareTable,
     pub track: &'a TrackAssets,
     /// the covered stretches (`nfs_renderer::cover_weight`), empty without world and slices
     pub boxes: &'a [CoverBox],
@@ -265,16 +265,11 @@ pub fn street_lamp_sites(inp: &SiteInputs) -> Vec<LampSite> {
     let SiteInputs { world, slices, flare_defs, track, boxes } = *inp;
     let mut heads: Vec<(LampSite, Vec3)> = Vec::new();
     if let Some(w) = world {
-        // PERF: the slices' nearest-centre index and the `flare.dat` records by id (the first
-        // record of an id, as `iter().find` took it), built once here instead of a search per flare
+        // PERF: the slices' nearest-centre index, built once here instead of a search per flare
         let near = slices.map(|t| SliceIndex::new(t.slices.iter().map(|s| s.centre).collect()));
-        let mut defs: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
-        for (k, d) in flare_defs.iter().enumerate() {
-            defs.entry(d.id).or_insert(k);
-        }
         for f in w.all_flares() {
             let Some(class) = class_of(f.id) else { continue };
-            let Some(def) = defs.get(&f.id).map(|&k| &flare_defs[k]) else { continue };
+            let Some(def) = flare_defs.first(f.id) else { continue };
             // the wide glow layer's colour (the second; the first is the white core), a third of the way to white
             let argb = if def.textures[1].is_some() { def.colours[1] } else { def.colours[0] };
             let c = argb_rgb(argb);

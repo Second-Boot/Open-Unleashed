@@ -173,7 +173,7 @@ impl Core {
         for &idx in bucket {
             let d = &draws[idx as usize];
             // PERF (PERF-B): an item that can take a per-item part draws with a set that has it (`ensure_pipelines`)
-            let var = (self.pipes.var_set[self.item_var.get(idx as usize).copied().unwrap_or(fill::ItemVariant::ALL).0 as usize] as usize) << SET_SHIFT;
+            let var = (self.pipes.var_set[self.cache.item_var.get(idx as usize).copied().unwrap_or(fill::ItemVariant::ALL).0 as usize] as usize) << SET_SHIFT;
             let next = Run { first: idx, count: 1, pipeline: d.group.index(ms) | var, material: d.material, sky: d.sky, mesh: d.mesh };
             if d.twice {
                 // two pipelines in turn on one item: never merged, and the run before it
@@ -272,11 +272,11 @@ impl Core {
                 verts[i * 6..i * 6 + 6].copy_from_slice(&sprite_quad(sp, aspect));
             }
             crate::prof::cpu_count("n belt copies", 1);
-            self.belt.write_buffer(encoder, &self.sprite_buf, 0, size).copy_from_slice(bytemuck::cast_slice(verts));
+            self.belt.write_buffer(encoder, &self.sprites.buf, 0, size).copy_from_slice(bytemuck::cast_slice(verts));
         }
-        // ENHANCEMENT E53: the front end's sharp-sampling pipelines, made at the first front-end frame that asks for them
-        if n_sprites > 0 && self.fe_sharp_level(scene) > 0 && self.sprite_sharp.is_none() {
-            self.sprite_sharp = Some(super::fe_sharp::SharpPipelines::new(&self.device, &self.layouts.sprite, self.sprite_format));
+        // ENHANCEMENT E53: the front end's sharp-sampling pipelines (level 2, the pictures), made at the first front-end frame that asks for them
+        if n_sprites > 0 && self.fe_sharp_level(scene) >= 2 && self.sprites.sharp.is_none() {
+            self.sprites.sharp = Some(super::fe_sharp::SharpPipelines::new(&self.device, &self.layouts.sprite, self.sprites.format));
         }
         n_sprites
     }
@@ -326,9 +326,9 @@ impl Core {
     pub(super) fn draw_sprites(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Scene, n_sprites: usize, depth: bool) {
         // HUD sprites; consecutive ones on one texture and one pipeline are one draw (their
         // vertices are contiguous in the buffer, in order)
-        pass.set_vertex_buffer(0, self.sprite_buf.slice(..));
+        pass.set_vertex_buffer(0, self.sprites.buf.slice(..));
         // ENHANCEMENT E53: a front-end screen's sprites at the window's pixels (level 0, or no pipelines yet: the original's)
-        let sharp_level = if self.sprite_sharp.is_some() { self.fe_sharp_level(scene) } else { 0 };
+        let sharp_level = if self.sprites.sharp.is_some() { self.fe_sharp_level(scene) } else { 0 };
         let mut bound_pipeline: Option<(Option<SpriteCompare>, Option<super::fe_sharp::Sharp>)> = None;
         let mut bound_tex = u32::MAX;
         let mut run: Option<(usize, usize, u32, Option<SpriteCompare>)> = None;
@@ -338,13 +338,13 @@ impl Core {
             let Some(bg) = t.sprite_bg.as_ref() else { return };
             let sharp = super::fe_sharp::Sharp::of(sharp_level, t.glyphs, !crate::point_filter());
             if bound_pipeline != Some((pipeline, sharp)) {
-                pass.set_pipeline(match (sharp, self.sprite_sharp.as_ref()) {
+                pass.set_pipeline(match (sharp, self.sprites.sharp.as_ref()) {
                     (Some(kind), Some(p)) => p.get(kind, depth, pipeline),
                     _ => match pipeline {
-                        None if !depth => &self.sprite_flat_pipeline,
-                        None => &self.sprite_pipeline,
-                        Some(SpriteCompare::LessEqual) => &self.sprite_depth_pipelines[0],
-                        Some(SpriteCompare::GreaterEqual) => &self.sprite_depth_pipelines[1],
+                        None if !depth => &self.sprites.flat_pipeline,
+                        None => &self.sprites.pipeline,
+                        Some(SpriteCompare::LessEqual) => &self.sprites.depth_pipelines[0],
+                        Some(SpriteCompare::GreaterEqual) => &self.sprites.depth_pipelines[1],
                     },
                 });
                 bound_pipeline = Some((pipeline, sharp));
@@ -381,7 +381,7 @@ impl Core {
     /// get their bind groups. For a temporal pass (`temporal`) also each item's sky flag (the camera's rotation moves it) and
     /// its role for the masks (1 a translucent effect), in `scratch.sky_flags` / `scratch.roles`.
     fn bucket_items(&mut self, scene: &Scene, n: usize, temporal: bool, scratch: &mut FrameScratch) -> Buckets {
-        let mut lists = std::mem::take(&mut self.buckets);
+        let mut lists = std::mem::take(&mut self.cache.buckets);
         for b in &mut lists {
             b.clear();
         }
@@ -482,19 +482,19 @@ impl Core {
 
     /// The first `f.n` items' object uniforms into their buffer (nothing for none), built in `scratch.objects` (refilled) from
     /// the walk's records (`scratch.draws`) and, for a temporal pass, the items' roles (`scratch.roles`, empty otherwise). The same
-    /// walk gives each item's per-item parts ([`fill::ItemVariant`], `self.item_var`) and whether its alpha test can never fail
-    /// (`self.solid`).
+    /// walk gives each item's per-item parts ([`fill::ItemVariant`], `self.cache.item_var`) and whether its alpha test can never fail
+    /// (`self.cache.solid`).
     fn write_objects(&mut self, encoder: &mut wgpu::CommandEncoder, f: &FrameIn, camera: &Camera, lights: &Lights, scratch: &mut FrameScratch) {
         let FrameScratch { objects, roles, draws, .. } = scratch;
         let n = f.n;
-        let (mut item_var, mut solid) = (std::mem::take(&mut self.item_var), std::mem::take(&mut self.solid));
+        let (mut item_var, mut solid) = (std::mem::take(&mut self.cache.item_var), std::mem::take(&mut self.cache.solid));
         item_var.clear();
         solid.clear();
-        let mut low_items = std::mem::take(&mut self.lamp_low_items);
+        let mut low_items = std::mem::take(&mut self.lamp_low.items);
         low_items.clear();
         if n == 0 {
-            self.lamp_low_items = low_items;
-            (self.item_var, self.solid) = (item_var, solid);
+            self.lamp_low.items = low_items;
+            (self.cache.item_var, self.cache.solid) = (item_var, solid);
             return;
         }
         let size = wgpu::BufferSize::new((n * std::mem::size_of::<ObjectUniform>()) as u64).expect("objects size");
@@ -511,9 +511,9 @@ impl Core {
                 contact_on: lights.contact_on,
                 env: f.env,
                 roles: roles.as_slice(),
-                motion_index: &self.motion.index,
+                motion_index: &self.taa.motion.index,
                 vp_j: glam::DMat4::from_cols_array(&f.vp_j.to_cols_array().map(f64::from)),
-                lod_shift: self.cur_lod_shift,
+                lod_shift: self.up.cur_lod_shift,
                 near_own: f.near.is_some_and(|n| n.own),
             };
             let (csm, contact) = (|it: &crate::DrawItem| self.csm_receive(it), Core::contact_receive);
@@ -568,12 +568,12 @@ impl Core {
         }
         crate::prof::cpu_count("n belt copies", 1);
         self.belt.write_buffer(encoder, &self.object_buf, 0, size).copy_from_slice(bytemuck::cast_slice(objects));
-        (self.item_var, self.solid) = (item_var, solid);
-        self.lamp_low_items = low_items;
+        (self.cache.item_var, self.cache.solid) = (item_var, solid);
+        self.lamp_low.items = low_items;
     }
 
     /// ENHANCEMENT E1 (FOLIAGE-OVERDRAW): whether the alpha test of an item (material `m`, object uniform `o`, draw record `d`) can
-    /// never fail (`self.solid`): the object's own opacity is 1,
+    /// never fail (`self.cache.solid`): the object's own opacity is 1,
     /// its final alpha is `shade`'s base alpha (no glass / water / wet road / skid, no ground decal: the shader's `alpha_is_base`),
     /// the mesh drawn has vertex alpha 1 everywhere, and its texture (the original's and the one the material shows, ENH-LIVETEX's
     /// twin) has no texel whose alpha comes near the test's reference (`solid::solid_alpha`). Such a draw's base alpha is the
@@ -703,7 +703,7 @@ impl Core {
     /// half's pass to draw first.
     fn soft_and_ao(&mut self, encoder: &mut wgpu::CommandEncoder, tg: &FrameTargets, camera: &Camera, aspect: f32, ao_level: u8, fold: bool) -> (wgpu::TextureView, Option<(wgpu::RenderPipeline, wgpu::BindGroup)>) {
         let ms = tg.ms;
-        let soft = self.soft.get_or_insert_with(|| crate::soft::SoftDepth::new(&self.device));
+        let soft = self.passes.soft.get_or_insert_with(|| crate::soft::SoftDepth::new(&self.device));
         let fold = fold && ao_level > 0;
         let (w, h) = (tg.target.width(), tg.target.height());
         // E14-PERF: the folded apply also needs the farthest sample (it cannot read the multisampled depth in the pass that has it
@@ -717,7 +717,7 @@ impl Core {
         // ENHANCEMENT E14: the occlusion from that depth, multiplied over the opaque colour
         let mut pre = None;
         if ao_level > 0 {
-            let ssao = self.ssao.get_or_insert_with(|| crate::ao::Ssao::new(&self.device));
+            let ssao = self.passes.ssao.get_or_insert_with(|| crate::ao::Ssao::new(&self.device));
             let over = crate::ao::AoTarget { camera, aspect, colour: tg.color(), format: tg.target.format(), samples: ms.map_or(1, |m| m.samples), soft: &sv, depth_ms: ms.map(|m| &m.depth), size: (w, h), far: far.as_ref(), fold };
             ssao.run(&self.device, &mut self.belt, encoder, ao_level, &over);
             pre = ssao.fold_draw();
@@ -728,11 +728,11 @@ impl Core {
     /// ENHANCEMENT E12: the globals bind group with the split pass's depth image `soft` bound, kept while neither the image nor
     /// the globals bind group it was made from ([`Self::rebuild_globals_bg`]) changes.
     fn soft_globals_bg(&mut self, soft: &wgpu::TextureView) -> wgpu::BindGroup {
-        match &self.soft_globals {
+        match &self.passes.soft_globals {
             Some((v, base, bg)) if v == soft && *base == self.globals_bg => bg.clone(),
             _ => {
                 let bg = self.make_globals_bg(Some(soft));
-                self.soft_globals = Some((soft.clone(), self.globals_bg.clone(), bg.clone()));
+                self.passes.soft_globals = Some((soft.clone(), self.globals_bg.clone(), bg.clone()));
                 bg
             }
         }
@@ -763,7 +763,7 @@ impl Core {
         let haze_nearest = converts && tg.ms.is_some() && !overlay && post.haze.is_some();
         let nearest = converts && tg.ms.is_some() && (post.haze.is_none() || haze_nearest);
         if converts && !nearest && !haze_nearest {
-            let soft = self.soft.get_or_insert_with(|| crate::soft::SoftDepth::new(&self.device));
+            let soft = self.passes.soft.get_or_insert_with(|| crate::soft::SoftDepth::new(&self.device));
             soft_view = Some(soft.convert(&self.device, encoder, tg.depth(), tg.ms.is_some(), tg.target.width(), tg.target.height()));
             crate::prof::mark(encoder, Stage::DepthConversion2);
         }
@@ -771,7 +771,7 @@ impl Core {
         // flare's test and elements, the sprites and the tone map)
         let mut fold = None;
         if let Some(sh) = post.shafts {
-            let pass = self.shafts.get_or_insert_with(|| crate::shafts::ShaftsPass::new(&self.device, HDR_FORMAT, self.gpu_class == crate::GpuClass::Weak));
+            let pass = self.passes.shafts.get_or_insert_with(|| crate::shafts::ShaftsPass::new(&self.device, HDR_FORMAT, self.gpu_class == crate::GpuClass::Weak));
             // (`nearest`: the multisampled depth in place of the conversion not run, [`over_scene`] without the split pass's image)
             let at = over_scene(tg, overlay, if nearest { None } else { soft_view.as_ref() });
             fold = pass.draw(&mut self.belt, encoder, &sh, [camera.near, camera.far], &at, post.fold_shafts, nearest);
@@ -782,7 +782,7 @@ impl Core {
         // image after the blended pass), never the soft pass's opaque-only copy (taken between the opaque and the blended
         // stage of a split pass, E12 / E14): the beam was drawn over every blended tree and bush in front of the lamp.
         if let Some(bf) = post.lbeam {
-            let pass = self.lbeam.get_or_insert_with(|| crate::lbeam::LBeamPass::new(&self.device, HDR_FORMAT));
+            let pass = self.passes.lbeam.get_or_insert_with(|| crate::lbeam::LBeamPass::new(&self.device, HDR_FORMAT));
             // E13-RESOLVE: the shafts' composite as the pass's first draw ([`crate::shafts::Fold::Beam`])
             let pre = fold.take_if(|_| post.fold_shafts == crate::shafts::Fold::Beam);
             pass.draw(&mut self.belt, encoder, &bf, &over_scene(tg, overlay, None), pre.as_ref());
@@ -790,7 +790,7 @@ impl Core {
         }
         // ENHANCEMENT E36: the haze, after the shafts and before the lens flare, the sprites and the tone map
         if let Some(hf) = post.haze {
-            let pass = self.haze.get_or_insert_with(|| crate::haze::HazePass::new(&self.device, HDR_FORMAT));
+            let pass = self.passes.haze.get_or_insert_with(|| crate::haze::HazePass::new(&self.device, HDR_FORMAT));
             let at = match tg.ms {
                 // E36-FOLD: the multisampled depth's nearest sample in place of the conversion not run
                 Some(m) if haze_nearest => crate::gfx::OverScene { depth: &m.depth, kind: DepthKind::MultiNearest, colour: tg.view, resolve: None, samples: 1, keep: false },
@@ -817,9 +817,9 @@ impl Core {
         if !self.env.building {
             self.refl_prefilter(&mut encoder);
         }
-        let tcur = self.cur_temporal.clone();
+        let tcur = self.taa.cur.clone();
         // the items' stage and, for the temporal pass, their role (sky: the camera's rotation moves it; 1 a translucent effect)
-        let mut scratch = std::mem::take(&mut self.frame_scratch);
+        let mut scratch = std::mem::take(&mut self.cache.scratch);
         scratch.sky_flags.clear();
         scratch.roles.clear();
         let n = scene.items.len().min(MAX_OBJECTS as usize);
@@ -828,11 +828,11 @@ impl Core {
         let Buckets { lists: buckets, soft_blended, blended_zwrite } = self.bucket_items(scene, n, tcur.is_some(), &mut scratch);
 
         // ENHANCEMENT ENH-TEMPORAL: this frame's reprojection matrices (cleared in a frame without them: the object pass reads none)
-        if let (Some(_), Some(tp)) = (tcur.as_ref(), self.temporal.as_mut()) {
-            tp.motion(&scene.items[..n], &scratch.sky_flags, camera, aspect, scene.mirror, &mut self.motion);
+        if let (Some(_), Some(tp)) = (tcur.as_ref(), self.taa.temporal.as_mut()) {
+            tp.motion(&scene.items[..n], &scratch.sky_flags, camera, aspect, scene.mirror, &mut self.taa.motion);
             tp.commit();
         } else {
-            self.motion.index.clear();
+            self.taa.motion.index.clear();
         }
         // ENHANCEMENT E12: with the switch on and a soft sprite among the blended items the main pass is
         // split after the opaque stages, so the depth they wrote can be read by the sprites
@@ -851,10 +851,10 @@ impl Core {
         self.flush_texture_writes(&mut encoder);
         self.flush_mesh_writes(&mut encoder);
         // ENHANCEMENT ENH-TEMPORAL: the matrices into their buffer (the object pass's second binding)
-        if let (Some(g), true) = (self.temporal_gpu.as_ref(), tcur.is_some()) {
-            let size = wgpu::BufferSize::new(std::mem::size_of_val(self.motion.mats.as_slice()) as u64).expect("motion size");
+        if let (Some(g), true) = (self.taa.gpu.as_ref(), tcur.is_some()) {
+            let size = wgpu::BufferSize::new(std::mem::size_of_val(self.taa.motion.mats.as_slice()) as u64).expect("motion size");
             crate::prof::cpu_count("n belt copies", 1);
-            self.belt.write_buffer(&mut encoder, &g.motion_buf, 0, size).copy_from_slice(bytemuck::cast_slice(&self.motion.mats));
+            self.belt.write_buffer(&mut encoder, &g.motion_buf, 0, size).copy_from_slice(bytemuck::cast_slice(&self.taa.motion.mats));
         }
         drop(cpu);
         let cpu = crate::prof::cpu_span("encode: lights + pipelines");
@@ -884,7 +884,7 @@ impl Core {
             self.ensure_pipelines(ms.map_or(1, |m| m.samples), self.cur_hdr.is_some(), tcur.is_some(), shut, lean);
             let main_view = !with_sprites && depth_far == VIEW_FAR && tcur.is_none() && !self.modes.no_reflections && !self.env.building;
             if lamp_low == 0 && main_view && lights.lamps_on && crate::classes::mesh_features(&self.enhancements) & crate::classes::feat::LAMPTEX != 0 {
-                self.lamp_low_sets = self.prewarm_lamp_low(ms.map_or(1, |m| m.samples), self.cur_hdr.is_some(), shut_low);
+                self.lamp_low.sets = self.prewarm_lamp_low(ms.map_or(1, |m| m.samples), self.cur_hdr.is_some(), shut_low);
             }
         }
         drop(cpu);
@@ -916,7 +916,7 @@ impl Core {
         if self.pipes.multisampled && self.enhancements.is_on(crate::E1) {
             for &i in &buckets[DrawStage::Opaque as usize] {
                 let d = &mut scratch.draws[i as usize];
-                if d.group.group == pipelines::Group::AlphaToCoverage && !d.twice && self.solid.get(i as usize).copied().unwrap_or(false) {
+                if d.group.group == pipelines::Group::AlphaToCoverage && !d.twice && self.cache.solid.get(i as usize).copied().unwrap_or(false) {
                     d.group.group = pipelines::Group::Solid;
                 }
             }
@@ -977,9 +977,9 @@ impl Core {
         }
         // ENHANCEMENT E23 (E23-LOWRES): the reduced-size prepass and lamps' light, and the main pass's globals with the light bound
         let main_bg = if f.lamp_low > 0 {
-            let items = std::mem::take(&mut self.lamp_low_items);
+            let items = std::mem::take(&mut self.lamp_low.items);
             let bg = self.lamp_low_pass(&mut encoder, &scratch.draws, &items, (target.width(), target.height()), f.lamp_low);
-            self.lamp_low_items = items;
+            self.lamp_low.items = items;
             crate::prof::mark(&mut encoder, Stage::StreetLamps);
             bg
         } else {
@@ -1030,9 +1030,9 @@ impl Core {
         if n_sprites > 0 {
             crate::prof::mark(&mut encoder, Stage::Sprites);
         }
-        self.buckets = buckets;
+        self.cache.buckets = buckets;
         scratch.casters = casters;
-        self.frame_scratch = scratch;
+        self.cache.scratch = scratch;
         // submitted with the rest of the frame (`submit_frame`)
         self.frame_cmds.park(encoder);
     }

@@ -134,7 +134,7 @@ impl LayoutScreen {
             let chars: Vec<char> = line.chars().collect();
             if chars.len() <= left {
                 left -= chars.len();
-                self.text(out, aspect, f, &line, x, ly, w, align, color);
+                self.text_wrapped(out, aspect, f, &line, x, ly, w, align, color);
             } else {
                 self.typed_line(out, aspect, f, &chars, (left, rem), TextBox { y: ly, ..at });
                 left = 0;
@@ -182,7 +182,7 @@ impl LayoutScreen {
             _ => (x0, (x0 + f.measure_box(&prefix).2 - 1.0).trunc()),
         };
         let align = align.clamp(0, 2);
-        self.text(out, aspect, f, &prefix, px, y, 0.0, align, color);
+        self.text_wrapped(out, aspect, f, &prefix, px, y, 0.0, align, color);
         let Some(g) = self.glint.and_then(|n| self.shapes.get(&("weeicons.fsh".to_string(), n))).copied() else { return };
         let mask = fe_depth::mask_begin();
         // 0x4D87F0: alpha × k / 255 with `mul 0x80808081` (unsigned, truncating), k = rem·255/3
@@ -197,21 +197,72 @@ impl LayoutScreen {
         out.push(Sprite { texture: tex, pos, size, uv_min: [0.0, 0.0], uv_max: [1.0, 1.0], color: [1.0, 1.0, 1.0, a8 as f32 / 255.0], rotation: 0.0, pivot: [0.5, 0.5], tri: None, corner_colors: None, depth: Some(mask.inside) });
     }
 
-    pub(super) fn text(&self, out: &mut Vec<Sprite>, aspect: f32, f: &BitmapFont, s: &str, x: f32, y: f32, w: f32, align: i64, color: [f32; 4]) {
-        let (glyphs, width) = f.place(s);
+    /// ENHANCEMENT E53 (alignment): the top `s` is drawn at when it sits in the box rows `top .. top + h` (a bar, a row, a
+    /// button: the widget's own rectangle): with the open font, the top that puts the text's optical band
+    /// ([`BitmapFont::optical_band`]: baseline to the x-height, or to the cap height for capitals, figures and ascenders) in
+    /// the middle of the box, on the window's pixel grid, unless the original already reads centred there
+    /// ([`BitmapFont::optical_top`]); with E53 off, or a text the open font cannot band, `y` — the original's pen.
+    fn in_box(f: &BitmapFont, s: &str, band: Option<crate::text::OpticalBand>, y: f32, bx: (f32, f32)) -> f32 {
+        let top = band.and_then(|b| f.optical_top(b, y, bx, 1.0));
+        if band.is_some() {
+            tracing::trace!(target: "e53_align", text = s, pen = y, moved_to = ?top, box_ = ?bx, band = ?band, "label");
+        }
+        top.unwrap_or(y.round())
+    }
+
+    /// [`Self::text`] centred in the box rows `bx` ([`Self::in_box`]) with E53 on; at `y` with it off.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn text_in(&self, out: &mut Vec<Sprite>, aspect: f32, f: &BitmapFont, s: &str, x: f32, y: f32, bx: (f32, f32), w: f32, align: i64, color: [f32; 4]) {
+        self.text_banded(out, aspect, f, s, (x, y, w), bx, f.optical_band(s), align, color);
+    }
+
+    /// [`Self::text_in`] for a row of a list: centred by the font's band ([`BitmapFont::row_band`]), the same for every
+    /// row, so the rows keep their even pitch.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn text_row(&self, out: &mut Vec<Sprite>, aspect: f32, f: &BitmapFont, s: &str, x: f32, y: f32, bx: (f32, f32), w: f32, align: i64, color: [f32; 4]) {
+        self.text_banded(out, aspect, f, s, (x, y, w), bx, f.row_band(), align, color);
+    }
+
+    /// [`Self::text_in`] / [`Self::text_row`] with the band given: the line at `(x, y)` in a slot `w` wide, its top moved into
+    /// the box rows `bx` by `band` ([`Self::in_box`]).
+    #[allow(clippy::too_many_arguments)]
+    fn text_banded(&self, out: &mut Vec<Sprite>, aspect: f32, f: &BitmapFont, s: &str, (x, y, w): (f32, f32, f32), bx: (f32, f32), band: Option<crate::text::OpticalBand>, align: i64, color: [f32; 4]) {
+        let (glyphs, width) = f.place_aligned(s, align);
+        self.text_top(out, aspect, f, (&glyphs, Self::text_left(x, w, align, width)), Self::in_box(f, s, band, y, bx), color);
+    }
+
+    /// The left edge of a line `width` wide anchored at `x` (box width `w`) by `align` (0 left, 1 centre, 2 right).
+    fn text_left(x: f32, w: f32, align: i64, width: f32) -> f32 {
         let anchor = match align {
             1 => x + w * 0.5,
             2 => x + w,
             _ => x,
         };
-        let left = match align {
+        match align {
             1 => anchor - width * 0.5,
             2 => anchor - width,
             _ => anchor,
         }
-        .round();
-        let top = y.round();
-        for g in &glyphs {
+        .round()
+    }
+
+    pub(super) fn text(&self, out: &mut Vec<Sprite>, aspect: f32, f: &BitmapFont, s: &str, x: f32, y: f32, w: f32, align: i64, color: [f32; 4]) {
+        let (glyphs, width) = f.place_aligned(s, align);
+        self.text_top(out, aspect, f, (&glyphs, Self::text_left(x, w, align, width)), y.round(), color);
+    }
+
+    /// [`Self::text`] for a line of wrapped text ([`BitmapFont::place_wrapped`]: with E53's open font a number in it is laid
+    /// out like a word).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn text_wrapped(&self, out: &mut Vec<Sprite>, aspect: f32, f: &BitmapFont, s: &str, x: f32, y: f32, w: f32, align: i64, color: [f32; 4]) {
+        let (glyphs, width) = f.place_wrapped(s, align);
+        self.text_top(out, aspect, f, (&glyphs, Self::text_left(x, w, align, width)), y.round(), color);
+    }
+
+    /// The glyphs of a line placed with their left edge at `left` and the line's top at `top` (whole texels, or with E53's
+    /// alignment a window pixel, [`Self::in_box`]).
+    fn text_top(&self, out: &mut Vec<Sprite>, aspect: f32, f: &BitmapFont, (glyphs, left): (&[crate::text::PlacedGlyph], f32), top: f32, color: [f32; 4]) {
+        for g in glyphs {
             let (pos, size) = self.place(aspect, left + g.x, top + g.y, g.w, g.h);
             let (uv0, uv1) = (g.uv_min, g.uv_max);
             let tex = f.texture();

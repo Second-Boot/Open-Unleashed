@@ -66,7 +66,8 @@ impl Hud {
         let row_text = |y: f32| y + ((20.0 - EXT_SMALL) / 2.0).trunc();
         let mut cx = left;
         for (i, h) in head.iter().enumerate() {
-            self.text(out, aspect, h, (cx + 4.0, row_text(top)), th, black);
+            // ENHANCEMENT E53 (alignment): every cell's text centred in its 20-px row
+            self.text(out, aspect, h, (cx + 4.0, self.top_in_row(h, th, row_text(top), (top, top + 20.0))), th, black);
             cx += widths.get(i).copied().unwrap_or(0.0);
         }
         for (k, row) in rows.iter().take(n as usize).enumerate() {
@@ -86,7 +87,7 @@ impl Hud {
                     out.push(self.quad(aspect, sx + 17.0, sy, 1.0, 6.0, black));
                     tx += 22.0;
                 }
-                self.text(out, aspect, t, (tx, row_text(ry)), th, black);
+                self.text(out, aspect, t, (tx, self.top_in_row(t, th, row_text(ry), (ry, ry + 20.0))), th, black);
                 cx += widths.get(i).copied().unwrap_or(0.0);
             }
         }
@@ -291,8 +292,8 @@ impl Hud {
         }
     }
 
-    /// An `HBillBoard` frame (layout 0x41AE20, draw 0x41A7A0): the box, a 22-px strip along its top
-    /// and one along `h − 44` (0x435920 twice, `[0x5B265C]` = 22.0), the left text at `left + 10`
+    /// An `HBillBoard` frame (layout 0x41AE20, draw 0x41A7A0): a 22-px strip along its top and one at
+    /// `h − 44` (0x435920 twice, `[0x5B265C]` = 22.0), the box between them, the left text at `left + 10`
     /// and the right one right-aligned at `right − 10` (`[0x5B241C]` = 10.0), each centred
     /// vertically in its strip (`(22 − text height)·0.5`), all four in `UniversC12b`, white.
     /// The text is drawn only once the box is fully open (state 3, 0x41AC11). The text height is the measured extent `EXT_MAIN` (0x431400).
@@ -300,7 +301,18 @@ impl Hud {
     /// **Opening** (0x41A7A0 state 1): the box starts 40 px tall (`+0xE8 = 0x28`, 0x41A69B) and
     /// grows by `h/5` (`+0xEC`, 65) each frame, centred, until it reaches `h` (state 3); only then
     /// are its texts and the page's own content drawn (0x41AC11, and each page's `0x42A410`
-    /// test). Returns whether it is fully open.
+    /// test); the strips, the box, the border and the gloss are drawn in every state but 0
+    /// (0x41A7A9…0x41A7B0, nothing tested before 0x41ACC1 but the texts' state 3). Returns whether
+    /// it is fully open.
+    ///
+    /// **The frame ends with the bottom strip** (ISS4C): 0x41AE20 lays the second strip at
+    /// `y0 + h − 2·22` (0x41AE5E…0x41AE75), the box quad `+0x9C` runs from the top strip's lower
+    /// corners (`+0x4C`, `+0x3C`) to the bottom strip's upper ones (`+0x6C`, `+0x5C`; 0x41AE7A…0x41AF0D,
+    /// zero height while the strips overlap, 0x41AEAC), and the border 0x435A20 is `h − 22` tall
+    /// (`[+0x80] − [+0x20]`, 0x41ACC1…0x41AD0C): the last 22 px of the 500 × 325 are not drawn, so the
+    /// visible box is 303 px from `y0`, the bottom strip its lower edge. Seen so on the running
+    /// original (`REFERENCE-2026-12-06-ISS4C.md`: pause menu, summary, records). *(Until ISS4C the
+    /// port filled and framed all 325 px, which left a 22-px band of the box under the bottom strip.)*
     pub(crate) fn billboard(&self, out: &mut Vec<Sprite>, aspect: f32, bb: &Billboard) -> bool {
         let (x, _, w, full) = BILLBOARD;
         let h = self.billboard_h.get().min(full);
@@ -311,7 +323,10 @@ impl Hud {
             let (pos, size) = Self::place(aspect, x, y, w, h);
             Sprite { texture: tex, pos, size, uv_min, uv_max, color: [1.0; 4], rotation: 0.0, pivot: [0.5, 0.5], tri: None, corner_colors: None, depth: None }
         };
-        out.push(tex_quad(self.billboard_fill, x, y, w, h, [0.5, 0.25], [0.5, 0.75]));
+        let bottom = y + h - 44.0;
+        if bottom > y + 22.0 {
+            out.push(tex_quad(self.billboard_fill, x, y + 22.0, w, bottom - (y + 22.0), [0.5, 0.25], [0.5, 0.75]));
+        }
         // the two 22-px strips (0x41A97D…0x41AC02): each a pair of black quads, 0x5B2898 on the
         // left (alpha 0x80 at its outer edge to 0xFF inward) and 0x5B28A8 on the right (the
         // mirror), meeting at a moving point. 0x41A8A1…0x41A91E: `v = ftol(fmod([0x606AC8], 32)) ·
@@ -322,10 +337,7 @@ impl Hud {
         let (clock, born) = self.billboard_clock.get();
         let v = ((clock % 32) as f32 * w / 32.0).trunc();
         let flipped = (clock / 32).saturating_sub(born / 32) % 2 == 1;
-        for (k, sy) in [y, y + h - 44.0].into_iter().enumerate() {
-            if sy < y || sy + 22.0 > y + h {
-                continue;
-            }
+        for (k, sy) in [y, bottom].into_iter().enumerate() {
             let from_left = flipped == (k == 1);
             let split = if from_left { x + v } else { x + w - v };
             if split > x {
@@ -335,31 +347,33 @@ impl Hud {
                 out.push(tex_quad(self.strip_shade, split, sy, x + w - split, 22.0, [0.75, 0.5], [0.25, 0.5]));
             }
         }
-        if h < full {
-            return false;
-        }
-        // once open, under the texts (the `HTextVisual`s draw after their parent), (0x41ACC1…0x41AD81): the raised 4-px border 0x435A20(x, y, w, h, 1, 4) outside
-        // the box — white along the top and left, black along the bottom and right, 0x05 at the outer
-        // edge to 0x4C against the box — and the gloss 0x435DA0(…, 100) over both 22-px strips
-        // 0x435A20(x, y, w, h, 1, 4), read 2026-09-24 by emulating its stores: four **mitred**
+        // under the texts (the `HTextVisual`s draw after their parent), (0x41ACC1…0x41AD81): the raised 4-px border
+        // 0x435A20(x, y, w, h − 22, 1, 4) outside the strips and the box — white along the top and left, black along
+        // the bottom and right, 0x05 at the outer edge to 0x4C against the box — and the gloss 0x435DA0(…, 100) over
+        // both 22-px strips. 0x435A20, read 2026-09-24 by emulating its stores: four **mitred**
         // trapezoids from the outer rectangle to the box's edge, drawn top, right, bottom, left
         // (0x435D05…0x435D3B), with the mode-1 tables 0x5B3398…0x5B33C8 — white 0x05 at the outer
         // edge to 0x4C at the box on the top and left, black the same on the right and bottom
-        self.bevel(out, aspect, (x, y, w, h), 4.0, 1);
+        self.bevel(out, aspect, (x, y, w, h - 22.0), 4.0, 1);
         self.gloss(out, aspect, x, y, w, 22.0);
-        self.gloss(out, aspect, x, y + h - 44.0, w, 22.0);
+        self.gloss(out, aspect, x, bottom, w, 22.0);
+        if h < full {
+            return false;
+        }
         let white = [1.0, 1.0, 1.0, 1.0];
         let th = FONT_MAIN;
         let strip = |top: f32| (top + (22.0 - EXT_MAIN) * 0.5).trunc();
-        self.text(out, aspect, bb.left, (x + 10.0, strip(y)), th, white);
+        // ENHANCEMENT E53 (alignment): each strip's texts centred in its 22 px
+        let at = |s: &str, top: f32| self.top_in(s, th, strip(top), (top, top + 22.0));
+        self.text(out, aspect, bb.left, (x + 10.0, at(bb.left, y)), th, white);
         let rw = self.text_width(bb.right, th);
-        self.text(out, aspect, bb.right, (x + w - 10.0 - rw, strip(y)), th, white);
+        self.text(out, aspect, bb.right, (x + w - 10.0 - rw, at(bb.right, y)), th, white);
         if let Some((esc, space)) = bb.hints {
-            let by = strip(y + h - 44.0);
-            self.text(out, aspect, esc, (x + 10.0, by), th, white);
+            let by = strip(bottom);
+            self.text(out, aspect, esc, (x + 10.0, at(esc, bottom)), th, white);
             if let Some(sp) = space {
                 let sw = self.text_width(sp, th);
-                self.text(out, aspect, sp, (x + w - 10.0 - sw, by), th, white);
+                self.text(out, aspect, sp, (x + w - 10.0 - sw, at(sp, bottom)), th, white);
                 // PORT-DEVIATION D64: A closes the page as Space does (D10)
                 if let Some(icons) = self.pad_icons.get() {
                     let (pos, size) = Self::place(aspect, x + w - 10.0 - sw - 4.0 - HINT_ICON, by + (EXT_MAIN - HINT_ICON) * 0.5, HINT_ICON, HINT_ICON);
@@ -464,7 +478,9 @@ impl Hud {
         out.push(ramp(dark_h, x + bw, y + 5.0, 5.0, bh, false));
         out.push(ramp(dark_v, x + 5.0, y + bh, bw, 5.0, true));
         let tw = self.text_width(label, FONT_MAIN);
-        self.text(out, aspect, label, (x + (bw - tw) / 2.0, (y + (bh - EXT_MAIN) / 2.0).trunc()), FONT_MAIN, argb(text));
+        // ENHANCEMENT E53 (alignment): centred in the button
+        let ty = self.top_in(label, FONT_MAIN, (y + (bh - EXT_MAIN) / 2.0).trunc(), (y, y + bh));
+        self.text(out, aspect, label, (x + (bw - tw) / 2.0, ty), FONT_MAIN, argb(text));
     }
 
     /// PORT-DEVIATION D64 (pad button icons): the pad's keys beside a dialog button (`x`, `y` its top-left in the
@@ -552,6 +568,8 @@ impl Hud {
             let tw = self.text_width(name, FONT_MAIN);
             let tx = (x + (HUD_BUTTON.0 - tw) / 2.0).trunc();
             let ty = (field + (HUD_BUTTON.1 - EXT_MAIN) / 2.0).trunc();
+            // ENHANCEMENT E53 (alignment): level with the name, which the button centres
+            let ty = self.top_in(name, FONT_MAIN, ty, (field, field + HUD_BUTTON.1));
             self.text(out, aspect, "I", ((tx + tw).trunc() + 1.0, ty), FONT_MAIN, [0x80 as f32 / 255.0, 0x80 as f32 / 255.0, 0x80 as f32 / 255.0, 1.0]);
         }
         for (k, (l, by)) in buttons.iter().zip([b0, b1]).enumerate() {
@@ -656,6 +674,8 @@ impl Hud {
         let tw = self.text_width(text, th);
         let tx = (x + (w / 2.0).trunc() - tw * 0.5).trunc();
         let ty = (y + (h / 2.0).trunc() - EXT_MAIN * 0.5).trunc();
+        // ENHANCEMENT E53 (alignment): centred on the box's middle by its band
+        let ty = self.top_in(text, th, ty, (y, y + 2.0 * (h / 2.0).trunc()));
         self.text(out, aspect, text, (tx, ty), th, [0.0, 0.0, 0.0, 1.0]);
     }
 

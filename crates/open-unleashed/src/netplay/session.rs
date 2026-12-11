@@ -26,8 +26,8 @@ impl NetPlay {
                 let mut n = with_probe(Net::host(sock, name, key(), nfs_net::session::DEFAULT_LIMIT));
                 n.advertise = advertised_record();
                 n.my_name = name16(who);
-                // 0x588EBF…0x588ED3 → 0x48A700: the version (the game-name test 0x49151E… is the
-                // lobby's `0xB6` room request only, never a LAN / direct join — `network.md` §11.28)
+                // the hosted room's gate on an arrival: the identity's third field against the room's
+                // version string `room+0x40` (0x491B01…0x491B41), this install's version
                 n.identity_gate = Some(game_version());
                 tracing::info!(addr = %n.local_addr()?, "hosting");
                 n
@@ -578,11 +578,7 @@ impl NetPlay {
             match e {
                 Event::PeerLeft { slot } => {
                     log.push(format!("slot {slot} timed out"));
-                    self.host.exchange_leave(slot as i32 + 1);
-                    self.remotes
-                        .retain(|_, r| Some(r.seat) != self.seats.get(slot as usize).copied());
-                    let gone = self.host.player_out(slot as i32 + 1);
-                    self.dispatch(vec![gone]);
+                    self.peer_timed_out(slot);
                 }
                 other => log.push(format!("{other:?}")),
             }
@@ -616,6 +612,18 @@ impl NetPlay {
         log
     }
 
+    /// A peer whose link countdown ran out (0x587CE0's drop): its exchange seat is reported out, its
+    /// remote car dropped, and the room's `0xB1` goes to everyone — this machine included, whose
+    /// 0x48F46F / 0x48F4FD…0x48F51B take **that player's** bits out of `+0xE4` / `+0xE5`. Our own bit
+    /// stays, so our own row of the tray keeps its link class (0x490140 → 0x490390 tests
+    /// `1 << player+0x40` of `net+0xE5` for the asked player only).
+    pub(super) fn peer_timed_out(&mut self, slot: u32) {
+        self.host.exchange_leave(slot as i32 + 1);
+        self.remotes.retain(|_, r| Some(r.seat) != self.seats.get(slot as usize).copied());
+        let gone = self.host.player_out(slot as i32 + 1);
+        self.dispatch(vec![gone]);
+    }
+
     /// **TEST GLUE** (scripted network race, before the tick `tick` runs).
     ///
     /// * Always, at tick 0: wait (at most 30 s) until the session is established, i.e. a joiner has been admitted (`0xC6 (14)`).
@@ -624,6 +632,8 @@ impl NetPlay {
     ///   other's first packet, and the host also at tick 0, until the joiner's first packet shows it is racing (it hears nothing
     ///   sent before it started). With the packets released by *sender tick + D* the remote car's blocks reach `store` (0x4A0DF0)
     ///   at the same receiver ticks in every run, whatever the wall-clock offset between the two machines.
+    ///   Not in an input-exchange race: no blocks are sent there and its ticks already wait for the room's frames, so the glue
+    ///   only logs that it stands aside (`network.md` 11.42).
     pub fn lockstep_wait(&mut self, tick: u64) {
         let t0 = Instant::now();
         // a `--net` run has no lobby: the race starts at once, but the original's joiner races only once the host has admitted it
@@ -636,6 +646,17 @@ impl NetPlay {
             std::thread::sleep(Duration::from_millis(1));
         }
         let Some(d) = lockstep_glue() else { return };
+        // An input-exchange race sends no `0xBE` blocks (0x48EE20 is gated on `[0x657408] != 0`, `NetPlay::send`), so there is
+        // nothing to hold: waiting for one stalled every tick from D on for 30 s while the room's frames piled up, until the ring
+        // was full (0x48F29B) and the machine left the race. The exchange is lockstep by itself — every tick runs on the room's
+        // frames (`App::net_exchange_wait`) — so the glue stands aside.
+        if self.exchanging() {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::info!(target: "netplay", "NFS_NET_LOCKSTEP={d}: input-exchange race, the ticks already follow the room's frames: the glue does nothing");
+            }
+            return;
+        }
         let first = self.is_host() && tick == 0;
         while (tick >= d || first) && self.lockstep_seen.is_none_or(|s| u64::from(s) + d <= tick) && t0.elapsed() < Duration::from_secs(30) {
             for line in self.poll(tick) {

@@ -259,9 +259,20 @@ fn the_used_car_market_fills_and_caps() {
         assert!((car.trim.package as u32) < t.package_count);
         assert!((-1..=98).contains(&car.trim.decal));
         assert_eq!(car.asking_price, Some(c.value_of(&t, car).unwrap().max(0) as u32));
-        // a market car is mechanically fresh — the generator never damages it
-        assert_eq!(car.damage_pct, 0.0);
-        assert!(car.part_state.iter().all(|(_, s)| *s == 0.0));
+        // the wear, 0x4F8C69…0x4F8DCB: every body zone and every part but "Body" is a draw of
+        // 0x5B7B88 (0, 1…19, 20…39 or 40…99), the "Body" part a tenth of the zones' sum
+        let band = |v: f32| v == v.trunc() && (0.0..100.0).contains(&v);
+        assert!(car.damage.iter().all(|z| band(*z)), "{:?}", car.damage);
+        let body = car.damage.iter().sum::<f32>() * 0.1;
+        for (id, s) in &car.part_state {
+            let p = t.parts.iter().find(|p| p.id == *id).expect("a parts-table part");
+            if nfs_game::career::is_body_part(p) {
+                assert_eq!(*s, body);
+            } else {
+                assert!(band(*s), "{} {s}", p.kind_name);
+            }
+        }
+        assert_eq!(car.damage_pct, nfs_game::career::car_damage_pct(&t, car));
         // and it never picks two engines (0x4F877E's four compares) — the back-fill
         // (0x4F89D7…) may still put a stock `"Engine (Standard)"` beside a picked `"Engine"`
         let engines = car
@@ -518,6 +529,27 @@ fn the_loader_sorts_a_cars_installed_parts() {
     assert_eq!(back.garage[0].parts, owned.parts, "fit_stock's order is 0x49C350's, and the loader restores it");
 }
 
+/// 0x4EE853…0x4EE8AE + Save 0x4EE8D0: the loader sorts the object's installed list and Save writes the
+/// object back, so a car loaded from a file with another order, and saved with nothing changed, comes
+/// out in the loader's order (PA-SAVNET-KO-LATE: the original's next launch file against the port's).
+#[test]
+fn a_loaded_cars_installed_list_is_written_in_the_loaders_order() {
+    let Some(t) = tables() else {
+        eprintln!("skipping: no game data");
+        return;
+    };
+    let car_id = t.catalog.iter().find(|c| !c.sim.is_empty() && t.car(c.id).is_some_and(|r| r.stock_parts.len() > 2)).unwrap().id;
+    let owned = OwnedCar::construct(&t, car_id, 0, 10_000);
+    let mut c = Career::default();
+    c.garage.push(owned.clone());
+    let mut sav = career_to_sav(&c, &t, &Profile::new("Hans", 0));
+    sav.player.as_mut().unwrap().cars[0].installed.reverse();
+    let loaded = career_from_sav(&SaveFile::parse(&sav.write()).unwrap(), &t);
+    let again = career_to_sav(&loaded, &t, &Profile::new("Hans", 0));
+    let ids: Vec<i16> = again.player.as_ref().unwrap().cars[0].installed.iter().map(|p| p.id as i16).collect();
+    assert_eq!(ids, owned.parts, "the file order is replaced by the loader's sort");
+}
+
 /// §4.4, 0x4F7A10 / 0x4F7750: the used-car market goes out as its own module — the year, then the
 /// generated cars with `+0x6A0 = 0` and their price at `+0x68C` — and comes back from it.
 #[test]
@@ -583,12 +615,13 @@ fn the_front_end_modules_and_options_come_back() {
     let side = SaveSide {
         knockout: Some(ko),
         personalities: Some(vec![40, 41]),
-        playlist: vec![3, 1, 4],
+        playlist: Some(vec![3, 1, 4]),
         settings: SavedSettings { laps: 5, opponents: 6, traffic: 2, ko_opponents: 7, music: 90, options: vec![("Display.SpeedUnits".into(), 1), ("Graphics.CarDetail".into(), 2)], ..SavedSettings::default() },
         tournament: nfs_game::save::TournamentFe { selected: 4, next_event: 2, current_event: 1, current_tournament: 4 },
         opponent_cars: None,
         owned_car_selection: 1,
         name_input: String::new(),
+        loaded: None,
     };
     // `OpponentCar.Car`'s seven (0x4F56C0 / 0x4F56F0): a record with paint sets and interiors
     let with_paint = t.catalog.iter().find(|c| c.paint_sets.len() > 2 && c.interior_colours.len() > 1).expect("a painted car");
@@ -620,6 +653,15 @@ fn the_front_end_modules_and_options_come_back() {
     assert_eq!(k.last_pos, side.knockout.as_ref().unwrap().last_pos);
     assert_eq!(back.personalities, side.personalities);
     assert_eq!(back.playlist, side.playlist);
+    // 0x4BE170 takes an empty list as it is (the race then plays nothing); only a file without
+    // the module leaves the start-up list alone
+    let mut silent = side.clone();
+    silent.playlist = Some(Vec::new());
+    let reparsed = SaveFile::parse(&career_to_sav_with(&Career::default(), &t, &Profile::new("Hans", 0), &silent).write()).unwrap();
+    assert_eq!(side_from_sav(&reparsed).playlist, Some(Vec::new()));
+    let mut no_module = reparsed.clone();
+    no_module.cd_player = None;
+    assert_eq!(side_from_sav(&no_module).playlist, None);
     // `OwnedCars.Car`: 0x4F5B30 writes the index, 0x4F5B70 reads it back
     assert!(matches!(dword("OwnedCars.Car"), Some(nfs_formats::sav::AccessorValue::OwnedCarSel { selection: 1, .. })));
     assert_eq!(back.owned_car_selection, 1);

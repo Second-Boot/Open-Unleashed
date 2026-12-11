@@ -65,9 +65,45 @@ pub(crate) struct Flags {
     pub eye_dt: Option<f32>,
     /// TEST GLUE `NFS_E9_RECV=<parts>` (ENHANCEMENT E9, E9-RECV A/B and attribution), [`E9Recv`]
     pub e9_recv: E9Recv,
+    /// TEST GLUE `NFS_E50_PERF=<parts>` (ENHANCEMENT E50, E50-PERF A/B), [`E50Perf`]
+    pub e50_perf: E50Perf,
     /// TEST GLUE `NFS_CPU_FRAME=1` (CPU-FRAME, with `--perf-bench`): the CPU time of the frame's stages and its command counts
     /// logged (`prof::cpu_span`), on from the start
     pub cpu_frame: bool,
+}
+
+/// TEST GLUE `NFS_E50_PERF=<comma-separated parts>` (ENHANCEMENT E50, E50-PERF): each part puts one of E50-PERF's renderer changes
+/// back as it was, for A/B timings in one binary: `nosort` the covered boxes in no order, `nolean` no lean receiver variant in a moon
+/// frame, `norecv` no receiver-based caster cull in a moon frame (unset = E50-PERF's path); an experiment that changes the picture:
+/// `casc<n>` the moon's frame keeps the level's first `n` cascades only (the far ones read as lit, faded out by the last kept one's
+/// end). The app's half (the moon's shorter
+/// mouth reach, `app/cover.rs` `MOON_OPEN_VIEW`) is put back by the part `nogate`, read there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct E50Perf {
+    pub nosort: bool,
+    pub nolean: bool,
+    pub norecv: bool,
+    /// 0 = the level's cascades
+    pub casc: usize,
+}
+
+impl E50Perf {
+    pub(crate) fn parse(v: &str) -> Self {
+        let mut r = Self::default();
+        for p in v.split(',').map(str::trim) {
+            match p {
+                "nosort" => r.nosort = true,
+                "nolean" => r.nolean = true,
+                "norecv" => r.norecv = true,
+                _ => {
+                    if let Some(n) = p.strip_prefix("casc").and_then(|n| n.parse().ok()) {
+                        r.casc = n;
+                    }
+                }
+            }
+        }
+        r
+    }
 }
 
 /// TEST GLUE `NFS_E9_RECV=<comma-separated parts>` (ENHANCEMENT E9, E9-RECV): the sun shadow's receiver (`shader.wgsl` `csm_split` /
@@ -144,6 +180,7 @@ impl Flags {
             edr_headroom: std::env::var("NFS_EDR_HEADROOM").ok().and_then(|v| v.parse().ok()),
             eye_dt: std::env::var("NFS_EYE_DT").ok().and_then(|v| v.parse().ok()),
             e9_recv: std::env::var("NFS_E9_RECV").map(|v| E9Recv::parse(&v)).unwrap_or_default(),
+            e50_perf: std::env::var("NFS_E50_PERF").map(|v| E50Perf::parse(&v)).unwrap_or_default(),
             cpu_frame: std::env::var("NFS_CPU_FRAME").is_ok_and(|v| matches!(v.trim(), "1" | "2")),
         }
     }

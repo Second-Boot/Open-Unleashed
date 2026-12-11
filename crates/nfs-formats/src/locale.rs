@@ -42,6 +42,22 @@ pub fn cp1252(b: u8) -> char {
     if (0x80..0xA0).contains(&b) { HIGH[(b - 0x80) as usize] } else { b as char }
 }
 
+/// Windows-1251 → Unicode (U+FFFD for 0x98, the one byte the code page leaves unassigned). ENHANCEMENT E53: the open font
+/// draws a byte string of the Russian edition's tables (whose fonts are keyed by Windows-1251 bytes) as the letters it stands for.
+pub fn cp1251(b: u8) -> char {
+    const HIGH: [char; 128] = [
+    '\u{0402}', '\u{0403}', '\u{201A}', '\u{0453}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{20AC}', '\u{2030}', '\u{0409}', '\u{2039}', '\u{040A}', '\u{040C}', '\u{040B}', '\u{040F}',
+    '\u{0452}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}', '\u{FFFD}', '\u{2122}', '\u{0459}', '\u{203A}', '\u{045A}', '\u{045C}', '\u{045B}', '\u{045F}',
+    '\u{00A0}', '\u{040E}', '\u{045E}', '\u{0408}', '\u{00A4}', '\u{0490}', '\u{00A6}', '\u{00A7}', '\u{0401}', '\u{00A9}', '\u{0404}', '\u{00AB}', '\u{00AC}', '\u{00AD}', '\u{00AE}', '\u{0407}',
+    '\u{00B0}', '\u{00B1}', '\u{0406}', '\u{0456}', '\u{0491}', '\u{00B5}', '\u{00B6}', '\u{00B7}', '\u{0451}', '\u{2116}', '\u{0454}', '\u{00BB}', '\u{0458}', '\u{0405}', '\u{0455}', '\u{0457}',
+    '\u{0410}', '\u{0411}', '\u{0412}', '\u{0413}', '\u{0414}', '\u{0415}', '\u{0416}', '\u{0417}', '\u{0418}', '\u{0419}', '\u{041A}', '\u{041B}', '\u{041C}', '\u{041D}', '\u{041E}', '\u{041F}',
+    '\u{0420}', '\u{0421}', '\u{0422}', '\u{0423}', '\u{0424}', '\u{0425}', '\u{0426}', '\u{0427}', '\u{0428}', '\u{0429}', '\u{042A}', '\u{042B}', '\u{042C}', '\u{042D}', '\u{042E}', '\u{042F}',
+    '\u{0430}', '\u{0431}', '\u{0432}', '\u{0433}', '\u{0434}', '\u{0435}', '\u{0436}', '\u{0437}', '\u{0438}', '\u{0439}', '\u{043A}', '\u{043B}', '\u{043C}', '\u{043D}', '\u{043E}', '\u{043F}',
+    '\u{0440}', '\u{0441}', '\u{0442}', '\u{0443}', '\u{0444}', '\u{0445}', '\u{0446}', '\u{0447}', '\u{0448}', '\u{0449}', '\u{044A}', '\u{044B}', '\u{044C}', '\u{044D}', '\u{044E}', '\u{044F}',
+    ];
+    if b < 0x80 { b as char } else { HIGH[(b - 0x80) as usize] }
+}
+
 /// Unicode → the Windows-1252 byte the original's text holds, the inverse of [`cp1252`]: the
 /// strings the game draws are byte strings and its fonts are keyed by those bytes (0x573AB0 hands
 /// the glyph lookup one unsigned byte at a time, `RE/notes/hud.md` "Glyph lookup"). A char below
@@ -231,6 +247,8 @@ mod tests {
         // the Latin-1 range is unchanged
         assert_eq!(cp1252(b'A'), 'A');
         assert_eq!(cp1252(0xE9), '\u{E9}');
+        // ENHANCEMENT E53: the same byte in a Russian table is a Cyrillic letter
+        assert_eq!((cp1251(0xE9), cp1251(0xC0), cp1251(0xFF), cp1251(0xA8), cp1251(0xB9), cp1251(b'A')), ('й', 'А', 'я', 'Ё', '№', 'A'));
         let s = Strings::parse(b"1,I\x92m sorry\r\n", 0);
         assert_eq!(s.get(1), Some("I\u{2019}m sorry"));
     }

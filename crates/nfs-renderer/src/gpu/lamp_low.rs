@@ -143,31 +143,31 @@ impl Core {
         if !on {
             // (a main-view frame without lamps closes the gate at once: nothing to light; the mirror's and the faces' frames leave it)
             if !lamps_on && n > 0 && !with_sprites && depth_far == VIEW_FAR && !temporal && !self.modes.no_reflections && !self.env.building {
-                self.lamp_gate = LampGate::default();
+                self.lamp_low.gate = LampGate::default();
             }
             return 0;
         }
         let share = lamp_view_share(scene, camera, aspect);
-        let open = self.lamp_gate.frame(share, GATE_ON, GATE_OFF);
-        if open != self.lamp_gate_was {
-            self.lamp_gate_was = open;
+        let open = self.lamp_low.gate.frame(share, GATE_ON, GATE_OFF);
+        if open != self.lamp_low.gate_was {
+            self.lamp_low.gate_was = open;
             tracing::info!(open, share, ready, "E23 lamp light gate flips");
         }
-        if open && ready && self.lamp_low_sets { DIV } else { 0 }
+        if open && ready && self.lamp_low.sets { DIV } else { 0 }
     }
 
     /// ENHANCEMENT E23 (E23-LOWRES): whether the pass's pipelines for this switch set are built; starts their build on a thread of its own
     /// (once per set of parts) when they are not.
     fn lamp_low_ready(&mut self) -> bool {
         let feats = crate::classes::mesh_features(&self.enhancements) & (feat::LAMPS | feat::LSHAD | feat::LAMPTEX);
-        if self.lamp_low.as_ref().is_some_and(|p| p.feats == feats) {
+        if self.lamp_low.pass.as_ref().is_some_and(|p| p.feats == feats) {
             return true;
         }
-        if let Some((f, rx)) = &self.lamp_low_build {
+        if let Some((f, rx)) = &self.lamp_low.build {
             if *f == feats {
                 if let Ok(p) = rx.try_recv() {
-                    self.lamp_low = Some(p);
-                    self.lamp_low_build = None;
+                    self.lamp_low.pass = Some(p);
+                    self.lamp_low.build = None;
                     return true;
                 }
                 return false;
@@ -178,14 +178,14 @@ impl Core {
         std::thread::spawn(move || {
             let _ = tx.send(LampLowPass::new(&device, &mesh, &globals, feats));
         });
-        self.lamp_low_build = Some((feats, rx));
+        self.lamp_low.build = Some((feats, rx));
         false
     }
 
     /// ENHANCEMENT E23 (E23-LOWRES): the prepass of `items` (the frame's picked opaque track receivers, in order) and the light pass at
     /// 1 / `div` of `size`; returns the main pass's globals bind group with the light bound.
     pub(super) fn lamp_low_pass(&mut self, encoder: &mut wgpu::CommandEncoder, draws: &[ItemDraw], items: &[u32], size: (u32, u32), div: u32) -> wgpu::BindGroup {
-        let mut p = self.lamp_low.take().expect("the gate opens only with the pipelines built");
+        let mut p = self.lamp_low.pass.take().expect("the gate opens only with the pipelines built");
         let low = (size.0.div_ceil(div), size.1.div_ceil(div));
         let (pre, light_pipe) = (&p.prepass, &p.light);
         // (the borrow of the pipelines and of the targets apart)
@@ -266,7 +266,7 @@ impl Core {
                 bg
             }
         };
-        self.lamp_low = Some(p);
+        self.lamp_low.pass = Some(p);
         bg
     }
 }

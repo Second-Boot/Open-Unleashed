@@ -1,6 +1,8 @@
 //! The x87 idioms the force step mirrors: the bare `fistp`, and the two clamp ladders that are not
 //! `f32::clamp` (inverted bounds must not panic; NaN follows the compare chain).
 
+use nfs_math::portable::x87;
+
 /// A bare x87 `fistp`: round to nearest, **ties to even** — which is neither Rust's `f32::round`
 /// (ties away from zero) nor `as i32` (truncate). `RE/CONVENTIONS.md` has the rule and the list of
 /// the 141 sites in the executable that use it instead of `_ftol`.
@@ -51,6 +53,22 @@ pub use nfs_math::portable::TWO_PI_IMAGE;
 /// `[0x5BB2C8]`, the **double** `0.1591549515724182` (= 1 / 6.28318452835083, [`TWO_PI_IMAGE`]) `0x532860` multiplies `fpatan` by to give turns.
 pub const TURN_PER_RAD_IMAGE: f64 = 0.1591549515724182;
 
+/// The `f32` 6.28318 (0x40C90FD0, 11 ulp below the `f32` of 2π): `[0x5B4A08]` (the suspension wear's `fsin` argument,
+/// 0x499CAD) and the immediate 0x496737 pushes for `BodyGroundCollide`'s spin to rad/s (0x532360).
+pub const RAD_PER_TURN_F32: f32 = f32::from_bits(0x40C9_0FD0);
+
+/// The `f32` 0.159155 (0x3E22F987): the immediate 0x4967F4 pushes for `BodyGroundCollide`'s spin back to turns/s (0x532360).
+pub const TURN_PER_RAD_F32: f32 = f32::from_bits(0x3E22_F987);
+
+/// The `f32` 1/3 (0x3EAAAAAB): `[0x5B2680]` (`DraftFactor`'s reach 0x49DA23…0x49DA3B, `BodyHeight`'s mean 0x49AB33…0x49AB52,
+/// the patch centroid 0x485E62…0x485E74, the damage lift 0x494964…0x4949F2, the shock rate 0x49D3F3, the AI's curve index
+/// 0x40BAA8…0x40BAB4).
+pub const ONE_THIRD_F32: f32 = f32::from_bits(0x3EAA_AAAB);
+
+/// The `f32` 1/6 (0x3E2AAAAB): `[0x5B49D4]` (the clutch slip 0x49EB55 / 0x49EBE7, the roughness target 0x49982D, the net
+/// car's put-on-road step) and `[0x5B2420]` (the lane scan 0x4017AC, the chase gap 0x403718).
+pub const ONE_SIXTH_F32: f32 = f32::from_bits(0x3E2A_AAAB);
+
 /// An `f32` read into the x87 register: the value widened to `f64` (the race runs at control word 0x27F, 53-bit mantissa), so a
 /// chain of `fld` / `fmul` / `fadd` is evaluated in `f64` and rounded once at the `fstp`. Only a name for `f64::from`; the
 /// evaluation order of the expressions that use it is the original's and does not change.
@@ -60,19 +78,70 @@ pub fn wide(x: f32) -> f64 {
 }
 
 /// `0x532800`: `(sin, cos)` of `turns · [0x5BB2C0]`, both stored to `f32` (0x532818, 0x532826). Used by the rotation builders
-/// 0x532600 / 0x5325A0 / 0x532660 (the 64 Hz orientation step 0x49B8E0).
+/// 0x532600 / 0x5325A0 / 0x532660 (the 64 Hz orientation step 0x49B8E0, the net car's yaw 0x49B870). The x87's `fsin` /
+/// `fcos` rounded to `f32` ([`nfs_math::portable::x87`], decided for every `f32` argument but the exact ties: PORT-DEVIATION D1).
 pub fn sin_cos_turns_f32(turns: f32) -> (f32, f32) {
-    let (s, c) = nfs_math::portable::sin_cos(f64::from(turns) * TWO_PI_IMAGE);
-    (s as f32, c as f32)
+    nfs_math::portable::x87::sin_cos_turns_f32(turns)
 }
 
-/// The tyre's two rotations of a force / slip pair by an angle in turns (0x4A2150…0x4A2193, 0x4A2717…0x4A2774): `sin` is stored
-/// to `f32` (0x4A215E `fstp`), `cos` stays unrounded in the register, and `x' = cos·x − sin·z`, `z' = cos·z + sin·x`
-/// are one register chain each with a single `fstp`.
+/// `fsin` / `fcos` of `turns · [0x5BB2C0]` as 0x5327E0 / 0x5327F0 leave them in the register (64-bit significand).
+pub fn sin_cos_turns_reg(turns: f32) -> (x87::Trig, x87::Trig) {
+    let a = x87::turns_arg(turns);
+    (x87::fsin(a), x87::fcos(a))
+}
+
+/// The tyre's two rotations of a force / slip pair by an angle in turns (0x4A2150…0x4A2193, 0x4A2717…0x4A2774), and the net
+/// car's velocity turn (0x4A0B5A…0x4A0B98): `sin` is stored to `f32` (0x4A215E `fstp`), `cos` stays in the register (64-bit
+/// significand), and `x' = cos·x − sin·z`, `z' = cos·z + sin·x` are one register chain each with a single `fstp`: `cos·x`
+/// rounded to 53 bits by the `fmul`, `sin·z` exact, the `fsubp` / `faddp` rounded to 53 bits.
 pub fn rotate_turns(turns: f32, x: f32, z: f32) -> (f32, f32) {
-    let (s, c) = nfs_math::portable::sin_cos(f64::from(turns) * TWO_PI_IMAGE);
-    let s = f64::from(s as f32);
-    ((c * f64::from(x) - s * f64::from(z)) as f32, (c * f64::from(z) + s * f64::from(x)) as f32)
+    let (s, c) = sin_cos_turns_reg(turns);
+    let s = f64::from(s.to_f32());
+    ((c.fmul(f64::from(x)) - s * f64::from(z)) as f32, (c.fmul(f64::from(z)) + s * f64::from(x)) as f32)
+}
+
+/// A row-major 3×3 matrix as the original stores it (`[row][column]`).
+pub type M3 = [[f32; 3]; 3];
+
+/// The 3×3 identity in the original's layout.
+pub const M3_IDENTITY: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+/// A body matrix (rows = the body axes in world space) in the original's row-major layout.
+pub fn m3_rows(m: glam::Mat3) -> M3 {
+    [m.row(0).to_array(), m.row(1).to_array(), m.row(2).to_array()]
+}
+
+/// The inverse of [`m3_rows`].
+pub fn m3_from_rows(r: M3) -> glam::Mat3 {
+    glam::Mat3::from_cols(glam::Vec3::from(r[0]), glam::Vec3::from(r[1]), glam::Vec3::from(r[2])).transpose()
+}
+
+/// Three dots 0x532910 of `v` with the rows of `m`, one `fstp` each: a world vector in the body frame.
+pub fn dot_rows_x87(v: glam::Vec3, m: glam::Mat3) -> glam::Vec3 {
+    glam::Vec3::new(dot_x87(v, m.row(0)), dot_x87(v, m.row(1)), dot_x87(v, m.row(2)))
+}
+
+/// `0x532A00` (the transpose) and three dots 0x532910 of `v` with its rows — the columns of `m` —, one `fstp` each: a
+/// body-frame vector back in world axes.
+pub fn dot_cols_x87(v: glam::Vec3, m: glam::Mat3) -> glam::Vec3 {
+    glam::Vec3::new(dot_x87(v, m.col(0)), dot_x87(v, m.col(1)), dot_x87(v, m.col(2)))
+}
+
+/// `0x532470(a, b, out)`: `out = a · b`, row-major. Each element is three `fmul` (products of two `f32`, exact in the
+/// register) and two `faddp` at the 53-bit control word, one rounding to `f32` at the `fstp`, and the two products added
+/// first are not the same for every element (0x5324B3…0x53258B): `k = 1, 2` then `0` for elements (0,0); `2, 1` then `0`
+/// for (0,1), (0,2), (1,0), (1,2), (2,0), (2,1); `0, 1` then `2` for (1,1); `2, 0` then `1` for (2,2). The aliasing
+/// guard (0x532482…0x5324AF: `out` equal to `a` or `b` copies that operand first) is the caller's value semantics here.
+pub fn mul_532470(a: &M3, b: &M3) -> M3 {
+    let p = |i: usize, j: usize, k: usize| wide(a[i][k]) * wide(b[k][j]);
+    let e = |i: usize, j: usize, [k0, k1, k2]: [usize; 3]| ((p(i, j, k0) + p(i, j, k1)) + p(i, j, k2)) as f32;
+    const A: [usize; 3] = [1, 2, 0];
+    const B: [usize; 3] = [2, 1, 0];
+    [
+        [e(0, 0, A), e(0, 1, B), e(0, 2, B)],
+        [e(1, 0, B), e(1, 1, [0, 1, 2]), e(1, 2, B)],
+        [e(2, 0, B), e(2, 1, B), e(2, 2, [2, 0, 1])],
+    ]
 }
 
 /// [`sign_clamp`] on a register value (the roll target stays unrounded, 0x49A695…0x49A6D8).

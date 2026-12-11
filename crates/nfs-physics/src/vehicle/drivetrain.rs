@@ -4,8 +4,6 @@ use super::*;
 
 /// `[0x5B4A64]`, 1/300 as an `f32` (0x49E4A9, 0x49E963): `engine wear / 300` is a multiply.
 const ENGINE_WEAR_PER_300: f32 = f32::from_bits(0x3B5A_740E);
-/// `[0x5B49D4]`, 1/6 as an `f32` (0x49EB55, 0x49EBE7).
-const SIXTH: f32 = f32::from_bits(0x3E2A_AAAB);
 
 impl Vehicle {
     /// The controller latch, which runs **ahead of** `Car_simulate` and outside it: for the human
@@ -299,6 +297,8 @@ impl Vehicle {
         // the shared word, measured live (`REFERENCE-2026-10-22-PA-TRACE.md`)
         let roll = self.rand16() as f32 * 1.525_878_9e-5;
         let vz = self.v_local.z;
+        // 0x49E4E5: `DraftFactor` 0x49D9B0 reads `car+0xD60` as this step left it (`vz`)
+        self.draft = super::draft_factor(self.position, self.forward(), vz, &self.draft_others);
         // 0x49E4C6…0x49E4FA: `((vz · drag) · vz) · vz` in the register, stored to `f32` (`[esp+0x1c]`); then `0x49D9B0`'s draft factor
         // times that, stored once more (`[esp+0x18]`). Control word 0x27F (53-bit mantissa).
         let a_drag = {
@@ -480,7 +480,7 @@ impl Vehicle {
             // a sixth of the slip off first, whichever branch follows
             // (both sixths are `fmul [0x5B49D4]` = 1/6 as a float, 0x49EB55 / 0x49EBE7)
             if specs.shift_ticks <= 4 && gear > 2 {
-                self.rpm = (f64::from(self.rpm) - f64::from(slip) * f64::from(SIXTH)) as f32; // 0x49EB51…0x49EB61: one chain, one `fstp`
+                self.rpm = (f64::from(self.rpm) - f64::from(slip) * f64::from(x87::ONE_SIXTH_F32)) as f32; // 0x49EB51…0x49EB61: one chain, one `fstp`
             }
             // 0x49EB67: **on the throttle** (≥ 0.5) and not misfiring, the clutch pulls the revs
             // down hard — by `min(slip, allow)` — and the axle is marked spinning only when the
@@ -494,7 +494,7 @@ impl Vehicle {
                 }
                 self.rpm -= slip.min(allow);
             } else {
-                self.rpm = (f64::from(self.rpm) - f64::from(slip) * f64::from(SIXTH)) as f32; // 0x49EBE3…0x49EBF3
+                self.rpm = (f64::from(self.rpm) - f64::from(slip) * f64::from(x87::ONE_SIXTH_F32)) as f32; // 0x49EBE3…0x49EBF3
             }
         } else if diff < 0.0 {
             // **The three arms, read to the instruction 2026-09-26.** 0x49EBFE loads the local

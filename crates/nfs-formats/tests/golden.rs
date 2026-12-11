@@ -184,16 +184,12 @@ fn timing_decode_levels() {
     eprintln!("TIMING alps.fsh all levels: decode_mip per level {a:?}, decode_levels {b:?}");
 }
 
-/// The first 40 video frames of every shipped movie, decoded and converted to RGBA (needs the
-/// tables out of `nfs5.exe`): guards the IDCT / motion / colour-conversion chain.
+/// The first 40 video frames of every shipped movie, decoded and converted to RGBA with the
+/// standard tables: guards the IDCT / motion / colour-conversion chain.
 #[test]
 fn golden_mad_frames() {
     use nfs_formats::mad::{chunks, MadDecoder, MadHeader, MadTables};
     let r = need_game!();
-    let Ok(exe) = std::fs::read(r.join("nfs5.exe")) else {
-        eprintln!("skipping: nfs5.exe not found");
-        return;
-    };
     let mut names: Vec<_> = std::fs::read_dir(r.join("FEData/Movies")).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mad"))).collect();
     names.sort();
     let mut h = Fnv::new();
@@ -201,7 +197,7 @@ fn golden_mad_frames() {
         let d = std::fs::read(p).unwrap();
         let video: Vec<_> = chunks(&d).filter(|c| c.is_video()).take(40).map(|c| c.data.to_vec()).collect();
         let hdr = MadHeader::parse(&video[0]).unwrap();
-        let mut dec = MadDecoder::new(MadTables::from_exe(&exe).unwrap(), &hdr);
+        let mut dec = MadDecoder::new(MadTables::standard(), &hdr);
         h.bytes(p.file_name().unwrap().to_string_lossy().as_bytes());
         for c in &video {
             let f = dec.decode_frame(c);

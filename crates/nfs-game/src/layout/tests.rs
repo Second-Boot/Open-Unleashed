@@ -396,3 +396,28 @@ fn a_tab_change_under_way_is_finished_at_once() {
     assert!(l.finish_tab_change());
     assert_eq!(outer(&l).current, Some(next));
 }
+
+/// ENHANCEMENT E53 (ENH-FONT-LIVE): turning E53 on or off rebuilds the letters of the whole screen showing — its background
+/// and every embedded layout (the options' tabs, the enhancement panel's page) as well as its own fonts — so the switch
+/// shows at once everywhere, the same as a screen loaded with the switch already set. Before, only the top screen's own
+/// fonts followed and the panels kept the old letters until they were loaded again.
+#[test]
+fn turning_e53_rebuilds_the_fonts_of_every_embedded_screen() {
+    let _root = nfs_devdata::need_game!();
+    let Ok(paths) = GamePaths::locate() else { return };
+    let mut on = nfs_renderer::Enhancements::ORIGINAL;
+    on.set_level(nfs_renderer::E53, 1);
+    let mut r = Renderer::headless((1280, 960));
+    r.set_enhancements(on);
+    let fresh = LayoutScreen::load(&mut r, &paths, "Options").expect("Options.lay").open_font_count();
+    assert!(fresh.1 > 0, "a screen loaded with E53 on draws the open font: {fresh:?}");
+    r.set_enhancements(nfs_renderer::Enhancements::ORIGINAL);
+    let mut l = LayoutScreen::load(&mut r, &paths, "Options").expect("Options.lay");
+    assert_eq!(l.open_font_count(), (fresh.0, 0));
+    r.set_enhancements(on);
+    l.refresh_fonts(&mut r);
+    assert_eq!(l.open_font_count(), fresh, "every font of the screen follows the switch at once");
+    r.set_enhancements(nfs_renderer::Enhancements::ORIGINAL);
+    l.refresh_fonts(&mut r);
+    assert_eq!(l.open_font_count(), (fresh.0, 0), "and back");
+}

@@ -515,7 +515,7 @@ impl LayoutScreen {
     /// The combo's caption, where the template's `labelleft` puts it, in the font
     /// `data.usesmallfont` picks.
     fn combo_caption(&self, d: WidgetDraw<'_>, out: &mut Vec<Sprite>) {
-        let WidgetDraw { i, e, x, y, aspect, strings, selected, hovered, .. } = d;
+        let WidgetDraw { i, e, x, y, h, aspect, strings, selected, hovered, .. } = d;
         let dim = self.state_for(e, i, selected, hovered) == "disabled";
         if let Some(c) = self.controls.get(&e.class)
             && let Some(p) = c.part("labelleft")
@@ -545,7 +545,7 @@ impl LayoutScreen {
                 .and_then(|f| self.fonts.get(&f))
                 .or_else(|| self.fonts.get(DEFAULT_FONT));
             if let Some(f) = f {
-                self.text(out, aspect, f, t, x + px as f32, y + py as f32, 0.0, 0, tint(col));
+                self.text_in(out, aspect, f, t, x + px as f32, y + py as f32, (y, h), 0.0, 0, tint(col));
             }
         }
     }
@@ -633,7 +633,7 @@ impl LayoutScreen {
                 // shipped `nolabel=1` sliders are ever disabled in this port yet, so this had
                 // no live case to miss until the ordinary arm's own gap (below) was found.
                 let shown = if state == "disabled" { strings.get(299).unwrap_or_default() } else { v.as_str() };
-                self.text(out, aspect, cf, shown, x + 5.0, y + 2.0, 0.0, 0, white);
+                self.text_in(out, aspect, cf, shown, x + 5.0, y + 2.0, (y, d.h), 0.0, 0, white);
                 return ComboTail::Full;
             }
             if self.attr_num(e, "nolabel") == Some(4.0) && gscw >= 1.0 {
@@ -649,7 +649,7 @@ impl LayoutScreen {
                     true => strings.get(299).unwrap_or_default().to_string(),
                     false => v.clone(),
                 };
-                self.text(out, aspect, f, &shown, bx + (gscw / 2.0).trunc(), y + 2.0, 0.0, 1, tint([0xff, 0xff, 0xff, 0xaa]));
+                self.text_in(out, aspect, f, &shown, bx + (gscw / 2.0).trunc(), y + 2.0, (y, bh), 0.0, 1, tint([0xff, 0xff, 0xff, 0xaa]));
                 // **Then a depth mask over the slider's own box** (read 2026-09-27): 0x4DAA10
                 // (0x4C5C39); a fill one pixel inside the `backrect` (`x + 1, y + 1, w − 2, h − 2`,
                 // 0x4C5C3E…0x4C5C93) as the stencil, in 0x4D87F0(0xFFBC0000, fade) — or
@@ -679,7 +679,7 @@ impl LayoutScreen {
                 out.push(self.quad(aspect, x + 1.0, y + 1.0, bw - 2.0, bh - 2.0, tint(fill)));
                 super::fe_depth::apply(&mut out[stencil..], mask.stencil);
                 let inside = out.len();
-                self.text(out, aspect, f, &shown, bx + (gscw / 2.0).trunc(), y + 2.0, 0.0, 1, tint([0, 0, 0, if disabled { 0x30 } else { 0xff }]));
+                self.text_in(out, aspect, f, &shown, bx + (gscw / 2.0).trunc(), y + 2.0, (y, bh), 0.0, 1, tint([0, 0, 0, if disabled { 0x30 } else { 0xff }]));
                 super::fe_depth::apply(&mut out[inside..], mask.inside);
                 // the arrow comes after the mask (0x4C5DB4, past 0x4DAB00): the port drew it
                 // above, so the mask's draws go in under it
@@ -707,7 +707,7 @@ impl LayoutScreen {
             // above does. (At the widget's top it would sit 2 px high.)
             if self.attr_num(e, "nolabel") != Some(2.0) {
                 let shown = if state == "disabled" { strings.get(299).unwrap_or_default() } else { v.as_str() };
-                self.text(out, aspect, f, shown, x + w - 12.0, y + 2.0, 0.0, 2, black);
+                self.text_in(out, aspect, f, shown, x + w - 12.0, y + 2.0, (y, d.h), 0.0, 2, black);
             }
         }
         ComboTail::Full
@@ -1330,7 +1330,7 @@ impl LayoutScreen {
                 if let Some(cf) = cf
                     && let Some(cap) = self.chronicle_captions.get(col).and_then(|c| c.as_deref())
                 {
-                    self.text(out, aspect, cf, cap, cx + 46.0, y + 21.0, 0.0, 1, [1.0, 1.0, 1.0, talpha]);
+                    self.text_in(out, aspect, cf, cap, cx + 46.0, y + 21.0, (y + 16.0, 20.0), 0.0, 1, [1.0, 1.0, 1.0, talpha]);
                 }
                 // and **two** icon cells of 90 x 60, 0x3E apart (0x507DD8), which is
                 // where the two 454x60 bars are; the icon goes in at (+1, +1)
@@ -2556,7 +2556,7 @@ impl LayoutScreen {
                         }
                         self.glass(out, aspect, FeRect::new(px, ry, panel_w, 13.0), &tint);
                     }
-                    self.text(out, aspect, f, t, px + 3.0, ry + 2.0, 0.0, 0, fg);
+                    self.text_row(out, aspect, f, t, px + 3.0, ry + 2.0, (ry, if parts_glass { 13.0 } else { LIST_ROW_H }), 0.0, 0, fg);
                 }
                 // a columned row draws no bar of its own — `Track.Records` reduces the
                 // colour it is handed to its alpha alone (0x4FB328) and places each
@@ -2576,7 +2576,7 @@ impl LayoutScreen {
                         if cell.fade != 0xFF {
                             c[3] = ((c[3] as u32 * cell.fade as u32) / 255) as u8;
                         }
-                        self.text(out, aspect, f, &cell.text, ax + cell.dx, ry, 0.0, align, tint(c));
+                        self.text_row(out, aspect, f, &cell.text, ax + cell.dx, ry, (ry, row.height().min(LIST_ROW_H)), 0.0, align, tint(c));
                     }
                     // the car colour's swatch (0x4BC0C8…0x4BC116): 15 × 10 at the row's own y, a
                     // black one-pixel outline over it
@@ -2630,14 +2630,15 @@ impl LayoutScreen {
                             out.push(Sprite { texture: tex, pos, size, uv_min: [0.0, 0.0], uv_max: [1.0, 1.0], color: [1.0, 1.0, 1.0, 1.0], rotation: 0.0, pivot: [0.5, 0.5], tri: None, corner_colors: None, depth: None });
                             tx += sw + 3.0;
                         }
-                        self.text(out, aspect, f, t, tx, ry + 2.0, panel_w, 0, tint([0xFF, 0xFF, 0xFF, 0xFF]));
+                        self.text_in(out, aspect, f, t, tx, ry + 2.0, (ry, PART_HEADER_H), panel_w, 0, tint([0xFF, 0xFF, 0xFF, 0xFF]));
                     } else {
                         let black = [0.0, 0.0, 0.0, 1.0];
                         out.push(self.quad(aspect, px, ry, panel_w, 1.0, black));
                         out.push(self.quad(aspect, px, ry + PART_HEADER_H, panel_w, 1.0, black));
-                        self.text(out, aspect, f, t, px, ry + 2.0, panel_w, 1, tint(text_c));
-                        // and over it 0x521400's bevel, `(x, y, w, 13.0, fade, 2)` (0x518E7F…)
-                        self.bevel_heading(out, aspect, FeRect::new(px, ry, panel_w, PART_HEADER_H), 2.0);
+                        // and over it 0x521400's bevel, `(x, y, w, 13.0, fade, 2)` (0x518E7F…); E53 centres the name inside it
+                        let bevel = FeRect::new(px, ry, panel_w, PART_HEADER_H);
+                        self.text_in(out, aspect, f, t, px, ry + 2.0, Self::bevel_cell(bevel, 2.0), panel_w, 1, tint(text_c));
+                        self.bevel_heading(out, aspect, bevel, 2.0);
                     }
                 }
                 // the garage list's grouping heading (§4.144): the same two rules 13
@@ -2662,10 +2663,11 @@ impl LayoutScreen {
                     let black = [0.0, 0.0, 0.0, 1.0];
                     out.push(self.quad(aspect, px, ry, panel_w, 1.0, black));
                     out.push(self.quad(aspect, px, ry + PART_HEADER_H, panel_w, 1.0, black));
-                    self.text(out, aspect, f, t, px, ry + 2.0, panel_w, 1, tint(text_c));
                     // and 0x521400's bevel one pixel down, `(x, y + 1, w, 12.0, fade, 2)`
-                    // (0x4F5DF1…0x4F5E0C)
-                    self.bevel_heading(out, aspect, FeRect::new(px, ry + 1.0, panel_w, 12.0), 2.0);
+                    // (0x4F5DF1…0x4F5E0C); E53 centres the name inside it
+                    let bevel = FeRect::new(px, ry + 1.0, panel_w, 12.0);
+                    self.text_in(out, aspect, f, t, px, ry + 2.0, Self::bevel_cell(bevel, 2.0), panel_w, 1, tint(text_c));
+                    self.bevel_heading(out, aspect, bevel, 2.0);
                 }
             }
             if let Some(cx) = price_x {

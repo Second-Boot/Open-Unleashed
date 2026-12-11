@@ -472,7 +472,18 @@ const MAX_BLOCKS: usize = 16;
 fn parse_blocks(data: &[u8], mut off: usize) -> Result<Vec<FshBlock>, FormatError> {
     let mut blocks = Vec::new();
     loop {
-        let hdr = data.get(off..off + 16).ok_or(FormatError::Truncated { what: "SHPI block header", offset: off, needed: 16 })?;
+        let Some(hdr) = data.get(off..off + 16) else {
+            // ISS12-MODS: a mod's FSH tool leaves the last block's size at its own length instead of 0
+            // (the add-on cars' 32-bit `sf` pages: `7D 10 00 10`, chain link = the end of the file). The
+            // original never walks past the image block of such an entry - its only chain walk is the
+            // palette finder 0x537FB0 (callers 0x44416F, 0x5346E1, ...), asked only for entries that need
+            // a palette, and it reads block by block - so a link to the end of the data is a chain that
+            // ends, not a broken file. The first block of an entry must still be there.
+            if blocks.is_empty() {
+                return Err(FormatError::Truncated { what: "SHPI block header", offset: off, needed: 16 });
+            }
+            break;
+        };
         let code = hdr[0];
         let size = u32::from_le_bytes([hdr[1], hdr[2], hdr[3], 0]);
         let width = u16_le(data, off + 4, "SHPI block width")?;
@@ -582,6 +593,31 @@ mod tests {
         let img = Fsh::parse(&d).unwrap().decode(&d, 0).unwrap();
         assert_eq!(&img.rgba[4..8], &[1, 3, 0xA1, 255]);
         assert_eq!(&img.rgba[8..16], &[0; 8]);
+    }
+
+    /// ISS12-MODS: the add-on cars' 32-bit `sf` packs end their one block with a size that is the
+    /// block's own length, not 0 - the chain link points at the end of the file. It parses, as one block.
+    #[test]
+    fn a_last_block_linking_to_the_end_of_the_file_ends_the_chain() {
+        let mut d = Vec::new();
+        d.extend_from_slice(b"SHPI");
+        d.extend_from_slice(&0u32.to_le_bytes());
+        d.extend_from_slice(&1u32.to_le_bytes());
+        d.extend_from_slice(b"GIMX");
+        d.extend_from_slice(b"0000");
+        d.extend_from_slice(&24u32.to_le_bytes());
+        d.push(0x7D);
+        d.extend_from_slice(&32u32.to_le_bytes()[..3]); // 16 + 2 x 2 x 4, no terminating block follows
+        d.extend_from_slice(&2u16.to_le_bytes());
+        d.extend_from_slice(&2u16.to_le_bytes());
+        d.extend_from_slice(&[0u8; 8]);
+        d.extend_from_slice(&[0x10; 16]);
+        let f = Fsh::parse(&d).unwrap();
+        assert_eq!(f.entries[0].blocks.len(), 1);
+        assert_eq!(f.decode(&d, 0).unwrap().width, 2);
+        // an entry whose own first block is missing is still refused
+        d.truncate(30);
+        assert!(Fsh::parse(&d).is_err());
     }
 
     #[test]

@@ -46,6 +46,8 @@ pub(crate) enum Cmd {
     Enhancements(crate::Enhancements),
     /// PERF (PERF-D): queue the race's pipeline sets on the builder thread
     PrewarmPipelines,
+    /// PERF (FE-PREWARM): queue the front end's first 3-D frame's whole pipeline sets on the builder thread
+    PrewarmFrontEnd,
     /// PERF (PERF-D): the frames wait for the exact pipeline sets (a still) instead of drawing a stand-in
     ExactPipelines(bool),
     /// ENHANCEMENT ENH-AUTO: the first run's measurement runs (no prewarm of other light states)
@@ -93,7 +95,9 @@ pub(crate) struct ReflFaceJob {
     /// `None` = E8's face as it was
     pub near: Option<Scene>,
     /// ENHANCEMENT E49 (REFL-VIEW): with `near`, the player's layers of the face are drawn too (the near cars, the distances, layer
-    /// `6 + face`); `false` = only the face every car's coat reads (layer `face`, its eye kept), the player's layers left as they were
+    /// `6 + face`); `false` = only the face every car's coat reads (layer `face`, its eye kept), the player's layers left as they were.
+    /// ENHANCEMENT E8 (REFL-SLOWCUBE): without `near`, `true` = a race's face of E8's cube alone that keeps its distances and eye
+    /// for the player's coat (`render_refl_face_depth`)
     pub own: bool,
 }
 
@@ -468,8 +472,9 @@ impl Renderer {
         self.upload_texture_mips(tex.width, tex.height, &tex.mips)
     }
 
-    /// ENHANCEMENT E53: [`Self::upload_texture`] of a bitmap font's glyph atlas (alpha = coverage): on a front-end screen E53
-    /// draws its sprites as letters at the window's pixels; anywhere else, and with E53 off, it is an ordinary texture.
+    /// ENHANCEMENT E53: [`Self::upload_texture`] of a bitmap font's glyph atlas (alpha = coverage): an ordinary texture, which
+    /// E53's level 2 («+ sharp pictures») leaves out of the pictures it samples bicubically (the letters are the open font's,
+    /// drawn at the window's pixels; a `.ffn` glyph keeps the original's sample).
     pub fn upload_glyph_atlas(&mut self, tex: &TextureData) -> TextureId {
         if self.headless {
             return self.next_texture_id();
@@ -744,6 +749,13 @@ impl Renderer {
         self.rec(Cmd::PrewarmPipelines);
     }
 
+    /// PERF (FE-PREWARM): the start-up movies begin: the whole mesh pipeline sets the front end's first 3-D frame waits for (its
+    /// main view and, with E8, the environment faces, for the switches set now) are built on the builder thread meanwhile, so
+    /// that frame takes them instead of compiling them itself. Nothing drawn changes.
+    pub fn prewarm_front_end(&mut self) {
+        self.rec(Cmd::PrewarmFrontEnd);
+    }
+
     /// PERF (PERF-D): with `on`, a frame whose pipeline set is not built yet waits for it instead of drawing with a stand-in
     /// (a still, which is one frame: its pixels are then those of the set its lights want, as a live frame's are from the
     /// next frame on).
@@ -810,6 +822,14 @@ impl Renderer {
     pub fn render_refl_face(&mut self, scene: &Scene, camera: &Camera, f: EnvFace) {
         let EnvFace { face, size, clear, depth_far } = f;
         self.rec(Cmd::ReflFace(Box::new(ReflFaceJob { scene: scene.clone_without_sprites(), camera: *camera, face, size, clear, depth_far, near: None, own: false })));
+        self.list.barrier = self.list.cmds.len();
+    }
+
+    /// ENHANCEMENT E8 (REFL-SLOWCUBE): [`Self::render_refl_face`] of a race with E49 off: the face's distances and eye are kept as
+    /// well, so the player's coat reads the faces toward the reflected point (REFL-DEPTH) and the one face a frame does not step.
+    pub fn render_refl_face_depth(&mut self, scene: &Scene, camera: &Camera, f: EnvFace) {
+        let EnvFace { face, size, clear, depth_far } = f;
+        self.rec(Cmd::ReflFace(Box::new(ReflFaceJob { scene: scene.clone_without_sprites(), camera: *camera, face, size, clear, depth_far, near: None, own: true })));
         self.list.barrier = self.list.cmds.len();
     }
 

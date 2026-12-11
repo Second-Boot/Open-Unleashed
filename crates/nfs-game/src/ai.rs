@@ -444,15 +444,23 @@ impl AiDriver {
         // nothing matched: the previous branch stands
     }
 
+    /// The road-width factor of both decisions (0x40B68F…0x40B6B1, 0x40C119…0x40C13B): `(wa + wb) / [0x5E6E34]` in the register,
+    /// 1.0 when that is 1 or more (`fld 1; fcomp; jne`), else stored as `f32`.
+    fn width_factor(sl: &crate::race::Slice, div: f32) -> f32 {
+        let w = (f64::from(sl.width_a) + f64::from(sl.width_b)) / f64::from(div);
+        if 1.0 <= w { 1.0 } else { w as f32 }
+    }
+
     /// Target speed 0x40B650 (m/s).
     pub fn target_speed(&mut self, table: &SliceTable, race: &RaceProgress, v: &Vehicle, specs: &CarSpecs) -> f32 {
         let s0 = race.slice;
         let sl0 = &table.slices[s0];
         let fwd0 = sl0.forward;
-        let wf = ((sl0.width_a + sl0.width_b) / self.wf_div).min(1.0);
+        let wf = Self::width_factor(sl0, self.wf_div);
         let speed = Self::speed_est(v);
-        // round-to-nearest (fistp, ties to even), lookahead in slices, heading loop inclusive (§10.5)
-        let idx = ((speed * 0.2 * self.k_lookahead).min(23.0).round_ties_even() as usize).min(23);
+        // round-to-nearest (fistp, ties to even), lookahead in slices, heading loop inclusive (§10.5);
+        // `speed·0.2f·k` one chain, stored (0x40B6B8…0x40B6D0), capped at 23, then `fistp`
+        let idx = (((f64::from(speed) * f64::from(0.2f32) * f64::from(self.k_lookahead)) as f32).min(23.0).round_ties_even() as usize).min(23);
         // `L = fistp(f[idx])` (0x40B700); a lookahead under 2 runs no heading step at all
         // (0x40B938 `cmp L, 2 / jl` skips the loop) — the port used to force one at k = 2
         let lookahead = self.data.lookahead[idx].round_ties_even() as i32;
@@ -466,8 +474,10 @@ impl AiDriver {
             // `acos(dot) · [0x5B2688]` (0x40B9F0…0x40B9F5), and that double is **57.29**, not
             // 180/π = 57.2958 — the original's own truncated constant
             // PORT-DEVIATION D1 (RE/notes/PORT-DEVIATIONS.md): portable acos, not std; original CRT acos 0x5A1060 called at 0x40B9F0.
-            let a = (nfs_math::portable::acos(sl.forward.dot(fwd0).clamp(-1.0, 1.0) as f64) * f64::from_bits(0x404C_A51E_C000_0000)) as f32;
-            if sl.lateral.dot(fwd0) < 0.0 {
+            // the dot 0x532910 (0x40B9E8 / 0x40BA12) goes to `acos` straight from the register, unrounded
+            let a = (nfs_math::portable::acos(nfs_physics::x87::dot_x87_wide(sl.forward, fwd0).clamp(-1.0, 1.0)) * f64::from_bits(0x404C_A51E_C000_0000)) as f32;
+            // 0x40B9AE…0x40B9DE: the side test is the same dot against 0, from the register
+            if nfs_physics::x87::dot_x87_wide(sl.lateral, fwd0) < 0.0 {
                 max_r = max_r.max(a);
             } else {
                 max_l = max_l.max(a);
@@ -475,16 +485,18 @@ impl AiDriver {
         }
         // per-track zone multiplier on the bend angle (0x4A2DC0 zones, ai.md §2.3)
         let zone = crate::zones::zone_mult_of(self.track_id, self.backwards, s0);
-        let ang = ((max_l + max_r) * self.k_angle * zone).min(115.0);
+        // 0x40BA4F…0x40BAA8: `(max_l + max_r)·k·zone`, capped at 115, then `·1/3` — one register chain, stored once
+        let ang = ((f64::from(max_l) + f64::from(max_r)) * f64::from(self.k_angle) * f64::from(zone)).min(115.0);
         // the curve index is `fistp(ang · [0x5B2680])` (0x40BAA8…0x40BAB4), [0x5B2680] = 0.33333334
         // — rounded to nearest, not truncated: an angle of 13.6° reads f[24 + 5], not f[24 + 4]
-        let c3f = ang * f32::from_bits(0x3EAA_AAAB);
+        let c3f = (ang * f64::from(nfs_physics::x87::ONE_THIRD_F32)) as f32;
         let c3 = c3f.round_ties_even() as usize;
         let mut vt = self.data.bend_speed[c3.min(39)];
         // the car's own steering damage slows it through the bend: `vt /= 1 + 0x493960(car) · [0x5B267C]`
         // (0x40BACE…0x40BAEA, `[0x5B267C]` = 0.0066667 = 1/150, `[0x5B24A8]` = 1.0) — the steering
         // figure `(zone2 + zone0)·0.5`, not the body mean `ai.md` §3 called it
-        vt /= 1.0 + v.steering_damage() * f32::from_bits(0x3BDA_740E);
+        // (one chain: `vt / (dmg·k + 1)`, stored once at 0x40BAEA)
+        vt = (f64::from(vt) / (f64::from(v.steering_damage()) * f64::from(f32::from_bits(0x3BDA_740E)) + 1.0)) as f32;
         // surface factor (0x40BAF0…0x40BC5B): the table row is the body's surface `car+0x464`
         // (0x40BB1F / 0x40BBC2 — not a wheel's, which the port read until this audit), the column
         // the tyre class `carSpecs+0x1C0`; the dry table 0x5D0D50 or, on the wet autobahn, 0x5D0E4C.
@@ -501,7 +513,8 @@ impl AiDriver {
         vt *= row[class].clamp(lo, 1.0);
         // personal speed factor per bend class (slow > 20, medium 10..20, fast ≤ 10)
         self.update_speed_factor(c3f);
-        let mut vt = vt * self.speed_factor * wf;
+        // 0x40BF27…0x40BF36: `(speed_factor · vt) · wf` in the register, stored once
+        let mut vt = (f64::from(self.speed_factor) * f64::from(vt) * f64::from(wf)) as f32;
         // catch-up (0x40BF42…0x40BFC4, re-read 2026-09-26): an opponent that is **ahead** of the
         // human by **more** than the lap band, while the human's average pace is **over** 35, is
         // held back. Each test jumps past the multiply on `test ah,0x41 / jne`, i.e. when C0 or C3
@@ -552,9 +565,11 @@ impl AiDriver {
         // steering target: mean of four racing-line points N..N+3 slices ahead
         let s0 = race.slice;
         let sl0 = &table.slices[s0];
-        let wf = ((sl0.width_a + sl0.width_b) / self.wf_div).min(1.0);
-        let mut n = (self.k_steer * v.v_long()).abs() * 4.0 / 21.0;
-        n = if wf < 1.0 { (n * wf).max(2.0) } else { n.max(4.0) };
+        let wf = Self::width_factor(sl0, self.wf_div);
+        // 0x40C148…0x40C1A6: `|k·vz| · [0x5B26AC]` (the `f32` 4/21) in the register, `·wf` and at least 2 on a narrow road, at
+        // least 4 otherwise; the slow-car scale below joins the same chain, and `_ftol` (0x40C1D9) truncates it
+        let mut n = (f64::from(self.k_steer) * f64::from(v.v_long())).abs() * f64::from(f32::from_bits(0x3E43_0C31));
+        n = if wf < 1.0 { (n * f64::from(wf)).max(2.0) } else { n.max(4.0) };
         let speed = Self::speed_est(v);
         // **below** 16 m/s, not above (audit 2026-09-26): 0x40C1AC `fld [car+0x35C]`,
         // 0x40C1B2 `fcomp [0x5B26A8]` = 16.0, 0x40C1BA `test ah, 1` / 0x40C1BD `je 0x40C1D9` —
@@ -562,32 +577,54 @@ impl AiDriver {
         // more. So a slow car (after tick 0x380, 0x40C1BF `jle`) pulls its aim point in by
         // `speed/16`; a fast one keeps `N`
         if speed < 16.0 && tick > 0x380 {
-            n *= speed * 0.0625;
+            n *= f64::from(speed) * 0.0625;
         }
         let n = n as i32;
         let point = |s: usize| -> Vec3 {
             let sl = &table.slices[s];
             match line.and_then(|l| l.points.get(s)) {
-                Some(p) => Vec3::new(p[0], sl.centre.y + 1.0, p[1]),
-                None => sl.centre + Vec3::Y,
+                Some(p) => Vec3::new(p[0], sl.centre.y, p[1]),
+                None => sl.centre,
             }
         };
+        // 0x40C273…0x40C2C7: `T.x = line.x + T.x`, `T.y = (slice.y + T.y) + 1` (0x40C288…0x40C2A6, one register chain, one
+        // `fstp`), `T.z = line.z + T.z`, each stored to `f32`; then `T = 0.25·T` (0x532360)
         let mut target = Vec3::ZERO;
         for i in 0..4 {
-            target += point(table.add_graph(s0, n + i, self.link));
+            let p = point(table.add_graph(s0, n + i, self.link));
+            target.x += p.x;
+            target.y = ((f64::from(p.y) + f64::from(target.y)) + 1.0) as f32;
+            target.z += p.z;
         }
         target *= 0.25;
-        // avoidance (§10.2, CONFIRMED): racing cars stand off `t` metres from the centre of a car
-        // beside or shortly ahead; the car two ahead is processed first, the car directly ahead last
+        // **The avoidance block 0x40C2CC…0x40C5E8** (`ai.md` §10.2): the cars `0x5E8B88[j]` for `j = min(idx + 2, n − 1)` down to
+        // `idx + 1` (`ebx −= 4`, the car directly ahead last), skipping this car. The driven car is a racer (`car+0x52C & 1`, set for
+        // the human and every opponent by 0x40F160 — the only cars this routine runs for, its callers being 0x40CA39 and 0x49922D),
+        // so only the racer arm 0x40C49A…0x40C5D2 runs; the other arm 0x40C369…0x40C495 (the racing-line shift that reads the other
+        // car's slice lateral `+0x28` at 0x40C3E8) is for a car without bit 0, which never gets here. Every vector helper rounds to
+        // `f32` per component: `sub` 0x532330, `add` 0x532300, `scale` 0x532360, `normalize` 0x5328D0, `0x532970(a, s) = s·normalize(a)`.
         for &AheadCar { position: opos, v_long: ovlong, half_width: ohalf, .. } in ahead.iter().take(2).rev() {
-            let dir = (target - v.position).normalize_or_zero();
+            use nfs_physics::x87::{dot_x87, normalize_x87, wide};
+            // 0x40C313…0x40C35E: `d1 = o.pos − pos`, `dir = normalize(T − pos)` (T as this loop left it), `along = d1·dir` stored
             let d1 = opos - v.position;
-            let along = d1.dot(dir);
-            if along > -1.0 && (along < 11.0 || (along < 20.0 && v.v_long() - 3.0 > ovlong)) {
-                let sep = dir * along - d1;
-                let t = (along * 0.05 + 1.15).min(2.0) * (ohalf + half_width);
-                if sep.length() < t {
-                    target = opos + sep.normalize_or_zero() * t;
+            let dir = normalize_x87(target - v.position);
+            let along = dot_x87(d1, dir);
+            // 0x40C49A…0x40C4EB: `−1 < along` and (`along < 11`, or `along < 20` and `v_long − 3 > o.v_long` in the register)
+            if -1.0 < along && (along < 11.0 || (along < 20.0 && wide(v.v_long()) - 3.0 > wide(ovlong))) {
+                // 0x40C4F1…0x40C510: `sep = along·normalize(dir) − d1` (0x532970 normalises the unit `dir` again)
+                let sep = normalize_x87(dir) * along - d1;
+                // 0x40C51E…0x40C583: `k = along·0.05 + 1.15` in the register, `2` unless `2 > k` (`test ah, 0x41; je`), then
+                // `(o.hw + hw)·k` one `fstp`
+                let mut k = wide(along) * wide(0.05) + wide(1.15);
+                if !(2.0 > k) {
+                    k = 2.0;
+                }
+                let t = ((wide(ohalf) + wide(half_width)) * k) as f32;
+                // 0x40C588…0x40C598: `|sep|` (0x532B20, `sqrt(x² + y² + z²)` left in the register) `< t`
+                let (sx, sy, sz) = (wide(sep.x), wide(sep.y), wide(sep.z));
+                if (sx * sx + sy * sy + sz * sz).sqrt() < wide(t) {
+                    // 0x40C59A…0x40C5CA: `sep` normalised in place, then `t·normalize(sep)` (0x532970), `T = o.pos + that`
+                    target = opos + normalize_x87(normalize_x87(sep)) * t;
                 }
             }
         }
@@ -605,9 +642,11 @@ impl AiDriver {
             }
             RaceState::Racing => {}
         }
-        let dir = (target - v.position).normalize_or_zero();
+        // 0x40C865…0x40C8D0: `target − pos` (0x532330), normalised (0x5328D0), dotted with `car+0x364` (0x532910) and
+        // `·256` in the register, stored to `f32`, then `fistp` (round to nearest, ties to even) and clamped to ±126
+        let dir = nfs_physics::x87::normalize_x87(target - v.position);
         let right = v.orientation.row(0);
-        let steer = (dir.dot(right) * 256.0).round().clamp(-126.0, 126.0) as i32;
+        let steer = ((nfs_physics::x87::dot_x87_wide(dir, right) * 256.0) as f32).round_ties_even().clamp(-126.0, 126.0) as i32;
         self.dbg_n = n;
         self.dbg_dot = dir.dot(right);
         {

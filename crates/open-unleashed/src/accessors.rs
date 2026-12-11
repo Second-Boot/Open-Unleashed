@@ -153,7 +153,7 @@ impl App {
             // port's own `dealer_price` — and prints the result with 0x4DBF80's thousands commas.
             // `0x506250`'s first arm: `"CASH"` is `0x4DBF80(0x5012D0())` — the player's money
             // through the thousands formatter. `NFS5.ACCOUNTTHING` is its only consumer (§4.128).
-            "Tournament.Data" if modifier == "CASH" => with_thousands(career?.career.money as i64),
+            "Tournament.Data" if modifier == "CASH" => with_thousands(career?.career.money),
             "Tournament.Data" if modifier == "DEALERCARPRICE" => {
                 let c = self.career.as_ref()?;
                 let car = self.logo_car(Some("DealerCar.Car"), None)?;
@@ -233,11 +233,19 @@ impl App {
             //
             // *(Until 2026-09-27 the port drew English "ON"/"OFF", "FORWARD"/"REVERSE", the track's
             // file name and the bare lap count here.)* The host's race reaches a joiner as `0xBC`
-            // option records (`network.md` §11.6), which `App::net_sync_options` writes into the
-            // menu these fields read, so a joiner shows the host's track once it has been told.
+            // option records (`network.md` §11.6): 0x4B4B80 writes them into those globals only —
+            // never into the `Track1.*` / `Comms.Positional` accessors —, so on a machine that does
+            // not host the fields read the records heard (`NetPlay::options`), and the accessors
+            // (the menu) keep the machine's own selections (`lobby.md` §14, LOBBY-RACE-LEFT (2)).
+            // **APPROXIMATION** (only before the host's first record has come, which the admission's
+            // replay 0x48A390 sends at once): the globals hold what this machine's last launch dumped
+            // there; the port reads its own menu.
             "Comms.Data" => {
                 // once a session is open the lobby screens read from it, not from the browser
                 let session = self.net.session.as_ref();
+                // an option global as a machine that does not host has heard it (0x48F998 → 0x4B4B80)
+                use nfs_net::options::id as opt;
+                let heard = |id: u32| session.filter(|n| !n.has_authority()).and_then(|n| n.options.get(&id).copied());
                 let id = match modifier {
                     "GAMENAME" => {
                         return Some(match session {
@@ -253,27 +261,36 @@ impl App {
                             None => self.net.lobby.as_ref()?.my_address(),
                         });
                     }
-                    // the `0xBE` broadcast of §5.2, which `Comms.Positional` switches
+                    // the `0xBE` broadcast of §5.2: 0x50BFFA reads COMMSPOSITIONAL `[0x657408]` (id 0x14) — the global the heard
+                    // records (0x4B4B80) and the launch (0x4B4DA0) write, not the `Comms.Positional` accessor: after a host
+                    // migration a player keeps showing the mode it last heard until the new host changes its row (0x4BC240) or
+                    // launches
                     "POSITIONALUPDATES" => {
-                        let on = match session {
-                            Some(n) => n.positional,
-                            None => self.net.lobby.as_ref()?.positional,
+                        let on = match (heard(opt::COMMSPOSITIONAL), session) {
+                            (Some(v), _) => v != 0,
+                            (None, Some(n)) => n.positional,
+                            // TEST GLUE: no session (a `--layout joingame` still) — the screen needs one; the accessor
+                            (None, None) => {
+                                self.net.lobby.as_ref()?;
+                                self.net.comms_positional
+                            }
                         };
                         POSITIONAL_OPTIONS[usize::from(on)]
                     }
-                    "TRACKNAME" => {
-                        let t = menu?.track();
-                        self.fe.track_tables.tracks.iter().find(|r| r.file.eq_ignore_ascii_case(t))?.name_string_id + 0x28
-                    }
+                    "TRACKNAME" => self.net_track_record(heard(opt::TRACKLOCALEID0))?.name_string_id + 0x28,
                     "TRACKDIRECTION" => {
-                        let m = menu?;
-                        DIRECTION_OPTIONS[usize::from(m.backwards) + 2 * usize::from(m.mirror)]
+                        let row = match heard(opt::TRACKDIRECTION0) {
+                            Some(v) => v as usize & 3,
+                            None => menu.map(|m| usize::from(m.backwards) + 2 * usize::from(m.mirror))?,
+                        };
+                        DIRECTION_OPTIONS[row]
                     }
-                    "TRACKTRAFFIC" => TRAFFIC_OPTIONS[(menu?.traffic as usize).min(3)],
+                    "TRACKTRAFFIC" => TRAFFIC_OPTIONS[heard(opt::TRACKTRAFFIC0).map_or_else(|| menu.map(|m| m.traffic), Some)?.min(3) as usize],
                     "TRACKLAPS" => {
-                        let m = menu?;
-                        if m.circuits.iter().any(|c| c.eq_ignore_ascii_case(m.track())) {
-                            420 + m.laps.clamp(1, LAPS_MAX) - 1
+                        // 0x4FBF70(3, 0): the track record (see `net_track_record`), `trk+0x6E == 1` a circuit
+                        let t = self.net_track_record(heard(opt::TRACKLOCALEID0))?;
+                        if t.circuit {
+                            420 + heard(opt::TRACKLAPS0).map_or_else(|| menu.map(|m| m.laps.clamp(1, LAPS_MAX) - 1), Some)?.min(LAPS_MAX - 1)
                         } else {
                             299
                         }
@@ -287,11 +304,9 @@ impl App {
             // "positional"** — and 0x50BB1C then calls the setter (slot 11) with **1**, so the
             // screen opens on "positional". §4.106.
             "Comms.Positional" => {
-                // with no session yet the answer is the accessor's own starting index, 1
-                let on = match self.net.session.as_ref() {
-                    Some(n) => n.positional,
-                    None => self.net.lobby.as_ref().map_or(true, |l| l.positional),
-                };
+                // the accessor's own row (slot 10 0x4BC4B0, `[this+0x18]`): this machine's menu, never the room's mode
+                // (COMMSPOSITIONAL, which `Comms.Data(POSITIONALUPDATES)` shows) — `Network::comms_positional`
+                let on = self.net.comms_positional;
                 self.fe.strings.get(POSITIONAL_OPTIONS[usize::from(on)]).unwrap_or_default().to_string()
             }
             // this port has no modem, so the modem screen's fields are blank, which is what a
@@ -449,7 +464,7 @@ impl App {
             }
             "Parts.RepairShoppingList" if modifier == "TOTAL" => {
                 let c = career?;
-                let idx = c.car_sel.min(c.career.garage.len().saturating_sub(1));
+                let idx = garage_sel(c);
                 format!("{}", c.career.repair_total(&c.tables, idx, &self.fe.shop.repair))
             }
             // A `Parts.*` accessor with **no** modifier: `FEAccessorWatch::tick` asks vtable +0x10
@@ -464,14 +479,12 @@ impl App {
             // parts but the body and the spares that fit it, in 0x49C350's order
             // (`Career::install_list`). *(Until 2026-09-25 this was the first installed part.)*
             "Parts.AllParts" if modifier.is_empty() => {
-                let c = self.career.as_ref()?;
-                let idx = c.car_sel.min(c.career.garage.len().saturating_sub(1));
-                let car = c.tables.car(c.career.garage.get(idx)?.car_id)?;
+                let (car, _) = self.garage_car()?;
                 self.fe.strings.get(2550)?.replacen("%s", &car.display_name.to_string(), 1)
             }
             "Parts.InstallList" if modifier.is_empty() => {
                 let c = self.career.as_ref()?;
-                let idx = c.car_sel.min(c.career.garage.len().saturating_sub(1));
+                let idx = garage_sel(c);
                 let p = match c.career.install_list(&c.tables, idx).first()? {
                     nfs_game::shop::InstallRow::Fitted(id) => c.tables.parts.iter().find(|p| p.id == *id)?,
                     nfs_game::shop::InstallRow::Spare(i) => c.career.spare_part(&c.tables, *i)?.0,
@@ -491,7 +504,7 @@ impl App {
             // original's answer there is undefined; this port draws nothing.
             "Parts.InstallList" => {
                 let c = self.career.as_ref()?;
-                let idx = c.car_sel.min(c.career.garage.len().saturating_sub(1));
+                let idx = garage_sel(c);
                 let p = match c.career.install_list(&c.tables, idx).first()? {
                     nfs_game::shop::InstallRow::Fitted(id) => c.tables.parts.iter().find(|p| p.id == *id)?,
                     nfs_game::shop::InstallRow::Spare(i) => c.career.spare_part(&c.tables, *i)?.0,
@@ -558,14 +571,14 @@ impl App {
             "OwnedCars.Car" | "CARSETTINGS.CAR" => {
                 // the garage screens ask the same accessor for the car's money and damage figures
                 let c = career?;
-                let idx = c.car_sel.min(c.career.garage.len().saturating_sub(1));
+                let idx = garage_sel(c);
                 match c.career.garage.get(idx).and_then(|o| self.car_field(c, o, modifier)) {
                     Some(v) => v,
                     None => c
                         .career
                         .garage
                         .get(idx)
-                        .and_then(|o| c.tables.car(o.car_id))
+                        .and_then(|o| o.record(&c.tables))
                         .map(|e| e.display_name.to_string())
                         .unwrap_or_else(|| self.specs.name.to_string()),
                 }
@@ -585,7 +598,7 @@ impl App {
             }
             "UsedCar.Car" => {
                 let c = career?;
-                let e = c.tables.car(self.used_car()?.car_id)?;
+                let e = self.used_car()?.record(&c.tables)?;
                 if modifier == "SHORT" { e.family.to_string() } else { e.display_name.to_string() }
             }
             // the same five strings the drop-down lists — `SHORT` is the same jump table
@@ -607,8 +620,8 @@ impl App {
             "zMergedList.Car" | "PrizeCars.Car" => match menu {
                 _ if !matches!(modifier, "" | "SHORT") => return None,
                 // `(SHORT)` asks for the short form, which for a car is its family name
-                Some(m) if modifier == "SHORT" => (*m.car()?).family.to_string(),
-                Some(m) => (*m.car()?).display_name.to_string(),
+                Some(m) if modifier == "SHORT" => m.car()?.family.to_string(),
+                Some(m) => m.car()?.display_name.to_string(),
                 None => self.specs.name.to_string(),
             },
             // All seven colour combos count the same way — their row's number from 1, which is what
@@ -746,6 +759,19 @@ impl App {
 
     /// Every accessor outside the families above: the range and choice settings, the car-setup and
     /// repair rows, a few singles, and a list accessor's own caption.
+    /// 0x4FBF70(3, 0)'s track record for `Comms.Data`: with a heard `TRACKLOCALEID0` (a machine that does not host) the record whose
+    /// `+4` is that id, the first when none is (0x4FBFBC); otherwise the host's own `Track1.Track` (the menu's track).
+    fn net_track_record(&self, heard: Option<u32>) -> Option<&nfs_formats::career::TrackInfo> {
+        let tracks = &self.fe.track_tables.tracks;
+        match heard {
+            Some(id) => tracks.iter().find(|r| r.name_string_id == id).or_else(|| tracks.first()),
+            None => {
+                let t = self.fe.menu.as_ref()?.track();
+                tracks.iter().find(|r| r.file.eq_ignore_ascii_case(t))
+            }
+        }
+    }
+
     fn other_accessor(&self, base: &str, modifier: &str) -> Option<String> {
         let career = self.career.as_ref();
         Some(match base {
@@ -794,7 +820,7 @@ impl App {
             // (`FECar+0x6D0`, `RE/notes/layouts.md`); `set_accessor` writes them
             b if nfs_game::career::CAR_SETUP_NAMES.contains(&b) => {
                 let c = career?;
-                let idx = c.car_sel.min(c.career.garage.len().saturating_sub(1));
+                let idx = garage_sel(c);
                 let k = nfs_game::career::CAR_SETUP_NAMES
                     .iter()
                     .position(|n| *n == b)?;
@@ -807,7 +833,7 @@ impl App {
             // 0x518880 per installed part, summed by the QUICKFIX screen 0x50F110)
             b if b.starts_with("QUICKFIX.") => {
                 let c = career?;
-                let idx = c.car_sel.min(c.career.garage.len().saturating_sub(1));
+                let idx = garage_sel(c);
                 let kinds = quickfix_kinds(&b["QUICKFIX.".len()..])?;
                 with_thousands(c.career.repair_cost(&c.tables, idx, kinds))
             }

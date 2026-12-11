@@ -291,12 +291,27 @@ pub fn horn_volume(view: u16, distance: f32) -> i32 {
     if view == 0x0C { crate::ATTEN_VIEW_0C.at(distance) } else { crate::ATTEN_ENGINE.at(distance) }
 }
 
+/// The sound set `EngineAudio_load` 0x4ACC10 opens when the car's own is missing (`%ssd7a.viv`, 0x4ACEA0).
+pub const FALLBACK_SET: &str = "sd7a";
+
 impl EngineSound {
     /// `set` = the catalogue sound set (`sd7a`), `sim` = the `.sim` name whose `.spl` holds the
     /// per-car parameters. `sounds_dir` is `GameData/Sounds`.
     pub fn load(out: &AudioOutput, sounds_dir: &Path, set: &str, sim: &str) -> anyhow::Result<Self> {
         let _ = out;
-        let viv_path = nfs_formats::ci_file::find_file(sounds_dir, &format!("{set}.viv")).unwrap_or_else(|| sounds_dir.join(format!("{set}.viv")));
+        // 0x4ACE04…0x4ACEC2: `<set>.viv`, and when the record names a set that is not on disk
+        // (a mod car's own) **`sd7a.viv`** in its place (0x4ACEA0); only with neither is the
+        // engine left without sound (0x4ACEC2 `je 0x4AD4B0`). The loader then takes the archive's
+        // entries by their extension (`.bnk` 0x4ACF25, the layer files after it), which for a
+        // shipped archive are the opened set's own names.
+        let find = |s: &str| nfs_formats::ci_file::find_file(sounds_dir, &format!("{s}.viv"));
+        let (set, viv_path) = match find(set) {
+            Some(p) => (set, p),
+            None => {
+                tracing::warn!(set, "no such sound set; the engine takes sd7a as the original does (0x4ACEA0)");
+                (FALLBACK_SET, find(FALLBACK_SET).unwrap_or_else(|| sounds_dir.join(format!("{FALLBACK_SET}.viv"))))
+            }
+        };
         let data = std::fs::read(&viv_path).map_err(|e| anyhow::anyhow!("{}: {e}", viv_path.display()))?;
         let viv = Bigf::parse(&data)?;
         let bank_bytes = viv.get(&data, &format!("{set}.bnk")).ok_or_else(|| anyhow::anyhow!("{set}.bnk missing in {}", viv_path.display()))?;

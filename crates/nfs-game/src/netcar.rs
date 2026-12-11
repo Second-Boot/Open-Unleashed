@@ -95,7 +95,7 @@ pub fn stale_place(table: &SliceTable, b: &NetBlock, now: i32, car_slice: usize,
     let err = ((table.frac_exact(sb) + (along as f64 * 0.015625 * age as f64) / lap_m) - progress as f64) * lap_m;
     if err.abs() > PUT_ON_ROAD_METRES {
         // `fmul [0x5B49D4]`, `fstp` to `f32`, `fistp` (round to nearest even)
-        let d = ((err * f32::from_bits(0x3E2A_AAAB) as f64) as f32).round_ties_even() as i32;
+        let d = ((err * f64::from(nfs_physics::x87::ONE_SIXTH_F32)) as f32).round_ties_even() as i32;
         let s = table.add_graph(sb, (sign as i32) * d, None);
         return StalePlace::PutOnRoad { forward: raw_dir(s), along };
     }

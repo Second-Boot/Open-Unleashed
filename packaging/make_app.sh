@@ -9,8 +9,7 @@
 #                            combines with --with-data in any order
 #   make_app.sh --with-data  a self-contained <APP_ID>-WithData.app that also carries the data
 #                            the port reads (GameData, FEData, fe.txt) in
-#                            Contents/Resources/game, plus madtables.bin — the movie decoder's tables
-#                            extracted from nfs5.exe (the executable itself is NOT bundled). The assets are EA's: for your own machines only,
+#                            Contents/Resources/game (nfs5.exe is NOT bundled: nothing reads it). The assets are EA's: for your own machines only,
 #                            never publish or share this bundle.
 #
 # The game data is taken from $NFS5_GAME_PATH or ~/Games/NFS-Porsche-Unleashed/game_info/data and
@@ -66,7 +65,6 @@ if [ "$WITH_DATA" = 1 ]; then
   # files the port has no reader for at all: SourceSafe markers, Excel sheets, C headers and three
   # formats no crate parses (.dtx, .eng, .pfn)
   find "$DST" -type f \( -iname 'vssver.scc' -o -iname '*.xls' -o -iname '*.h' -o -iname '*.dtx' -o -iname '*.eng' -o -iname '*.pfn' \) -delete
-  cargo run -q --release -p nfs-formats --example extract_mad_tables -- "$SRC/nfs5.exe" "$DST/madtables.bin"
   [ -f "$SRC/fe.txt" ] && cp "$SRC/fe.txt" "$DST/"
   # the enhanced game's own front-end layouts (the "Улучшения" screen) —
   # read from <game root>/enhanced/layouts by nfs_game::enhanced::layouts_dir
@@ -79,9 +77,10 @@ if [ "$WITH_DATA" = 1 ]; then
   chmod -R u+w "$DST"
 else
   # the public build: the enhanced game's own front-end layouts (the "Улучшения" screen) go in the bundle's
-  # Resources/enhanced/layouts (nfs_game::enhanced::layouts_dir); never the HD texture pack (made from EA's textures)
+  # Resources/enhanced/layouts (nfs_game::enhanced::layouts_dir), E53's open font (new font and alignment) and its licence in
+  # Resources/enhanced/fonts; never the HD texture pack (made from EA's textures)
   mkdir -p "$APP/Contents/Resources/enhanced"
-  cp -R enhanced/layouts "$APP/Contents/Resources/enhanced/"
+  cp -R enhanced/layouts enhanced/fonts "$APP/Contents/Resources/enhanced/"
 fi
 # the version of the workspace (Cargo.toml [workspace.package])
 VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)

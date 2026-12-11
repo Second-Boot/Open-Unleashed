@@ -109,7 +109,12 @@ impl CareerTables {
             parts: career::parse_parts(&raw.prt).map_err(tbl("nfs5.prt"))?,
             personalities: career::parse_personalities(&read("nfs5.per")?).map_err(tbl("nfs5.per"))?,
             missions: career::parse_missions(&raw.fac).map_err(tbl("nfs5.fac"))?,
-            catalog: nfs_formats::fedata::parse_car_catalog(&raw.car).map_err(tbl("nfs5.car"))?,
+            catalog: {
+                let c = nfs_formats::fedata::parse_car_catalog(&raw.car).map_err(tbl("nfs5.car"))?;
+                // ENHANCEMENT E53 (open font): the car names are Windows-1252 whatever the string tables are
+                crate::text::register_latin1_names(c.iter().map(|e| e.display_name.clone()));
+                c
+            },
             package_count: package_count(&paths.car_model_dir()),
             strings,
             raw,
@@ -124,6 +129,14 @@ impl CareerTables {
     }
     pub fn car(&self, id: u16) -> Option<&CarCatalogEntry> {
         self.catalog.iter().find(|c| c.id == id)
+    }
+    /// **0x4F4360**, the catalogue lookup every car object made from an id goes through — the
+    /// prize cars (0x4EB931, 0x4EE1A0, `PrizeCars.Car` 0x50255F…), a Factory Driver mission's car
+    /// and prize (0x51AA93, 0x51A416…), the tournament opponents (0x4EBE17, 0x4EC1EE): a linear
+    /// scan on the record's first word that, for an id the catalogue lacks, answers **the first
+    /// record** (0x4F438E `mov eax, [esi]`). `None` only for an empty catalogue.
+    pub fn car_or_first(&self, id: u16) -> Option<&CarCatalogEntry> {
+        self.car(id).or_else(|| self.catalog.first())
     }
     /// Driver name for an `nfs5.per` id (tournament opponent records use ids 31..37).
     pub fn driver_name(&self, per_id: i16) -> String {
@@ -234,6 +247,33 @@ pub struct OwnedCar {
     /// `car+0x694` with `+0x692 = 1`: the standing offer for a listed car.
     #[serde(default)]
     pub offer: Option<u32>,
+    /// The FE car object a `.sav` held for this car, kept whole (`savegame.md` §4.7b). `None` for a
+    /// car the port built itself — its record is then the catalogue's by id, the same bytes
+    /// `FECar::init` 0x4EEBA0 copies at construction.
+    #[serde(skip)]
+    pub saved: Option<std::sync::Arc<SavedCarState>>,
+}
+
+/// **A car as Load 0x4EE6A0 left it** (`savegame.md` §4.7b). The loader `rep movsd`s the whole
+/// 0x758-byte image back (0x4EE76A), so the object carries **its own `nfs5.car` record** at `+4` —
+/// not a reference to the catalogue — and everything after reads that copy through 0x529FD0 (`lea
+/// eax, [ecx+4]`): the garage name (0x4F5C30, `car+6`), the race set-up 0x4EEDA0 (model `car+0x83`,
+/// sim `+0xB5`, family `+0x119`, sound set `+0x17D`, variant `+0x1C4`, needles `+0x2F4…`), the dials
+/// (0x4EBA82 → `+0x300…`), the value 0x4F8E50 (`+0x20C`, the curve), the stock parts 0x4EE9A0
+/// (`+0x3C0`), the parts shop (0x517D10, `+0x332`), the paint lists (0x4F0C60…). An add-on car of
+/// the original's mods is exactly such a record, edited in the profile under a donor's id; this
+/// keeps it, and [`OwnedCar::record`] hands it out wherever the original reads the object's copy.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedCarState {
+    /// The car as it was read: the image (instance dword, record, career fields and the padding
+    /// bytes between them) and both part lists in file order.
+    pub car: nfs_formats::sav::SavedCar,
+    /// The record at `car+4`, parsed.
+    pub record: CarCatalogEntry,
+    /// What the port read out of `car` (`save::owned_from_image`), so a save writes only the
+    /// fields the career has changed since and leaves every other byte as loaded — the original
+    /// writes its object back with the same flat copy (Save 0x4EE8D0, 0x4EE8E4).
+    pub base: Box<OwnedCar>,
 }
 
 /// A garage car's interior, stripes and package, as list indices into its `nfs5.car` record — the
@@ -309,7 +349,15 @@ impl OwnedCar {
     }
 
     pub fn new(car_id: u16, paint_set: u8, purchase_price: u32) -> Self {
-        Self { car_id, paint_set, trim: Trim::default(), custom: [None; 4], parts: Vec::new(), stock: Vec::new(), mileage: 0, wins: 0, damage_pct: 0.0, damage: [0.0; 10], part_state: Vec::new(), setup: CAR_SETUP_DEFAULT, setup_backup: CAR_SETUP_DEFAULT, purchase_price, asking_price: None, offer: None }
+        Self { car_id, paint_set, trim: Trim::default(), custom: [None; 4], parts: Vec::new(), stock: Vec::new(), mileage: 0, wins: 0, damage_pct: 0.0, damage: [0.0; 10], part_state: Vec::new(), setup: CAR_SETUP_DEFAULT, setup_backup: CAR_SETUP_DEFAULT, purchase_price, asking_price: None, offer: None, saved: None }
+    }
+
+    /// **The car's own `nfs5.car` record** — what 0x529FD0 (`lea eax, [ecx+4]`) hands every reader of
+    /// an FE car object: the copy a loaded car carries ([`SavedCarState`], Load 0x4EE6A0), else the
+    /// catalogue's record of `car_id` (the bytes `FECar::init` 0x4EEBA0 copied when the car was
+    /// made). `None` only for a port-built car whose id the catalogue lacks.
+    pub fn record<'a>(&'a self, tables: &'a CareerTables) -> Option<&'a CarCatalogEntry> {
+        self.saved.as_ref().map(|s| &s.record).or_else(|| tables.car(self.car_id))
     }
 
     /// The four colours as `FECar+0x674…+0x680` hold them — exterior, interior, stripe 1,
@@ -347,8 +395,9 @@ impl OwnedCar {
         self.stock.clear();
         self.parts.clear();
         self.part_state.clear();
-        let Some(record) = tables.car(self.car_id) else { return };
-        let stock: Vec<&Part> = record.stock_parts.iter().filter_map(|id| tables.parts.iter().find(|p| p.id == *id)).collect();
+        // `FECar+0x3C0` / `+0x3C2`: the object's own record (0x4EEA37)
+        let Some(stock_ids) = self.record(tables).map(|r| r.stock_parts.clone()) else { return };
+        let stock: Vec<&Part> = stock_ids.iter().filter_map(|id| tables.parts.iter().find(|p| p.id == *id)).collect();
         self.stock = stock.iter().map(|p| (p.id, p.state as f32)).collect();
         let mut fitted = stock;
         for i in 0..fitted.len() {
@@ -389,11 +438,17 @@ impl OwnedCar {
     /// an already-sorted `parts`, matching 0x4F8590's own precondition.) A car that already has a
     /// stock list is left alone.
     pub fn adopt_implicit_stock(&mut self, tables: &CareerTables) {
+        // the object's own record, as 0x4EE9A0 reads it (`FECar+0x3C0`)
+        let Some(stock_ids) = self.record(tables).map(|r| r.stock_parts.clone()) else { return };
+        self.adopt_implicit_stock_from(tables, &stock_ids);
+    }
+
+    /// [`Self::adopt_implicit_stock`] with the record's stock list `+0x3BC` given.
+    pub fn adopt_implicit_stock_from(&mut self, tables: &CareerTables, stock_ids: &[i16]) {
         if !self.stock.is_empty() {
             return;
         }
-        let Some(record) = tables.car(self.car_id) else { return };
-        let stock: Vec<&Part> = record.stock_parts.iter().filter_map(|id| tables.parts.iter().find(|p| p.id == *id)).collect();
+        let stock: Vec<&Part> = stock_ids.iter().filter_map(|id| tables.parts.iter().find(|p| p.id == *id)).collect();
         let installed: Vec<&Part> = self.parts.iter().filter_map(|id| tables.parts.iter().find(|p| p.id == *id)).collect();
         let open: Vec<&Part> = stock.iter().copied().filter(|s| !installed.iter().any(|p| p.kind_name == s.kind_name && p.kind == s.kind)).collect();
         for p in open {
@@ -888,6 +943,14 @@ pub struct Career {
     /// never cleared: 0 (no record) until the process races its first mission.
     #[serde(skip)]
     pub last_mission: Option<usize>,
+    /// The eligible-car list of each tournament record **as the profile carries it**, by
+    /// tournament id: `Tournament`'s loader 0x5029F0 copies the saved table back whole into
+    /// `[0x691E68]` and points `[0x691E58]` at it (0x502AC0), and the check 0x504A70 reads the
+    /// list `+0x30` (count `+0xDA`) of the record there. A mod profile edits these lists (the 928
+    /// mod names its own ids 224…239 in every record it touches). Empty for a career not loaded
+    /// from a file, which reads the shipped `nfs5.trn` lists, as the blank career does.
+    #[serde(skip)]
+    pub saved_eligible: BTreeMap<i16, Vec<i16>>,
     /// The used-car market — the vector at `[0x691B88]`, which the original saves as its
     /// `UsedCarMarket` module (`savegame.md` §4.4). The player's own listings stay in the garage
     /// with an `asking_price`; these are the cars the game generates.
@@ -929,7 +992,7 @@ fn default_year() -> u16 {
 
 impl Default for Career {
     fn default() -> Self {
-        Self { version: SAVE_VERSION, era: Era::Classic, year: 1950, money: STARTING_MONEY, garage: Vec::new(), tournaments: BTreeMap::new(), evolution_complete: false, missions: Vec::new(), prize_taken: Vec::new(), mission_stats: Vec::new(), last_mission: None, market: Vec::new(), spares: Vec::new(), seen_evolution_intro: false, seen_factory_welcome: false, seen_first_mission: false, custom_colours: [0; 8] }
+        Self { version: SAVE_VERSION, era: Era::Classic, year: 1950, money: STARTING_MONEY, garage: Vec::new(), tournaments: BTreeMap::new(), evolution_complete: false, missions: Vec::new(), prize_taken: Vec::new(), mission_stats: Vec::new(), last_mission: None, saved_eligible: BTreeMap::new(), market: Vec::new(), spares: Vec::new(), seen_evolution_intro: false, seen_factory_welcome: false, seen_first_mission: false, custom_colours: [0; 8] }
     }
 }
 
@@ -1057,18 +1120,29 @@ impl Career {
         self.garage
             .iter()
             .enumerate()
-            .filter(|(_, o)| !evolution || tables.car(o.car_id).is_none_or(|c| c.year as i16 as i32 <= i32::from(self.year)))
+            .filter(|(_, o)| !evolution || o.record(tables).is_none_or(|c| c.year as i16 as i32 <= i32::from(self.year)))
             .map(|(i, _)| i)
             .collect()
     }
 
+    /// The ids tournament `t` admits — **0x504A70**: the list `+0x30` (count `+0xDA`) of the
+    /// tournament's record in the live table `[0x691E58]`, the profile's own once one is loaded
+    /// ([`Career::saved_eligible`]), else the shipped `nfs5.trn`'s.
+    pub fn eligible_ids<'a>(&'a self, t: &'a Tournament) -> &'a [i16] {
+        self.saved_eligible.get(&t.id).map_or(&t.eligible_cars, |v| v)
+    }
+
+    /// The garage cars 0x504A70 lets into `t`: the car object's record's id (`word [rec]`,
+    /// 0x4D5A21) found in the list — a mod car under a donor's id enters what the donor enters,
+    /// one under an id of its own what the profile's table names it in.
     pub fn eligible_garage(&self, t: &Tournament) -> Vec<usize> {
-        self.garage.iter().enumerate().filter(|(_, c)| t.eligible_cars.contains(&(c.car_id as i16))).map(|(i, _)| i).collect()
+        let ids = self.eligible_ids(t);
+        self.garage.iter().enumerate().filter(|(_, c)| ids.contains(&(c.car_id as i16))).map(|(i, _)| i).collect()
     }
 
     /// Catalogue cars eligible for `t` that the dealer lists this year (0x4F4240).
     pub fn eligible_catalog<'a>(&self, tables: &'a CareerTables, t: &Tournament) -> Vec<&'a CarCatalogEntry> {
-        t.eligible_cars.iter().filter_map(|id| tables.car(*id as u16)).filter(|c| !c.sim.is_empty() && self.dealer_lists(c)).collect()
+        self.eligible_ids(t).iter().filter_map(|id| tables.car(*id as u16)).filter(|c| !c.sim.is_empty() && self.dealer_lists(c)).collect()
     }
 
     /// Dealer availability — the test 0x4F3E40 puts every record through before it pushes it onto
@@ -1117,7 +1191,7 @@ impl Career {
     /// is 0x4F1D40 on the two FE cars' records (`+4`): era `+0x1B0`, then class `+0x1AC`, then
     /// first year `+0x1F8`, each ascending. A prize car (0x502270) is appended unsorted.
     pub fn sort_garage(&mut self, tables: &CareerTables) {
-        let key = |c: &OwnedCar| tables.car(c.car_id).map(|e| (e.era_string_id as i32, e.class_string_id as i32, e.year as i16));
+        let key = |c: &OwnedCar| c.record(tables).map(|e| (e.era_string_id as i32, e.class_string_id as i32, e.year as i16));
         for i in 0..self.garage.len() {
             for j in i + 1..self.garage.len() {
                 if key(&self.garage[j]) < key(&self.garage[i]) {
@@ -1154,7 +1228,8 @@ impl Career {
     /// stock part in its slot cancels out, a damaged one lowers the value and an upgrade adds its
     /// resale over the stock part's. (history: `game-history.md` §17.8)
     pub fn value_of(&self, tables: &CareerTables, owned: &OwnedCar) -> Option<i64> {
-        let car = tables.car(owned.car_id)?;
+        // the object's own record: price `FECar+0x20C`, the curve below it (0x4F8E60…0x4F8E66)
+        let car = owned.record(tables)?;
         let installed: i64 = owned
             .parts
             .iter()
@@ -1591,7 +1666,7 @@ impl Career {
             if value <= 0 {
                 return None;
             }
-            let model_year = tables.car(car.car_id).map(|c| c.year).unwrap_or(year);
+            let model_year = car.record(tables).map(|c| c.year).unwrap_or(year);
             let age = year as i64 - model_year as i64;
             let ratio = ((value - ask) as f64 * 100.0 / value as f64) as i64;
             let score = ratio - car.damage_pct as i64 + 100 + mileage_score(age, car.mileage) + (car.wins / 5) as i64;
@@ -1679,7 +1754,7 @@ impl Career {
     /// into the inventory. (history: `game-history.md` §17.15)
     pub fn buy_part(&mut self, tables: &CareerTables, idx: usize, part_id: i16) -> Result<(), CareerError> {
         let part = tables.parts.iter().find(|p| p.id == part_id).ok_or(CareerError::UnknownPart { id: part_id })?;
-        let car = self.garage.get(idx).and_then(|c| tables.car(c.car_id)).ok_or(CareerError::UnknownCar { id: 0 })?;
+        let car = self.garage.get(idx).and_then(|c| c.record(tables)).ok_or(CareerError::UnknownCar { id: 0 })?;
         if part_family(car) != Some(part.family.as_str()) {
             return Err(CareerError::PartMismatch { id: part_id });
         }
@@ -1998,7 +2073,10 @@ impl Career {
     /// nothing else is filed, won or lost — no money, no km / win (the type-4 arm 0x4EDFE6), no
     /// tournament state, no era flag. Returns (won, prize car id). (history: `game-history.md` §17.17)
     pub fn record_finale(&mut self, tables: &CareerTables, order: &[usize]) -> Option<(bool, u16)> {
-        let prize = self.finale_tournament(tables)?.prize_car;
+        // the car object is made from 0x4F4360's record, the first one for an unknown id (an
+        // empty catalogue, which the game never has, keeps the id)
+        let id = self.finale_tournament(tables)?.prize_car;
+        let prize = tables.car_or_first(id).map_or(id, |c| c.id);
         let won = order.first() == Some(&0);
         if won {
             self.garage.push(OwnedCar::construct(tables, prize, 0, 0));
@@ -2075,7 +2153,8 @@ impl Career {
     /// in this process (`[0x69C8F0]` still 0).
     pub fn accept_promotion(&mut self, tables: &CareerTables) -> Option<u16> {
         let r = self.last_mission?;
-        let car = tables.missions.get(r)?.prize_car as u16;
+        let id = tables.missions.get(r)?.prize_car as u16;
+        let car = tables.car_or_first(id).map_or(id, |c| c.id);
         self.garage.push(OwnedCar::construct(tables, car, 0, 0));
         if self.prize_taken.len() < tables.missions.len() {
             self.prize_taken.resize(tables.missions.len(), false);
@@ -2443,6 +2522,29 @@ mod tests {
             opponents: vec![],
             events: (0..events).map(|_| TournamentEvent { track_id: 8, laps: 1, backwards: false, direction_flag: 0, prize: [1000, 800, 600, 400, 200, 0, 0, 0], bonus: 400, difficulty: 0.5 }).collect(),
         }
+    }
+
+    /// 0x504A70 reads the profile's table once one is loaded, the shipped list otherwise.
+    #[test]
+    fn eligibility_reads_the_saved_table_first() {
+        let t = tournament(3, 1, false);
+        let mut c = Career::default();
+        assert_eq!(c.eligible_ids(&t), &[76]);
+        c.saved_eligible.insert(3, vec![76, 224]);
+        assert_eq!(c.eligible_ids(&t), &[76, 224]);
+    }
+
+    /// 0x4F4360: an id the catalogue lacks answers its first record (0x4F438E).
+    #[test]
+    fn an_unknown_car_id_answers_the_first_record() {
+        let mut tables = CareerTables { raw: Default::default(), tracks: vec![], tournaments: vec![], parts: vec![], personalities: vec![], missions: vec![], strings: Default::default(), catalog: vec![], package_count: 0 };
+        assert!(tables.car_or_first(5).is_none());
+        let mut raw = vec![0u8; 2 * nfs_formats::fedata::CAR_RECORD_SIZE];
+        raw[0..2].copy_from_slice(&10u16.to_le_bytes());
+        raw[nfs_formats::fedata::CAR_RECORD_SIZE..][..2].copy_from_slice(&20u16.to_le_bytes());
+        tables.catalog = nfs_formats::fedata::parse_car_catalog(&raw).unwrap();
+        assert_eq!(tables.car_or_first(20).map(|c| c.id), Some(20));
+        assert_eq!(tables.car_or_first(999).map(|c| c.id), Some(10));
     }
 
     /// A visible record of `era` nobody has completed: 0x504800 takes an era with no visible
@@ -2816,7 +2918,7 @@ mod tests {
         c.tournaments.entry(4).or_default().events.push(r);
         c.forfeit(4);
         assert!(c.state(4).events.is_empty());
-        c.garage.push(OwnedCar { car_id: 76, paint_set: 0, trim: Trim::default(), custom: [None; 4], parts: vec![], stock: vec![], mileage: 0, wins: 0, damage_pct: 0.0, damage: [0.0; 10], part_state: Vec::new(), setup: CAR_SETUP_DEFAULT, setup_backup: CAR_SETUP_DEFAULT, purchase_price: 0, asking_price: Some(9_000), offer: Some(8_000) });
+        c.garage.push(OwnedCar { car_id: 76, paint_set: 0, trim: Trim::default(), custom: [None; 4], parts: vec![], stock: vec![], mileage: 0, wins: 0, damage_pct: 0.0, damage: [0.0; 10], part_state: Vec::new(), setup: CAR_SETUP_DEFAULT, setup_backup: CAR_SETUP_DEFAULT, purchase_price: 0, asking_price: Some(9_000), offer: Some(8_000), saved: None });
         assert_eq!(c.pending_offer(), Some(0));
         c.decline_offer(0);
         assert_eq!(c.pending_offer(), None);
@@ -3261,7 +3363,7 @@ mod tests {
     #[test]
     fn a_legacy_json_career_reads_back() {
         let mut c = Career::default();
-        c.garage.push(OwnedCar { car_id: 76, paint_set: 2, trim: Trim::default(), custom: [None; 4], parts: vec![13], stock: vec![], mileage: 3000, wins: 1, damage_pct: 0.0, damage: [0.0; 10], part_state: Vec::new(), setup: CAR_SETUP_DEFAULT, setup_backup: CAR_SETUP_DEFAULT, purchase_price: 11_000, asking_price: Some(9_000), offer: None });
+        c.garage.push(OwnedCar { car_id: 76, paint_set: 2, trim: Trim::default(), custom: [None; 4], parts: vec![13], stock: vec![], mileage: 3000, wins: 1, damage_pct: 0.0, damage: [0.0; 10], part_state: Vec::new(), setup: CAR_SETUP_DEFAULT, setup_backup: CAR_SETUP_DEFAULT, purchase_price: 11_000, asking_price: Some(9_000), offer: None, saved: None });
         c.tournaments.insert(9, TournamentState { entered: true, ..Default::default() });
         let mut v = serde_json::to_value(&c).unwrap();
         v["promotions_accepted"] = serde_json::json!([1, 2]);
@@ -3492,7 +3594,7 @@ mod tests {
     }
 
     fn setup_car() -> OwnedCar {
-        OwnedCar { car_id: 76, paint_set: 0, trim: Trim::default(), custom: [None; 4], parts: vec![], stock: vec![], mileage: 0, wins: 0, damage_pct: 0.0, damage: [0.0; 10], part_state: Vec::new(), setup: CAR_SETUP_DEFAULT, setup_backup: CAR_SETUP_DEFAULT, purchase_price: 0, asking_price: None, offer: None }
+        OwnedCar { car_id: 76, paint_set: 0, trim: Trim::default(), custom: [None; 4], parts: vec![], stock: vec![], mileage: 0, wins: 0, damage_pct: 0.0, damage: [0.0; 10], part_state: Vec::new(), setup: CAR_SETUP_DEFAULT, setup_backup: CAR_SETUP_DEFAULT, purchase_price: 0, asking_price: None, offer: None, saved: None }
     }
 
     #[test]

@@ -230,7 +230,8 @@ mod tests {
             ("temporal pass".into(), crate::temporal::pass_source()),
             ("gamma".into(), crate::gpu::gamma_source()),
             ("near mask".into(), crate::gpu::near_mask_source()),
-            ("refl dist".into(), crate::gpu::refl_dist_source(0.3, 3000.0)),
+            ("refl dist".into(), crate::gpu::refl_dist_source(0.3, 3000.0, false)),
+            ("refl dist packed".into(), crate::gpu::refl_dist_source(0.3, 3000.0, true)),
         ];
         // ENHANCEMENT E49 (PERF, E8-FUSE): the face resolve pass's variants
         for (two, dist) in [(false, false), (true, false), (false, true), (true, true)] {

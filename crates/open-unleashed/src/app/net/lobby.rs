@@ -29,8 +29,7 @@ impl App {
         let name = if m.car_garage { format!("{} *", car.display_name) } else { car.display_name.clone() };
         let rgb = Self::menu_custom_paint(m, car)
             .map(|p| p.exterior)
-            .or_else(|| car.paint_sets.get(m.paint_idx % car.paint_sets.len().max(1)).map(|p| p.colours[0]))
-            .unwrap_or([0xD4, 0x10, 0x10]);
+            .unwrap_or_else(|| nfs_assets::car::exterior_paint(car, m.paint_idx));
         let colour = 0xFF00_0000 | (u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2]);
         let bytes = name.chars().map(|c| if (c as u32) < 256 { c as u8 } else { b'?' }).collect();
         Some((i32::from(car.id), bytes, colour))
@@ -56,7 +55,7 @@ impl App {
         // 0x4EEEB5 / 0x4EEEC6: the `evenstvn` code (cheat bit 3) replaces the spec names
         let cheat = self.cheat_bits & CHEAT_993 != 0;
         // the paint the race puts on it (`start_race`): the custom colour, else the set whose exterior it is
-        let rgb = entry.paint_sets.get(m.paint_idx % entry.paint_sets.len().max(1)).map(|p| p.colours[0]).unwrap_or([0xD4, 0x10, 0x10]);
+        let rgb = nfs_assets::car::exterior_paint(entry, m.paint_idx);
         let paint = Self::menu_custom_paint(m, entry).unwrap_or_else(|| Paint::matching(entry, rgb));
         let dword = |c: [u8; 3]| 0xFF00_0000 | (u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]);
         let garage = if m.car_garage { self.garage_car().map(|(_, o)| o) } else { None };
@@ -106,23 +105,93 @@ impl App {
         })
     }
 
-    /// `festrings` 814 — "%s picked %s. You need to download this car" — for the first player
-    /// whose car is not here (0x50A433…0x50A48F; the car name is 0x4F4360(id)+2, the first record
-    /// when the id is unknown).
+    /// **0x4F4450** on this install: the car `id` is on the racing list `[0x6919F0]` — a kind-0
+    /// `nfs5.car` record whose `GameData/CarModel/<record+0x7F>.crp` is on disk (0x4F3E40's
+    /// build, 0x4F40D1…0x4F4116). A profile's own car record never goes on it (`savegame.md`
+    /// §4.7b): a mod car saved under an id the catalogue lacks is "not here" on every machine.
+    pub(crate) fn fe_racing_list_has(&self, catalog: &[nfs_formats::fedata::CarCatalogEntry], id: i32) -> bool {
+        let dir = self.paths.car_model_dir();
+        nfs_game::opponents::racing_list_has(catalog, id, |m| nfs_assets::GamePaths::find_file(&dir, &format!("{m}.crp")).is_some())
+    }
+
+    /// `festrings` 814 — "%s selected the %s. You will need to download this car to Race."
+    /// (`IDS_MCARNOTAVAILABLE`) — for the first room player whose `.CAR` (`[id·0x580 + 0x658600]`)
+    /// is `> 0` and fails 0x4F4450 (0x50A370…0x50A394, the same walk at 0x50A6A8…0x50A6D0,
+    /// 0x50D0C5…0x50D0E9 and 0x4D58AC…0x4D58D0): the player's name and **0x4F4360(id)+2**, the
+    /// catalogue record of the id or the first record when there is none (0x50A430…0x50A446),
+    /// raised as a one-button `FEDialogOneItemSelfDeleting` (0x5135B0, slot 13).
     fn net_missing_car_notice(&mut self) -> bool {
         let Some(n) = self.net.session.as_ref() else { return false };
         let catalog = self.fe_car_catalog();
         let missing = n.room.players.iter().find_map(|p| {
             let c = usize::try_from(p.id).ok().and_then(|i| n.slots.slot.get(i))?.car_id;
-            (c > 0 && !catalog.iter().any(|e| i32::from(e.id) == c)).then(|| (p.name.clone(), c))
+            (c > 0 && !self.fe_racing_list_has(&catalog, c)).then(|| (p.name.clone(), c))
         });
-        let Some((name, _)) = missing else { return false };
+        let Some((name, id)) = missing else { return false };
         let who: String = name.iter().map(|&b| nfs_formats::locale::cp1252(b)).collect();
-        let car = catalog.first().map(|e| e.display_name.clone()).unwrap_or_default();
-        let fmt = self.fe.strings.get(814).unwrap_or_default().to_string();
-        let text = nfs_net::room::format(&fmt, &[&who, &car]);
-        self.fe_raise_dialog_text(nfs_game::dialog::DialogKind::One, text, [0, 0], DialogFor::Notice);
+        let car = nfs_game::opponents::catalog_name_or_first(&catalog, id);
+        tracing::info!(target: "netplay", who, id, "a room player's car is not on this install's racing list (0x4F4450): notice 814");
+        self.fe_raise_notice_with(IDS_MCARNOTAVAILABLE, &[&who, &car]);
         true
+    }
+
+    /// **The start check 0x4D5730's car tests** (its first argument, the replay flag `[0x699FC9]`,
+    /// clear — 0x4D577D): by `Game.GameType`,
+    ///
+    /// * **3**, a network race (0x4D57CB → 0x4D587F): with the link up (`[0x628C70]`, `net+8`,
+    ///   `+0xBF == 0`, 0x4D587F…0x4D5897) every room player's car through 0x4F4450 — the first one
+    ///   missing raises **814** and the launch does not run (0x4D5982…0x4D59E7);
+    /// * **4, 6…11** skip it (0x4D578C…0x4D57C5);
+    /// * **anything else** — the quick race 0, the knockouts 1 / 2, the tournament test drive 5 —
+    ///   tests `zMergedList.Car`'s record (slot 0x90, its word `+0`, 0x4D57E2…0x4D5808): not on the
+    ///   racing list → one-button **825** "You selected the %s. You will need to download this car
+    ///   to Race." over 0x4F4360(id)+2 (`IDS_SCARNOTAVAILABLE`, 0x4D5818…0x4D5864) and no launch.
+    ///
+    /// * **4, 5** go on to the tournament tests (0x4D59EA / 0x4D59F3, type 5 after its 825):
+    ///   `start_check_test_drive` for 5; type 4's are `CareerUi::start_selected_event`'s.
+    ///
+    /// Answers whether the launch goes on. Type 5 does not come here: the port's `TESTDRIVE`
+    /// (`start_test_drive`) runs its own check, `start_check_test_drive`. Types 0 / 1 / 2 have
+    /// no other test (0x4D59EA → 0x4D5AA3 → 0x4D58E3 → 0x4D58FB → the launch 0x4D5B53).
+    pub(crate) fn start_check_cars(&mut self) -> bool {
+        match self.fe.game_type {
+            game_type::NETWORK => {
+                if self.net.session.as_ref().is_some_and(|n| n.established()) && self.net_missing_car_notice() {
+                    tracing::info!(target: "netplay", "start check 0x4D5730: a room player's car is missing - no launch");
+                    return false;
+                }
+                true
+            }
+            game_type::TOURNAMENT | game_type::DEALER_TEST_DRIVE..=game_type::FINALE_TEST_DRIVE => true,
+            _ => {
+                if self.fe.menu.is_none() {
+                    return true;
+                }
+                let Some(id) = self.logo_car(Some("zMergedList.Car"), None).map(|c| c.id) else { return true };
+                self.start_check_825(id)
+            }
+        }
+    }
+
+    /// 0x4D5730's **825** arm (0x4D57E2…0x4D586D) for the car record `id`: on the racing list
+    /// (0x4F4450) → true; else the one-button **825** `IDS_SCARNOTAVAILABLE` over
+    /// 0x4F4360(id)+2 and false (no launch).
+    pub(crate) fn start_check_825(&mut self, id: u16) -> bool {
+        let catalog = self.fe_car_catalog();
+        if self.fe_racing_list_has(&catalog, i32::from(id)) {
+            return true;
+        }
+        let car = nfs_game::opponents::catalog_name_or_first(&catalog, i32::from(id));
+        tracing::info!(id, "start check 0x4D5730: the car is not on the racing list (0x4F4450) - notice 825, no launch");
+        self.fe_raise_notice_with(IDS_SCARNOTAVAILABLE, &[&car]);
+        false
+    }
+
+    /// A one-button notice (`FEDialogOneItemSelfDeleting`, 0x5135B0) whose `FEStrings[id]` is a `%s` format filled with `args`.
+    fn fe_raise_notice_with(&mut self, id: u32, args: &[&str]) {
+        let fmt = self.fe.strings.get(id).unwrap_or_default().to_string();
+        let text = nfs_net::room::format(&fmt, args);
+        self.fe_raise_dialog_text(nfs_game::dialog::DialogKind::One, text, [0, 0], DialogFor::Notice);
     }
 
     fn on_lobby_screen(&self) -> bool {
@@ -249,10 +318,8 @@ impl App {
             return true;
         };
         let mut ready = self.net.session.as_ref().is_some_and(|n| n.slots.slot[me].ready);
-        if !host {
-            if let Some(n) = self.net.session.as_mut() {
-                n.send_slot_records(&[slots::ready_record(me as u32, false)]);
-            }
+        if !host && let Some(n) = self.net.session.as_mut() {
+            n.send_slot_records(&[slots::ready_record(me as u32, false)]);
         }
         let Some(n) = self.net.session.as_mut() else { return true };
         n.request_start();
@@ -380,7 +447,12 @@ impl App {
             .into_iter()
             .enumerate()
             .map(|(i, (name, id))| {
-                if !n.established() {
+                // 0x4BBEC4…0x4BBEF3: no row is drawn unless the link is up (`net+8`, `+0xBF == 0`, `+0xBE`) **and this machine
+                // has a player id in a room** (`net+0xDC ≥ 0`, `jl` at 0x4BBEF3). A lobby member whose JOIN is still pending
+                // (`joingame` opened at once by 0x50B6A0, the server's admission not come, or never coming for a game that closed
+                // in between, `lobby.md` G7) sees an empty list - not the lobby's players, not even the "empty" rows (seen live,
+                // REFERENCE-2026-12-09-LOBBY-L6.md)
+                if !n.established() || n.my_player_id() < 0 {
                     return ListRow::Columns(Vec::new());
                 }
                 let mut cells = vec![cell(NAMEPOS, -4.0, format!("{}", i + 1), Some(1)), cell(NAMEPOS, 4.0, name, Some(0))];
@@ -520,6 +592,9 @@ impl App {
                 self.signon_connect();
             }
             _ => {
+                // 0x51099F: the hand-off and the front end's exit (0x4D56E0, 0x4D2DE0); the page opens after
+                // the loop (0x4D2F1A)
+                self.fe_quit_handoff();
                 let url = netplay::REGISTER_URL;
                 tracing::info!(url, "REGISTERUSER (0x510990): the front end exits and the registration page is opened (0x4A5EA0)");
                 if !NO_FOCUS.load(std::sync::atomic::Ordering::Relaxed) {
@@ -551,8 +626,14 @@ impl App {
     /// | 10 | 0x336 | 822 |
     /// | 11 | 0x334 | 820 |
     ///
-    /// Each error state then tears the session down (0x48E9C0) and the screen goes back (the
-    /// screen's slot 0xB4, or 0x4D23F0(0)) — here the dialog's answer does both (`DialogFor::NetFail`).
+    /// The jump table 0x50997C (states 4…12): **4, 6, 7** (0x5097FE / 0x50981E / 0x50975D) raise the notice and tear the session
+    /// down (0x509847 → 0x48E9C0) — the screen stays; **9, 10, 11** (0x50962F / 0x5096AE / 0x5096EE) raise it, put the state
+    /// back to `0xE` when a game request is pending (`net+0xC6`, 0x5096E1 / 0x509721) and tear down otherwise, then **go back
+    /// in the same tick** (the screen's slot 0xB4, 0x50968B…0x5096A3 / 0x509733…0x509747, or 0x4D23F0(0) without one);
+    /// **12** (0x509653) raises 830, tears down and goes back the same way. The notice's button (0x513440) only takes it
+    /// down (`DialogFor::NetFail`). Live (REFERENCE-2026-12-08-LOBBY-ORIG): an ejected original sent its `0xBA` 14 ms after
+    /// the `0xC6 9` with 818 still up over `udpip`; an idle kick (`0xC6 0xC`) on `serverlist` showed 830 over the main menu;
+    /// 819 on `accountlogin` left the screen there after its OK.
     pub(crate) fn comm_tick(&mut self) {
         use nfs_net::room::comm_state as cs;
         self.signon_tick();
@@ -595,18 +676,28 @@ impl App {
         tracing::info!(state = st, notice, "comm state notice (0x509550)");
         self.net.join_notified = true;
         self.fe_raise_dialog(nfs_game::dialog::DialogKind::One, notice, [0, 0], DialogFor::NetFail);
-        // an internet link (`lobby.md` §3.3, §9): with a game request pending (`net+0xC6`) the refusals 9 / 10 / 11 leave the link up and
-        // put the state back to `0xE`; every other error tears the link down (0x48E790) behind the dialog
-        let internet = self.net.session.as_ref().map(|n| (n.is_internet(), n.game_pending()));
-        if let Some((true, pending)) = internet {
-            if pending && matches!(st, cs::EJECTED | cs::WRONG_VERSION | cs::FULL) {
-                if let Some(n) = self.net.session.as_mut() {
-                    n.restore_state();
-                }
-                self.net.join_notified = false;
-            } else {
-                self.fe_session_leave();
+        // with a game request pending (`net+0xC6`, only an internet link sets it: `lobby.md` §3.3, §9) the refusals 9 / 10 / 11 leave the
+        // link up and put the state back to `0xE` (0x5096E9 / 0x509729); every other error tears the session down (0x48E9C0)
+        let pending = self.net.session.as_ref().is_some_and(|n| n.game_pending());
+        if pending && matches!(st, cs::EJECTED | cs::WRONG_VERSION | cs::FULL) {
+            if let Some(n) = self.net.session.as_mut() {
+                n.restore_state();
             }
+            self.net.join_notified = false;
+        } else {
+            self.fe_session_leave();
+        }
+        // 9…12: the screen's back in this tick (0x50968B / 0x509733), under the notice
+        if matches!(st, cs::EJECTED | cs::WRONG_VERSION | cs::FULL | cs::LOST_2) {
+            self.net.notice_back = true;
+        }
+    }
+
+    /// The back a comm-state notice asked for ([`Self::comm_tick`], states 9…12): the screen's slot 0xB4 (0x5096A3 / 0x509747), run
+    /// where the loop handle is — after the frame that raised the notice, before the next one.
+    pub(crate) fn net_notice_back(&mut self, event_loop: &LoopCtl) {
+        if std::mem::take(&mut self.net.notice_back) {
+            self.fe_back_callback(event_loop);
         }
     }
 
@@ -665,3 +756,8 @@ impl App {
         }
     }
 }
+
+/// `FEStrings` 814 `IDS_MCARNOTAVAILABLE`: "%s selected the %s. You will need to download this car to Race." (0x50A433…0x50A48F).
+const IDS_MCARNOTAVAILABLE: u32 = 814;
+/// `FEStrings` 825 `IDS_SCARNOTAVAILABLE`: "You selected the %s. You will need to download this car to Race." (0x4D5818…0x4D5864).
+const IDS_SCARNOTAVAILABLE: u32 = 825;

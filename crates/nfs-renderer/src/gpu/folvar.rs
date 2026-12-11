@@ -16,7 +16,8 @@
 //!   offset's reach): the cars-only layers hold no depth there, the four taps read lit, `car_visibility` 1 and the `min` keeps
 //!   `keep_sun` (at most 1).
 //!
-//! An item drawn by a vertex-written mesh (no bounds) or in a frame whose shadows are not the sun's takes the variant only when
+//! An item drawn by a vertex-written mesh (no bounds) or in a frame whose shadows are neither the sun's nor (ENHANCEMENT E50,
+//! E50-PERF) the moon's takes the variant only when
 //! it reads no receiver at all (no track / car role). The widening covers the shading of a pixel's centre outside its triangle
 //! (multisampling) and the shader's float rounding.
 
@@ -57,7 +58,8 @@ pub(super) struct LeanFrame {
 }
 
 impl LeanFrame {
-    /// The frame's tests, or `None` when the frame has no sun cascades (no item then has a use for the variant beyond its sets).
+    /// The frame's tests, or `None` when the frame has no sun (or moon, E50-PERF) cascades (no item then has a use for the variant
+    /// beyond its sets).
     pub(super) fn new(core: &Core, scene: &Scene, n: usize, camera: &Camera, vp: Mat4, csm: &csm::CsmFrame) -> Option<Self> {
         let (splits, light, car_cascades) = csm.lean_view()?;
         let bands = splits.iter().take(splits.len().saturating_sub(1)).map(|&s| (s * crate::classes::CASCADE_BLEND_START, s)).collect();

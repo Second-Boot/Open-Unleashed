@@ -2,6 +2,11 @@
 
 use crate::*;
 
+/// The original's `MusicStop(1500)`: every song change it makes fades the old song out over 1.5 s (the options screen
+/// 0x511611, the screen's `musicfile` swap 0x4D1DB8, `AudioLoadTrack` 0x4A88A0, the front end's launch 0x4D529A and quit
+/// 0x4D56ED), in ms.
+pub(crate) const MUSIC_STOP_FADE_MS: u32 = 1500;
+
 impl App {
     /// The song names, from the live player in a race and from the files in the front end.
     pub(crate) fn cd_names(&self) -> Vec<String> {
@@ -219,7 +224,7 @@ impl App {
             self.fe_list_gone(&old);
             match list.as_str() {
                 "ID_OPTIONSSCREEN" => {
-                    self.fe_music(|m, a, _| m.stop_fade(a, 1500));
+                    self.fe_music(|m, a, _| m.stop_fade(a, MUSIC_STOP_FADE_MS));
                     // 0x51175D: `0x4BEAC0(-1)` — `CDPlayer.Current` `[0x5D7938]` back to −1
                     self.fe.cd_current = -1;
                 }
@@ -249,7 +254,7 @@ impl App {
             let p = pattern.clone();
             self.fe_music(|m, a, draw| {
                 m.set_front_end(true);
-                m.stop_fade(a, 1500);
+                m.stop_fade(a, MUSIC_STOP_FADE_MS);
                 if play {
                     m.play_pattern(a, &p, 0, draw);
                 }

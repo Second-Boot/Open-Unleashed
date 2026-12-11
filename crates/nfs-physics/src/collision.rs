@@ -7,6 +7,12 @@ use glam::Vec3;
 /// 0x486020 store of the same bits).
 const TRI_NORMAL_Y_CAP: f32 = f32::from_bits(0x3F7F_F972);
 
+/// `Tracker::overhead` 0x473330's starting best height: the immediate `0x7E967699` (1e38) stored at 0x473344.
+const OVERHEAD_NONE: f32 = f32::from_bits(0x7E96_7699);
+
+/// `[0x5B38EC]` = 3.5: the height above the point a patch must exceed to count as overhead (0x4733B8).
+const OVERHEAD_CLEARANCE: f32 = 3.5;
+
 /// Which patch ctor the original builds a `pr` primitive's shapes with (`RE/notes/
 /// suspension-collision.md` §1.2, `RE/STRUCTURES.md` §2): quad `0x4853C0` (4 vertex pointers —
 /// **one quad, two triangles, is one tree entry**) or triangle `0x485C50` (3 vertex pointers, one
@@ -183,7 +189,7 @@ impl PatchTracker {
     /// 0x499520, `Car_refreshGroundPlane`.
     /// Answers whether it got past the no-patch return (see [`Self::track`]).
     pub fn refresh_plane(&mut self) -> bool {
-        let centre = self.patch.map(|(a, b, c, _)| (a * 2.0 + b + c) * 0.25).unwrap_or(Vec3::ZERO);
+        let centre = self.patch.map(|(a, b, c, _)| patch_centre(a, b, c)).unwrap_or(Vec3::ZERO);
         if centre == Vec3::ZERO {
             return false;
         }
@@ -202,7 +208,7 @@ impl PatchTracker {
     pub fn seat(&mut self, grid: &TriangleGrid, p: Vec3) {
         self.update_zone(grid, p);
         if let Some((a, b, c, _)) = self.patch {
-            self.plane_point = (a * 2.0 + b + c) * 0.25;
+            self.plane_point = patch_centre(a, b, c);
             self.plane_normal = self.normal;
         }
     }
@@ -236,18 +242,31 @@ impl PatchTracker {
     }
 }
 
+/// The patch centre `car+0x400` of 0x499520 (0x49953C…0x4995F2) and `Car_placeAtSlice` 0x49B090 (0x49B164…0x49B229): the
+/// sum starts at 0 and takes `point(i) + sum` for `i = 0…3`, each step stored `f32` (the last step's register value is
+/// scaled unrounded, the same bits since ×0.25 is exact), then `× 0.25`. `point(i)` is the patch's vertex `i mod 3`
+/// (0x4745F0 → 0x486030, the pointers at `+0xC`), in the file's order `v0, v1, v2`; the port's triangle holds
+/// `(a, b, c) = (v0, v2, v1)` (`nfs_assets::mesh` flips the file's winding), so the order is `((a + c) + b) + a`.
+/// *(Corrected 2026-12-08: the port summed `(2a + b) + c`, 1 ulp off in `car+0x408` on the av4 dump; of the orders
+/// `x, y, z, x` only the file's `v0, v1, v2, v0` gives the original's bits, `REFERENCE-2026-12-08-VYBLIP-GROUND.md`.)*
+fn patch_centre(a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+    (((Vec3::ZERO + a) + c) + b + a) * 0.25
+}
+
 /// 0x499C37…0x499C77 (patch) and 0x499C09…0x499C2E (kept plane): `((−((x − q.x)·n.x)) − (z − q.z)·n.z) / n.y + q.y`, a
 /// chain of `fsub` / `fmul` / `fdiv` / `fadd` in the register (control word 0x27F, 53-bit mantissa) with a single `fstp`
 /// to `f32`: evaluated in `f64`, rounded once (REFERENCE-2026-10-31-HUMAN-DRIFT.md).
-fn plane_height_x87(q: Vec3, n: Vec3, x: f32, z: f32) -> f32 {
+pub(crate) fn plane_height_x87(q: Vec3, n: Vec3, x: f32, z: f32) -> f32 {
     let (dx, dz) = (f64::from(x) - f64::from(q.x), f64::from(z) - f64::from(q.z));
     ((-(dx * f64::from(n.x)) - dz * f64::from(n.z)) / f64::from(n.y) + f64::from(q.y)) as f32
 }
 
 /// A patch's centre height, the key `findPatch` 0x473240 sorts by: the triangle's vtable +4
-/// 0x485E40 answers `(a + b + c)/3` (`[0x5B2680]`).
+/// 0x485E40 answers `(v1 + v0 + v2)·[0x5B2680]` (the `f32` 1/3), one register chain with one `fstp` (0x485E62…0x485E74);
+/// in the port's triangle `v0, v1, v2 = a, c, b` (see [`patch_centre`]).
 fn patch_centre_y(t: &Triangle) -> f32 {
-    (t.a.y + t.b.y + t.c.y) * (1.0 / 3.0)
+    let w = crate::x87::wide;
+    (((w(t.c.y) + w(t.a.y)) + w(t.b.y)) * w(crate::x87::ONE_THIRD_F32)) as f32
 }
 
 /// The triangle's plane normal `(b − a) × (c − a)` when the point's plan lies inside the triangle's
@@ -631,6 +650,35 @@ impl TriangleGrid {
     /// Ground under (x, z): highest surface below `y_from` within `depth`.
     pub fn ground(&self, x: f32, y_from: f32, z: f32, depth: f32) -> Option<Hit> {
         self.raycast(Vec3::new(x, y_from, z), Vec3::NEG_Y, depth)
+    }
+
+    /// `Tracker::overhead` 0x473330 (`race-logic.md` §12), read to the instruction: over the patches of the cell `p` falls in
+    /// whose plan contains `p` (vtbl+0xC), the height `c.y − p.y` of the patch's **centroid** (vtbl+4 = 0x485E40,
+    /// `((v1 + v0) + v2)·f32(1/3)` per component, one `fstp`) minus the position's `y` in the register (0x4733B1…0x4733B5);
+    /// skipped at or below 3.5 (`[0x5B38EC]`, 0x4733B8 `test ah,0x41; jne`), kept when below the best so far (`f32`, from
+    /// 1e38, 0x473344; 0x4733C5 `test ah,1; je` — the first of equals stays); answers the kept patch's flags word
+    /// (`word [patch+0xA]`, 0x4733F9), 0 with none.
+    ///
+    /// The original's tree holds no patch of a material whose flags fit `0xF0` (wall class only, or decor 0): the track
+    /// load builds its patches a second time with the flag argument 1 (0x48839F `push 1`, after the `.edg` is loaded or
+    /// rebuilt, right before `insertAll` 0x4883BC), and with that flag 0x4753C8…0x4753D0 (`test edi, 0xFFFFFF0F; jne`)
+    /// skips every such primitive. This port's grid keeps those triangles (for its rays), so the walk skips them here;
+    /// `findPatch`'s nibble test drops them anyway, this is the one reader that would see them. The port's surface keeps
+    /// the flags' low 16 bits, and no shipped material sets a higher one.
+    /// *(Until 2026-12-08 the port cast a ray upward from `y + 3.5`, measured the plane at the point and counted the
+    /// wall-only triangles: an opponent under an autobahn rock face read covered (flags 0x60) and took the dry speed
+    /// table, `RE/notes/REFERENCE-2026-12-08-PHYS-SCEN.md`, wet1 tick 1792.)*
+    pub fn overhead_word(&self, p: Vec3) -> u16 {
+        let mut best = OVERHEAD_NONE;
+        let mut word = 0u16;
+        for (t, _) in self.patches_where(p, |s| s & 0xFF0F != 0) {
+            let h = f64::from(patch_centre_y(t)) - f64::from(p.y);
+            if h > f64::from(OVERHEAD_CLEARANCE) && h < f64::from(best) {
+                best = h as f32;
+                word = (t.surface & 0xFFFF) as u16;
+            }
+        }
+        word
     }
 
     /// What is over the point: the **lowest** surface more than `clearance` above `(x, y, z)`,

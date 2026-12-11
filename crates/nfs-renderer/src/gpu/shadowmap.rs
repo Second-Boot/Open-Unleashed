@@ -224,7 +224,7 @@ impl Core {
     /// ENHANCEMENT E9 / E15 / E47 (FOLIAGE-OVERDRAW): not for a draw whose test can never fail (`Core::solid_draws`): `fs_cut` would
     /// keep every fragment, so the depth is the opaque pipeline's, which the GPU draws without running a fragment stage.
     fn shadow_cut(&self, mat: &GpuMaterial, item: &crate::DrawItem, idx: u32) -> bool {
-        (mat.alpha_blend || mat.device_states || item.alpha_test) && !self.solid.get(idx as usize).copied().unwrap_or(false)
+        (mat.alpha_blend || mat.device_states || item.alpha_test) && !self.cache.solid.get(idx as usize).copied().unwrap_or(false)
     }
 
     /// Draw `casters` (indices into `scene.items`) into a depth-only shadow pass whose light group (0) is set: E9's opaque /

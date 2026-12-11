@@ -1313,12 +1313,15 @@ fn traffic_and_cops_on_a_shared_ring_keep_their_draws_and_poses() {
     // Re-baselined 2026-10-31 (HUMAN-DRIFT): the bodies' force step runs its register chains in extended precision; the draws (rng words) are unchanged, only the pose digest moves.
     // Re-baselined again 2026-10-31 (VYBLIP-CHAINS): `Car_ground`, `Susp_update`, the engine and the AI drive's integrator keep more chains in the register, the tracker's patch normal is 0x485F90's; rng words unchanged, the pose digest moves.
     // Re-baselined again 2026-11-01 (VYBLIP-REST): the AI controllers 0x409720 / 0x409C70 and the heading error 0x408F20 keep their chains in the register (and the heading uses the image's 1/2π double); rng words unchanged.
-    assert_eq!(a, (23541, 12645, 10771498167489642823));
+    // Re-baselined again 2026-12-08 (PHYS-SCEN3): the traffic's target-speed ladder takes the image's f32 rungs (0x40B1EB…0x40B2CC),
+    // the accel rate its register chain (0x408203…0x408212), the early boost its f64 product (0x4082AB…0x4082D5), and a retired
+    // car keeps `car+0xEC0`; rng words unchanged, the pose digest moves.
+    assert_eq!(a, (23541, 12645, 535916890767152827));
     // with the real places and positions the cops' fine gaps (0x40E860) and the traffic's blocker
     // caps differ from the slice-gap fallback, and since PA-TRAFFIC3 the trajectories they feed no
     // longer happen to meet the same draws: the variant is pinned on its own
     assert_eq!(shared_ring_digest(true), b, "deterministic");
-    assert_eq!(b, (23541, 12645, 14681573139977744209));
+    assert_eq!(b, (23541, 12645, 4857531893457428069));
 }
 
 /// Timing of the shared-ring scenario (`cargo test -p nfs-game --lib -- --ignored --nocapture ring_timing`):

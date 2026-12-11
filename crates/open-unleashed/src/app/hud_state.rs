@@ -81,6 +81,14 @@ pub(crate) struct HudState {
     pub(crate) replay_bar: nfs_game::replay::BarState,
     /// The race pointer's show state ([`RacePointer`], 0x425810)
     pub(crate) race_pointer: RacePointer,
+    /// The mailbox `[0x610A6C]` / `[0x610A70]` / `[0x610A74]` as the trays see it: the last left-button
+    /// event of the frame (2 press, 1 release, 0x435180 / 0x435200) with the pointer in the HUD's design
+    /// space; taken by the pump ([`App::hud_tray_pump`], 0x435410)
+    pub(crate) tray_event: Option<(u8, f32, f32)>,
+    /// The trays held by the left button (`+0x18` / `+0x1C` / `+0x20`, [`crate::hud::drag`])
+    pub(crate) tray_grabs: Vec<crate::hud::drag::Grab>,
+    /// **TEST GLUE** `NFS_HUD_DRAG=tick:x1,y1>x2,y2`: the scripted drag and how far it has got
+    pub(crate) drag_script: Option<super::hud_drag::DragScript>,
 }
 
 /// **The race pointer's globals** (the race HUD's last draw 0x425810): where the pointer was at the

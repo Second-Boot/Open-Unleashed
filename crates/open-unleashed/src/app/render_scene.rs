@@ -318,9 +318,12 @@ impl App {
         self.panel_script_step();
         // PORT-DEVIATION D46: the camera slot's camera and slice as its own last pass left them (see `photo.rs`)
         self.photo_frame_begin();
+        // ENHANCEMENT E55: and its eye and aim, not the turned ones the last frame drew
+        self.orbit_restore();
         let (lw, lh) = self.hud_logical();
         Hud::set_screen(lw, lh);
         self.hud_stored_sync(lw, lh); // N01a: an existing HUD record is used as stored
+        crate::hud::drag::begin_draw(); // ISS4B-HUDDRAG: the trays this draw places, for the next hit test
         self.fix_mission_result();
         // the port's own overlays lay their text out in screen units, so the fonts need to know
         // what shape the window is (the HUD and the front end place glyphs in 640×480 themselves)
@@ -407,7 +410,9 @@ impl App {
         let lit = if self.scene.cover.is_empty() {
             self.world.as_ref().is_none_or(|w| w.overhead_flags(self.camera.position) & 0xC000 == 0 && self.vehicle.as_ref().is_none_or(|v| w.overhead_flags(v.position) & 0xC000 == 0))
         } else {
-            super::cover::cover_open_view(&self.scene.cover, self.camera.position)
+            // (ENHANCEMENT E50, E50-PERF: a night track's cascades are the moon's, with a shorter reach of the mouth)
+            let reach = if self.track.is_night() && !super::cover::moon_gate_glue_off() { super::cover::MOON_OPEN_VIEW } else { super::cover::OPEN_VIEW };
+            super::cover::cover_open_view(&self.scene.cover, self.camera.position, reach)
         };
         self.scene.shadows = self.shadow_lights(lit, moon_on);
         // ENHANCEMENT E17: what the water reflects without an environment map (the sky pass's clear colour: the sky
@@ -517,13 +522,16 @@ impl App {
         self.draw_distance = keys.far_distance(cam_slice, factor);
         // ENHANCEMENT E5: the far plane scaled by the draw-distance factor (1.0 = off = 700)
         self.camera.far = if self.vehicle.is_some() { nfs_renderer::VIEW_FAR * self.enh_reach() } else { FE_FAR };
+        // ENHANCEMENT E55: the drawn camera turned round the car by the right stick (the slot's camera, the slice and the draw
+        // distance above are the original's; put back at the frame's end, `orbit_restore`)
+        self.orbit_frame(view, rear_view, alpha);
         // ENHANCEMENTS E27 / E29: this frame's motion blur and shake (the camera above is left as it is)
         if self.photo.active {
             // PORT-DEVIATION D46: the free camera replaces the render camera: no shake, no motion blur (E27 / E29); its lens below
             self.camfx.view = None;
             self.scene.motion = None;
         } else {
-            self.camfx_frame(car_pos, car_rot, alpha, view, a);
+            self.camfx_frame(car_pos, car_rot, alpha, view);
         }
         // ENHANCEMENTS E7 / E31: the photo mode's lens (its depth of field), the replay's lens
         self.photo_scene_fx();

@@ -8,9 +8,10 @@ bindings. On a standard pad (Xbox, PlayStation, Switch Pro) a profile whose cont
 the pad's layout by itself when the pad is connected; otherwise pick the pad in the device list and press
 "Default". The pad's layout is a modern one — left stick steers, RT throttle and LT brake (both analogue), A handbrake,
 B look back, X reset the car, Y camera, RB / LB shift up / down, Start pause (the original has no pause on a pad; this one is the port's), L3 horn, d-pad up lights,
-d-pad left / right turn signals, d-pad down hazards, right stick looks left / right. Wheels and other
+d-pad left / right turn signals, d-pad down hazards, right stick looks left / right (in the bumper and cockpit views, as in the original; with the enhancement «turn the camera with the right stick» it turns the camera round the car in the views behind it). Wheels and other
 devices get the original's layout. In the menus the pad works on its own (see below). Force feedback
-is used where the system and the pad support it. The keyboard keeps working beside a pad: an action bound to the
+is used where the system and the pad support it: a wheel gets the original's effects; a pad's two motors rumble on rough road
+and in collisions and landings (a hit from the left shakes the left grip more, from the right the right one; there is no engine rumble, and the original gives a pad none; with the enhancement «road rumble in the triggers» the rough road is also felt in the triggers of an Xbox One / Series pad). The keyboard keeps working beside a pad: an action bound to the
 pad still answers its default key, unless that key is bound to another action.
 
 In the front end a standard pad drives the screens without a mouse: the d-pad or left stick moves to the nearest control in that direction
@@ -33,6 +34,8 @@ the end of a list instead of wrapping round or leaving the list (press again to 
 
 In the colour editor the d-pad moves the picked point over the wheel (Left / Right the hue, Up / Down the saturation).
 
+A, B, Start or View skips a start-up movie, as Esc or a mouse click does.
+
 The arrow keys work the same way (they repeat at the system's key repeat). The keyboard has no page keys in the menus: the
 original's lists take no key at all. Typing a name still needs the keyboard.
 
@@ -44,7 +47,7 @@ is up (never while driving): d-pad / left stick picks, A answers, B goes back.
 | Screen | Pad |
 |---|---|
 | pause menu and its quit question | d-pad picks, A answers, B continues (on the question: "no") |
-| result pages, notices | A closes the page, as Space does; on a failed mission's summary Y is "race again" |
+| result pages, notices | A closes the page, as Space does (the replay goes on); on a failed mission's summary Y is "race again"; the pause control (Start) leaves, as Esc does |
 | replay save | A saves under the typed name, or under the first free "Replay1", "Replay2"…; B closes it |
 | "overwrite?" question | d-pad picks, A answers, B is "no" |
 | replay playback | A play / pause, d-pad right / left speed up / down, d-pad up the result pages again, d-pad down restart (a network replay: previous car), X save the replay, B quit, Y camera |
@@ -84,14 +87,14 @@ is up (never while driving): d-pad / left stick picks, A answers, B goes back.
 | F11 | view distance (the next of the four steps; the race only) |
 | F12 | the sky's cloud layers on / off (the race only) |
 | Alt+P | screenshot: `Unleashed00.tga` … `Unleashed98.tga` in the saves folder |
-| Esc | pause; in the pause menu the arrows pick and Enter answers (continue, race again, quit, photo mode) |
+| Esc | pause; in the pause menu the arrows pick and Enter answers (continue, race again, quit, photo mode); in a replay: back to the menu |
 | F1 | hide / show the pause menu or a result page, to look at the scene behind it |
 
 These keys are fixed, as in the original, which sets them at every race start: the controls screen's Pause row (P) is not read
 in a race (Esc pauses), and the map is on Tab, not on 2. The other rows of the controls screen can be changed. On macOS the
 system may keep F11 / F12 for itself (Show Desktop and the like): hold fn, or turn on "Use F1, F2, etc. keys as standard function keys".
 
-At the end of a race **Space** closes the result pages one by one and leaves the last one.
+At the end of a race its replay plays with the result pages over it: **Space** closes them one by one (each also closes by itself after a while) and the replay goes on; **Esc** goes back to the menu at once, with a page up or not. Esc in any replay leaves it.
 
 ## Photo mode
 

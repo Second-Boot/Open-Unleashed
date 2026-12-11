@@ -15,7 +15,7 @@ fn castle_hydrants_are_smackables_a_car_can_knock_over() {
     // `nfs-game/examples/tracksmackables.rs`: 69 placed, none of the library templates
     assert_eq!(arts.len(), 69);
     let g = t.build_geometry().unwrap();
-    let spawns: Vec<_> = arts.iter().filter_map(|k| g.world.iter().find(|a| a.index == *k)).filter_map(|a| nfs_game::world::track_smackable_spawn(&t, a)).collect();
+    let spawns: Vec<_> = arts.iter().filter_map(|k| g.world.iter().find(|a| a.index == *k)).filter_map(|a| nfs_game::world::track_smackable_spawn(&t, a, &g.library)).collect();
     assert_eq!(spawns.len(), 69);
     let hydrant = g.world.iter().find(|a| a.index == arts[0]).unwrap();
     assert_eq!(hydrant.tag, u32::from_le_bytes(*b"HYDR"));

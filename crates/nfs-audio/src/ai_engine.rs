@@ -328,6 +328,9 @@ fn mix(category: u8, trim: u32, vol: i32) -> f32 {
     byte_gain(((category as i32 * trim as i32 * vol * 85) >> 21).clamp(0, LEVEL_MAX))
 }
 
+/// The set `OtherCars_indexBanks` 0x4B00A1 indexes for a car whose own is not in `zzzwzzz.viv` (`sd6b%.4s.bnk`).
+pub const FALLBACK_SET: &str = "sd6b";
+
 impl AiEngines {
     pub fn load(sounds_dir: &Path) -> anyhow::Result<Self> {
         let viv = std::fs::read(sounds_dir.join("zzzwzzz.viv"))?;
@@ -355,7 +358,10 @@ impl AiEngines {
             let p = bank.decode_slot(bytes, 0).ok()?;
             Some(Arc::new(Clip::from_pcm(p).with_whole_loop()))
         };
-        let pair = (load(&format!("{key}lden.bnk")), load(&format!("{key}ldex.bnk")));
+        // `OtherCars_indexBanks` 0x4B00A1 formats `%s%.4s.bnk` with the car's set and, for a set
+        // `zzzwzzz.viv` lacks (a mod car's own), `sd6b%.4s.bnk` in its place
+        let one = |tail: &str| load(&format!("{key}{tail}.bnk")).or_else(|| load(&format!("{FALLBACK_SET}{tail}.bnk")));
+        let pair = (one("lden"), one("ldex"));
         if pair.0.is_none() && pair.1.is_none() {
             tracing::warn!(set, "no AI engine bank in zzzwzzz.viv");
         } else {

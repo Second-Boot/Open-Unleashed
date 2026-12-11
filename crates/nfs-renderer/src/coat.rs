@@ -105,6 +105,15 @@ pub(crate) struct CoatCube<'a> {
     pub base: u32,
 }
 
+/// The player's layer set of [`CoatFilter::record_sets`]: its first layer `base`, the faces filtered from it (`filter`) and the faces
+/// that are a copy of E8's filtered face (`copy`).
+#[derive(Clone, Copy)]
+pub(crate) struct OwnFaces {
+    pub base: u32,
+    pub filter: u8,
+    pub copy: u8,
+}
+
 pub(crate) struct CoatFilter {
     module: wgpu::ShaderModule,
     layout: wgpu::BindGroupLayout,
@@ -209,8 +218,8 @@ impl CoatFilter {
     /// second from the player's set, or from E8's for a copy), so the texels are the two passes' / the copies' to the bit; a face due
     /// in one set only is that set's pass as [`Self::record`] draws it, and a copy not fused (its E8 face not filtered now, or a call
     /// that also filters a player's face) is copied after the passes (as the unfused path does). Each mip reads only the mip above it, so the faces' passes of one mip run in any order.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn record_sets(&mut self, device: &wgpu::Device, belt: &mut wgpu::util::StagingBelt, encoder: &mut wgpu::CommandEncoder, cube: CoatCube, own_base: u32, own_filter: u8, own_copy: u8) {
+    pub(crate) fn record_sets(&mut self, device: &wgpu::Device, belt: &mut wgpu::util::StagingBelt, encoder: &mut wgpu::CommandEncoder, cube: CoatCube, own: OwnFaces) {
+        let OwnFaces { base: own_base, filter: own_filter, copy: own_copy } = own;
         let CoatCube { array, format, size, mask, tan_inv, base } = cube;
         if mask == 0 && own_filter == 0 && own_copy == 0 {
             return;
@@ -280,8 +289,8 @@ impl CoatFilter {
     /// (mip, face) of the faces due (both sets in one where both are, the same rule for the copies), then the copies not fused. Each
     /// texel is `filter_texel` at the pixel centre, as the fragment pass computes it (stills byte-identical); the dispatches of one
     /// pass run in order, a mip after the one it reads. Without compute: the render passes ([`Self::record_sets`]).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn record_sets_cs(&mut self, device: &wgpu::Device, belt: &mut wgpu::util::StagingBelt, encoder: &mut wgpu::CommandEncoder, cube: CoatCube, own_base: u32, own_filter: u8, own_copy: u8) {
+    pub(crate) fn record_sets_cs(&mut self, device: &wgpu::Device, belt: &mut wgpu::util::StagingBelt, encoder: &mut wgpu::CommandEncoder, cube: CoatCube, own: OwnFaces) {
+        let OwnFaces { base: own_base, filter: own_filter, copy: own_copy } = own;
         let CoatCube { array, size, mask, tan_inv, base, .. } = cube;
         if mask == 0 && own_filter == 0 && own_copy == 0 {
             return;

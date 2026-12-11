@@ -172,7 +172,7 @@ impl PartsShop {
     /// flag is set (0x5153A0). The price is four pixels left of `ID_PRICEPOS`.
     pub fn all_parts_rows(c: &CareerUi, strings: &Strings, open: [bool; 2]) -> Option<(Vec<ListRow>, Vec<AllPartsRow>)> {
         let idx = car_of(c)?;
-        let car = c.tables.car(c.career.garage[idx].car_id)?;
+        let car = c.career.garage[idx].record(&c.tables)?;
         let title = car.display_name.to_string();
         let mut rows = vec![ListRow::Header(strings.get(2550).unwrap_or_default().replacen("%s", &title, 1), open[0])];
         let mut kinds = vec![AllPartsRow::Header];

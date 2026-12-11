@@ -125,7 +125,7 @@ impl NetPlay {
         let tex = nfs_formats::fsh::Fsh::parse(&f.bytes)
             .ok()
             .and_then(|fsh| fsh.decode(&f.bytes, 0).ok())
-            .map(|img| (r.upload_texture(&TextureData::single(img.width, img.height, img.rgba)), img.width as u32, img.height as u32));
+            .map(|img| (r.upload_texture(&TextureData::single(img.width, img.height, img.rgba)), img.width, img.height));
         self.pictures.insert(id, tex);
         tex
     }

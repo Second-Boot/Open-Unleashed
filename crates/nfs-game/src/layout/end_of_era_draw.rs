@@ -20,6 +20,15 @@ pub(super) struct EndOfEraScreen {
     pub(super) movie: Option<MoviePlayer>,
 }
 
+impl EndOfEraScreen {
+    /// ENHANCEMENT E53: [`BitmapFont::refresh`] of its font.
+    pub(super) fn refresh_fonts(&mut self, r: &mut nfs_renderer::Renderer) {
+        if let Some(f) = self.font.as_mut() {
+            f.refresh(r);
+        }
+    }
+}
+
 /// Where and how `LayoutScreen::scaled_text` puts a line: the centre `x`, the top `y`, the horizontal
 /// scale and the colour.
 #[derive(Clone, Copy)]
@@ -59,7 +68,7 @@ impl LayoutScreen {
         let font = GamePaths::find_file(&dir, eoe::FONT)
             .and_then(|p| std::fs::read(&p).ok())
             .and_then(|d| nfs_formats::fnt::Font::parse(&d).ok())
-            .map(|f| BitmapFont::upload(r, f));
+            .map(|f| BitmapFont::upload_named(r, f, eoe::FONT));
         // 0x4FEC8E: `(0, 0, 416, 348, audio 1)` — the show's own movie carries a sound flag, so
         // no catch-up clamp, and (`mad.md` §14) its own `SC**` track, decoded here but not
         // started: `LayoutScreen::advance_movies`'s own end-of-era branch only ticks this movie

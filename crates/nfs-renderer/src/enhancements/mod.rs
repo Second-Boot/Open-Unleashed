@@ -241,9 +241,15 @@ switches! {
     E51,
     /// ENHANCEMENT E52 the track room's picture wall without seams: 0 off (the original), 1 on (registered after E51)
     E52,
-    /// ENHANCEMENT E53 the front end's letters and pictures at the window's pixels: 0 off (the original), 1 letters, 2 letters and
-    /// pictures (registered after E52)
+    /// ENHANCEMENT E53 new font and alignment: 0 off (the original), 1 the open font with the labels centred in their boxes, 2 also
+    /// the menu pictures sampled bicubically (registered after E52)
     E53,
+    /// ENHANCEMENT E54 road rumble in the impulse triggers of an Xbox One / Series pad: 0 off (the original's path), 1 on (registered
+    /// after E53; a rumble output only, nothing reaches the simulation)
+    E54,
+    /// ENHANCEMENT E55 the chase cameras turned round the car with the pad's right stick: 0 off (the original's path), 1 on
+    /// (registered after E54; the drawn camera only, nothing reaches the simulation)
+    E55,
 }
 
 /// ENH-LITE: the «лёгкий» (light) preset — the levels a weak (integrated) GPU runs the enhanced game on.
@@ -283,8 +289,8 @@ pub const LITE_PRESET: &[(Switch, u8)] = &[
 /// gates in `gpu.rs` and `gpu/csm/`, 2026-10-04.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cond {
-    /// the entry with this token is off (level 0)
-    Needs(&'static str),
+    /// this entry is off (level 0)
+    Needs(Switch),
     /// an upscaler is chosen (E38): it sets the internal size itself, so E3's render scale is not used
     UpscalerOn,
     /// a TEMPORAL upscaler is active (FSR 3.1, or MetalFX's temporal mode): the main view is drawn at 1 sample with no
@@ -328,13 +334,13 @@ pub fn hd_textures_available() -> bool {
 
 /// The row "`entry` has no effect while `on` is off" (a [`Cond::Needs`] row).
 const fn needs(entry: Switch, on: Switch) -> Dependency {
-    Dependency { entry: entry.token(), cond: Cond::Needs(on.token()) }
+    Dependency { entry, cond: Cond::Needs(on) }
 }
 
 /// One "has no effect while" row, see [`Cond`].
 #[derive(Debug, Clone, Copy)]
 pub struct Dependency {
-    pub entry: &'static str,
+    pub entry: Switch,
     pub cond: Cond,
 }
 
@@ -342,9 +348,9 @@ pub struct Dependency {
 /// Only RULES THE CODE ENFORCES are listed: a "needs" that the help texts mention but no gate checks is not here (E36's beams and
 /// E15 spotlights, E24 and E15, E19's fog glow which does not need HDR, E22's levels
 /// 5 / 6 with the frame output (a fallback, not a block), E17 / E8 (only at night, partial)).
-/// The tokens are the [`Switch`] constants' own (`E7.token()`), so a row cannot name an entry that does not exist.
+/// The rows hold the [`Switch`] constants themselves, so a row cannot name an entry that does not exist.
 pub const DEPENDS: &[Dependency] = &[
-    Dependency { entry: E41.token(), cond: Cond::NoHdPack },
+    Dependency { entry: E41, cond: Cond::NoHdPack },
     // the float scene (E7) is what the post effects work on: with E7 off `enh_hdr` gives None and every `hdr` / `cur_hdr` gate fails
     needs(E10, E7),
     needs(E11, E7),
@@ -371,13 +377,13 @@ pub const DEPENDS: &[Dependency] = &[
     needs(E49, E8),
     // an upscaler draws the scene at its own internal size: E3's scale is not used; a temporal one also draws at 1 sample with
     // no SMAA pass (the spatial MetalFX mode keeps both)
-    Dependency { entry: E3.token(), cond: Cond::UpscalerOn },
-    Dependency { entry: E1.token(), cond: Cond::TemporalUpscaler },
-    Dependency { entry: E35.token(), cond: Cond::TemporalUpscaler },
+    Dependency { entry: E3, cond: Cond::UpscalerOn },
+    Dependency { entry: E1, cond: Cond::TemporalUpscaler },
+    Dependency { entry: E35, cond: Cond::TemporalUpscaler },
     // UPSCALE-SOFT: a temporal upscaler runs only on the float scene: with E7 off the choice and its sharpness do nothing (the
     // spatial MetalFX mode is not blocked; the mode / scale rows stay editable, so the player can pick it)
-    Dependency { entry: E38.token(), cond: Cond::TemporalNeedsHdr },
-    Dependency { entry: E39.token(), cond: Cond::TemporalNeedsHdr },
+    Dependency { entry: E38, cond: Cond::TemporalNeedsHdr },
+    Dependency { entry: E39, cond: Cond::TemporalNeedsHdr },
 ];
 
 /// Why a row is inactive: the [`DEPENDS`] row, and for the upscaler conditions which backend (the E38 level, to name it).
@@ -453,12 +459,12 @@ impl Enhancements {
         if sw == E41 && !hd_textures_available() { 0 } else { self.level(sw) }
     }
 
-    /// Why entry `token` has no effect now, `None` when it acts (or nothing is known to block it). The first unmet row of [`DEPENDS`].
-    pub fn blocked(&self, token: &str) -> Option<Blocked> {
+    /// Why entry `entry` has no effect now, `None` when it acts (or nothing is known to block it). The first unmet row of [`DEPENDS`].
+    pub fn blocked(&self, entry: Switch) -> Option<Blocked> {
         let eff = self.effective();
-        DEPENDS.iter().enumerate().filter(|(_, d)| d.entry == token).find_map(|(i, d)| {
+        DEPENDS.iter().enumerate().filter(|(_, d)| d.entry == entry).find_map(|(i, d)| {
             let hit = match d.cond {
-                Cond::Needs(t) => REGISTRY.iter().position(|e| e.token == t).is_some_and(|k| self.levels[k] == 0),
+                Cond::Needs(t) => self.levels[t.0 as usize] == 0,
                 // UPSCALE-SOFT: a temporal one with E7 off does not run, so it blocks nothing
                 Cond::UpscalerOn => self.upscaler_running(),
                 Cond::TemporalUpscaler => self.temporal_upscaler(),
@@ -471,19 +477,16 @@ impl Enhancements {
 
     /// The [`effective`](Self::effective) set with every `Needs` row of [`DEPENDS`] applied: an entry whose prerequisite reads 0
     /// reads 0 too, through chains (E28 -> E10 -> E7). Pure data, the registry's own statement of what can act; the renderer keeps
-    /// its own gates (this does not replace them). The upscaler rows ([`Cond::UpscalerOn`] / [`Cond::TemporalUpscaler`]) are not
+    /// its own gates (this does not replace them: they read per-pass state, e.g. `cur_hdr` is `None` for a frame with no 3-D item or on a device without a float target, which the set does not say, and E33's surface switch reads the raw level). The upscaler rows ([`Cond::UpscalerOn`] / [`Cond::TemporalUpscaler`]) are not
     /// levels and are not applied here.
     pub fn resolved(&self) -> Self {
         let mut e = self.effective();
-        let index = |t: &str| REGISTRY.iter().position(|r| r.token == t);
         loop {
             let mut changed = false;
             for d in DEPENDS {
                 let Cond::Needs(t) = d.cond else { continue };
-                if let (Some(k), Some(i)) = (index(t), index(d.entry))
-                    && e.levels[k] == 0
-                    && e.levels[i] != 0
-                {
+                let (k, i) = (t.0 as usize, d.entry.0 as usize);
+                if e.levels[k] == 0 && e.levels[i] != 0 {
                     e.levels[i] = 0;
                     changed = true;
                 }

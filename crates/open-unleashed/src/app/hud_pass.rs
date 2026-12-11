@@ -90,8 +90,8 @@ impl App {
         // `REPLAY != 0` (0x418540…0x418547): 2 through a playback's exhausted frames too
         let in_replay_now = self.playback_running();
         let (time_penalty, time_alert) = self.time_penalty_step();
-        // `SPEEDUNITS [0x657DC0]` (`HSpeed`, `hud_text`): 0 km/h, otherwise mph
-        let mph = self.choice_index(choice::DISPLAY_SPEED_UNITS).is_some_and(|(i, _)| i != 0);
+        // `SPEEDUNITS [0x657DC0]` (`HSpeed`, `hud_text`): 0 km/h, otherwise mph; a playback's is the recording's
+        let mph = self.hud_mph();
         // "wide screen" (0x4259B2 → 0x427B00): two opaque black bars over the full width,
         // `ftol(H·0.15 + 2)` high at the top and from `H − that` at the bottom, drawn under the
         // HUD elements (0x41A330 follows)
@@ -113,7 +113,7 @@ impl App {
         // the shipped file only has four at 640×480, so a fifth option in `CHOICE_ACCESSORS`
         // would have nothing to select; there is none (`main.rs`'s `("Display.ScreenLayout",
         // "screenlayout", &[1824, 1825, 1826, 1827])` is exactly four rows)
-        let layout = &SCREEN_LAYOUTS[self.choice_index(choice::DISPLAY_SCREEN_LAYOUT).map_or(0, |(i, _)| i.min(3))];
+        let layout = &SCREEN_LAYOUTS[self.hud_layout()];
         self.scene.sprites.extend(h.sprites(
             hud_aspect,
             crate::hud::HudFrame {
