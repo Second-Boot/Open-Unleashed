@@ -305,8 +305,10 @@ impl App {
                 // own lists are `parts_shop`'s (§4.160).
                 match base {
                     "Parts.AllParts" => {
-                        let (rows, _) = parts_shop::PartsShop::all_parts_rows(c, &self.fe.strings, self.fe.parts_open)?;
-                        return Some((rows, None));
+                        let (rows, kinds) = parts_shop::PartsShop::all_parts_rows(c, &self.fe.strings, self.fe.parts_open)?;
+                        // the picked part is the accessor's current row; the port used to hand
+                        // the list none, so nothing showed which part BUY would take
+                        return Some((rows, parts_shop::PartsShop::all_parts_current(&kinds, self.fe.parts_sel)));
                     }
                     "Parts.ShoppingList" => return Some((self.fe.shop.basket_rows(c, &self.fe.strings).0, self.fe.shop.basket_sel)),
                     "Parts.RepairShoppingList" => return Some((self.fe.shop.repair_rows(c, &self.fe.strings).0, self.fe.shop.repair_sel)),
@@ -432,9 +434,15 @@ impl App {
             let fe = |id: u32| self.fe.strings.get(id).unwrap_or_default().to_string();
             n.chat_rows(&fe(287), &fe(580), &fe(581))
         });
+        let parts_split = self.parts_header_b();
         let Some(l) = self.fe.layout_preview.as_mut() else {
             return;
         };
+        for w in l.list_boxes() {
+            if w.accessor.as_deref() == Some("Parts.AllParts") {
+                l.set_list_split(w.index, Some(parts_split));
+            }
+        }
         for (index, rows) in wanted {
             match rows {
                 Some((rows, current)) => l.set_list_rows(index, rows, current),
