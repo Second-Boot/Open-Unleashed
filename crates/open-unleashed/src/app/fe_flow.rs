@@ -46,6 +46,14 @@ impl App {
                 // call 0x4AADB0`)
                 if sold {
                     self.fe_sound(10);
+                    // the garage lost a car, so every garage index past it moved down one. The
+                    // car lists, the logo and the 3D car still showed the sold one and it could
+                    // be picked for the next race: forget it and bind the screen again.
+                    forget_sold_car(&mut self.fe.owned_slots, i);
+                    if let Some(seen) = self.fe.owned_seen.as_mut() {
+                        forget_sold_car(seen, i);
+                    }
+                    self.bind_screen_widgets();
                 }
                 false
             }
@@ -640,4 +648,37 @@ pub(crate) fn callback_list_of(l: &nfs_game::layout::LayoutScreen) -> String {
 /// the career era tabs (0x4D8461).
 pub(crate) fn slot_ac(list: &str) -> bool {
     matches!(list, "ID_VICTORYSCREEN" | "ID_CHRONICLE" | "ID_CREDITS" | "ID_MAINSCREEN" | "ID_OPTIONSSCREEN" | "ID_FDVICTORYSCREEN")
+}
+
+/// Garage car `sold` is gone: drop it from a list of garage indices and move every index past it
+/// down one, so the list still names the same cars.
+pub(crate) fn forget_sold_car(list: &mut Vec<usize>, sold: usize) {
+    list.retain(|i| *i != sold);
+    for i in list.iter_mut() {
+        if *i > sold {
+            *i -= 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod sold_car_tests {
+    use super::forget_sold_car;
+
+    #[test]
+    fn a_sold_car_leaves_the_list_and_the_rest_keep_their_cars() {
+        let mut list = vec![0, 1, 2, 3];
+        forget_sold_car(&mut list, 1);
+        assert_eq!(list, vec![0, 1, 2]);
+        let mut list = vec![3, 0, 2];
+        forget_sold_car(&mut list, 3);
+        assert_eq!(list, vec![0, 2]);
+    }
+
+    #[test]
+    fn selling_a_car_the_list_never_had_still_shifts_it() {
+        let mut list = vec![0, 2, 4];
+        forget_sold_car(&mut list, 1);
+        assert_eq!(list, vec![0, 1, 3]);
+    }
 }

@@ -303,7 +303,14 @@ impl Career {
     /// ```
     ///
     /// — the second call to 0x49C350 at 0x516229 asks the same question as the first.
+    ///
+    /// Not like the original: a spare already in the basket to sell is not added again. The
+    /// original took it twice and `TOTAL` paid for it twice, though the purchase only sells it
+    /// once. Two copies of a part are two spares, so each can still go in.
     pub fn shop_add(&self, tables: &CareerTables, basket: &mut Vec<ShopItem>, item: ShopItem) {
+        if matches!(item, ShopItem::Sell(_)) && basket.contains(&item) {
+            return;
+        }
         basket.push(item);
         let part = |i: ShopItem| self.shop_item_part(tables, i).map(|(p, _)| p);
         for i in 0..basket.len() {
@@ -532,6 +539,23 @@ mod tests {
         c.shop_add(&t, &mut b2, ShopItem::Buy(2));
         assert_eq!(b2, vec![ShopItem::Buy(2), ShopItem::Sell(0)]);
         assert_eq!(c.shop_total(&t, &b2), -500 + 400);
+    }
+
+    #[test]
+    fn a_spare_goes_in_the_basket_to_sell_once() {
+        let (t, mut c) = shop();
+        // two copies of part 2 are two spares
+        c.spares = vec![SparePart { id: 2, state: 0.0 }, SparePart { id: 2, state: 0.0 }];
+        let mut b = Vec::new();
+        c.shop_add(&t, &mut b, ShopItem::Sell(0));
+        c.shop_add(&t, &mut b, ShopItem::Sell(0));
+        assert_eq!(b, vec![ShopItem::Sell(0)]);
+        c.shop_add(&t, &mut b, ShopItem::Sell(1));
+        assert_eq!(b.len(), 2);
+        // buying the same part twice is still allowed
+        c.shop_add(&t, &mut b, ShopItem::Buy(1));
+        c.shop_add(&t, &mut b, ShopItem::Buy(1));
+        assert_eq!(b.iter().filter(|i| **i == ShopItem::Buy(1)).count(), 2);
     }
 
     /// 0x516350: short of the total, nothing happens; otherwise the buys land in the inventory,
