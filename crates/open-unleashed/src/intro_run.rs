@@ -58,7 +58,7 @@ impl IntroRun {
         let files = MOVIES.iter().filter_map(|n| GamePaths::find_file(&dir, n)).collect();
         let tables = MadTables::load(&paths.root).ok();
         if tables.is_none() {
-            tracing::warn!("start-up movies: the decoder's tables could not be read (madtables.bin / nfs5.exe)");
+            tracing::warn!("start-up movies: the decoder's tables could not be read (madtables.bin / nfs5.exe / PORSCHE.ICD)");
         }
         window.request_redraw();
         Self { window, renderer, files, tables, movie: None, blank: 0, tex: None, keys: VecDeque::new(), buttons: [false; 4], t0: Instant::now(), wait_release: false, hold: None }

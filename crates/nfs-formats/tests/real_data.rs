@@ -1045,6 +1045,20 @@ fn native_test_sav_round_trips_byte_for_byte() {
     assert_eq!(out, data, "SaveFile::write() must reproduce the genuine file exactly");
 }
 
+/// The two tables [`nfs_formats::mad::MadTables::from_icd`] computes, because the `.data` of the
+/// European release's `PORSCHE.ICD` is encrypted, equal the ones `nfs5.exe` keeps.
+#[test]
+fn the_computed_mad_tables_match_nfs5_exe() {
+    let root = need_game!();
+    let Ok(exe) = std::fs::read(root.join("nfs5.exe")) else {
+        eprintln!("skipping: nfs5.exe not found");
+        return;
+    };
+    let t = nfs_formats::mad::MadTables::from_exe(&exe).expect("tables");
+    assert_eq!(t.prescale, nfs_formats::mad::aan_prescale());
+    assert_eq!(t.scan, nfs_formats::mad::transposed_zigzag());
+}
+
 /// `madtables.bin` (what `make_app.sh --with-data` bundles instead of `nfs5.exe`) round-trips the
 /// tables read out of the executable exactly.
 #[test]

@@ -188,12 +188,30 @@ fn timing_decode_levels() {
 /// tables out of `nfs5.exe`): guards the IDCT / motion / colour-conversion chain.
 #[test]
 fn golden_mad_frames() {
-    use nfs_formats::mad::{chunks, MadDecoder, MadHeader, MadTables};
+    use nfs_formats::mad::MadTables;
     let r = need_game!();
     let Ok(exe) = std::fs::read(r.join("nfs5.exe")) else {
         eprintln!("skipping: nfs5.exe not found");
         return;
     };
+    check("mad frames", mad_frames_hash(&r, &MadTables::from_exe(&exe).unwrap()), GOLD_MAD);
+}
+
+/// The same frames with the tables out of the European 3.0 release's `PORSCHE.ICD` (two of them
+/// computed, as its `.data` is encrypted): the same hash as with `nfs5.exe`'s.
+#[test]
+fn golden_mad_frames_out_of_the_icd() {
+    use nfs_formats::mad::MadTables;
+    let r = need_game!();
+    let Ok(icd) = std::fs::read(r.join(MadTables::ICD)) else {
+        eprintln!("skipping: PORSCHE.ICD not found");
+        return;
+    };
+    check("mad frames (PORSCHE.ICD)", mad_frames_hash(&r, &MadTables::from_icd(&icd).unwrap()), GOLD_MAD);
+}
+
+fn mad_frames_hash(r: &std::path::Path, tables: &nfs_formats::mad::MadTables) -> u64 {
+    use nfs_formats::mad::{chunks, MadDecoder, MadHeader};
     let mut names: Vec<_> = std::fs::read_dir(r.join("FEData/Movies")).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mad"))).collect();
     names.sort();
     let mut h = Fnv::new();
@@ -201,7 +219,7 @@ fn golden_mad_frames() {
         let d = std::fs::read(p).unwrap();
         let video: Vec<_> = chunks(&d).filter(|c| c.is_video()).take(40).map(|c| c.data.to_vec()).collect();
         let hdr = MadHeader::parse(&video[0]).unwrap();
-        let mut dec = MadDecoder::new(MadTables::from_exe(&exe).unwrap(), &hdr);
+        let mut dec = MadDecoder::new(tables.clone(), &hdr);
         h.bytes(p.file_name().unwrap().to_string_lossy().as_bytes());
         for c in &video {
             let f = dec.decode_frame(c);
@@ -210,7 +228,7 @@ fn golden_mad_frames() {
             h.bytes(&f.rgba);
         }
     }
-    check("mad frames", h.0, GOLD_MAD);
+    h.0
 }
 
 /// Every shipped sound bank: the parsed directory (all PT headers, `Debug`) and every used slot

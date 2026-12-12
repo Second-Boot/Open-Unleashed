@@ -6,7 +6,8 @@
 //!
 //! The VLC tables are 222 sixteen-byte records in the executable's `.rdata` and are **not** copied
 //! into this repository — [`MadTables::from_exe`] reads them out of the player's own `nfs5.exe`,
-//! the same installation every other asset comes from.
+//! the same installation every other asset comes from ([`MadTables::from_icd`] out of the
+//! European 3.0 release's `PORSCHE.ICD`).
 //!
 //! **State.** The container and the intra (`MADk`) decoder are confirmed against the original's own
 //! data: `chunks` walks every shipped `.mad` exactly to its last byte, and every keyframe's
@@ -270,11 +271,36 @@ impl MadTables {
     pub fn from_exe(exe: &[u8]) -> Result<Self, FormatError> {
         let what = "nfs5.exe";
         let pe = PeImage::parse(exe)?;
+        let miss = |va: u32| FormatError::UnexpectedValue { what, offset: va as usize, expected: "a mapped .data address".into(), found: "unmapped".into() };
+
+        let prescale_v = pe.i32s(va::PRESCALE, 64).ok_or_else(|| miss(va::PRESCALE))?;
+        let scan_v = pe.i32s(va::SCAN, 64).ok_or_else(|| miss(va::SCAN))?;
+        let mut prescale = [0i32; 64];
+        prescale.copy_from_slice(&prescale_v);
+        let mut scan = [0usize; 64];
+        for (s, v) in scan.iter_mut().zip(&scan_v) {
+            *s = (*v as usize) / 4;
+        }
+        Self::from_pe(&pe, what, prescale, scan)
+    }
+
+    /// Read them out of [`Self::ICD`], the executable of the European 3.0 release ("Need For Speed
+    /// Porsche 2000"), which ships no `nfs5.exe`: its `Porsche.exe` is only the SafeDisc loader.
+    /// The `.rdata` of the `.icd` — the quantiser matrix and both VLC arrays — is plain and sits at
+    /// the same addresses as in `nfs5.exe`; its `.data` is encrypted, so the two tables that live
+    /// there are computed instead: [`aan_prescale`] and [`transposed_zigzag`], which equal the
+    /// executable's own (`real_data.rs`, `the_computed_mad_tables_match_nfs5_exe`).
+    pub fn from_icd(icd: &[u8]) -> Result<Self, FormatError> {
+        let pe = PeImage::parse(icd)?;
+        Self::from_pe(&pe, Self::ICD, aan_prescale(), transposed_zigzag())
+    }
+
+    /// The tables out of the executable's `.rdata` (quantiser matrix, VLC arrays) and the lookup
+    /// tables 0x56CB00 builds from them.
+    fn from_pe(pe: &PeImage<'_>, what: &'static str, prescale: [i32; 64], scan: [usize; 64]) -> Result<Self, FormatError> {
         let miss = |va: u32| FormatError::UnexpectedValue { what, offset: va as usize, expected: "a mapped .rdata address".into(), found: "unmapped".into() };
 
         let quant_v = pe.i32s(va::QUANT, 64).ok_or_else(|| miss(va::QUANT))?;
-        let prescale_v = pe.i32s(va::PRESCALE, 64).ok_or_else(|| miss(va::PRESCALE))?;
-        let scan_v = pe.i32s(va::SCAN, 64).ok_or_else(|| miss(va::SCAN))?;
         // the one sanity check that the addresses still point at what the note says they do: the
         // matrix starts with the MPEG-1 default intra matrix's first row
         if quant_v[..8] != [8, 16, 19, 22, 26, 27, 29, 34] {
@@ -287,12 +313,6 @@ impl MadTables {
         }
         let mut quant = [0i32; 64];
         quant.copy_from_slice(&quant_v);
-        let mut prescale = [0i32; 64];
-        prescale.copy_from_slice(&prescale_v);
-        let mut scan = [0usize; 64];
-        for (s, v) in scan.iter_mut().zip(&scan_v) {
-            *s = (*v as usize) / 4;
-        }
 
         let read = |from: u32, to: u32| -> Result<Vec<VlcRecord>, FormatError> {
             let n = ((to - from) / 16) as usize;
@@ -362,6 +382,8 @@ impl MadTables {
     /// The name of the small table file a self-contained app bundle carries instead of the whole
     /// executable (`packaging/make_app.sh --with-data`, written by the `extract_mad_tables` example).
     pub const FILE: &'static str = "madtables.bin";
+    /// The executable of the European 3.0 release, beside `GameData` there ([`Self::from_icd`]).
+    pub const ICD: &'static str = "PORSCHE.ICD";
     const MAGIC: &'static [u8; 8] = b"NFSMADT1";
 
     /// These tables as the [`Self::FILE`] blob: the magic, then `flat`, `quant`, `prescale` and
@@ -399,15 +421,37 @@ impl MadTables {
     }
 
     /// The tables for the game at `root`: [`Self::FILE`] when a bundle carries it, otherwise read
-    /// out of the installation's own `nfs5.exe`.
+    /// out of the installation's own `nfs5.exe`, or out of [`Self::ICD`] when there is none (the
+    /// European 3.0 release).
     pub fn load(root: &std::path::Path) -> Result<Self, FormatError> {
         if let Ok(d) = std::fs::read(root.join(Self::FILE)) {
             return Self::from_bytes(&d);
         }
-        let exe = std::fs::read(root.join("nfs5.exe"))
+        if let Ok(exe) = std::fs::read(root.join("nfs5.exe")) {
+            return Self::from_exe(&exe);
+        }
+        let icd = std::fs::read(root.join(Self::ICD))
             .map_err(|_| FormatError::Truncated { what: "nfs5.exe", offset: 0, needed: 1 })?;
-        Self::from_exe(&exe)
+        Self::from_icd(&icd)
     }
+}
+
+/// The AAN prescale table `nfs5.exe` keeps at `0x5E283C`, computed: `round(8192 / (s(u)·s(v)))`,
+/// row-major, with `s(0) = 1` and `s(k) = √2·cos(kπ/16)`. No entry is closer than 0.04 to a
+/// rounding boundary, so the result does not depend on the platform's `cos`.
+pub fn aan_prescale() -> [i32; 64] {
+    let s = |k: usize| if k == 0 { 1.0 } else { std::f64::consts::SQRT_2 * (k as f64 * std::f64::consts::PI / 16.0).cos() };
+    std::array::from_fn(|i| (8192.0 / (s(i / 8) * s(i % 8))).round() as i32)
+}
+
+/// The scan table `nfs5.exe` keeps at `0x5E2940` (as byte offsets, ×4), computed: the MPEG-1
+/// zig-zag order (ISO/IEC 11172-2), transposed — scan position → raster element index.
+pub fn transposed_zigzag() -> [usize; 64] {
+    const ZIGZAG: [usize; 64] = [
+        0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+        35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+    ];
+    std::array::from_fn(|i| (ZIGZAG[i] % 8) * 8 + ZIGZAG[i] / 8)
 }
 
 // -------------------------------------------------------------------------------------------
@@ -856,6 +900,23 @@ impl MadDecoder {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod computed_table_tests {
+    /// The shape of the computed tables, without the game: the prescale is symmetric and 8192 at
+    /// DC; the scan visits every coefficient once and starts down the first column.
+    #[test]
+    fn the_computed_tables_are_well_formed() {
+        let p = super::aan_prescale();
+        assert_eq!(p[0], 8192);
+        assert!((0..64).all(|i| p[i] == p[(i % 8) * 8 + i / 8]));
+        let s = super::transposed_zigzag();
+        let mut seen = [false; 64];
+        s.iter().for_each(|&i| seen[i] = true);
+        assert!(seen.iter().all(|&b| b));
+        assert_eq!(s[..6], [0, 8, 1, 2, 9, 16]);
     }
 }
 
