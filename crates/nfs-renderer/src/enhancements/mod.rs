@@ -190,7 +190,7 @@ switches! {
     // as when E20 / E30 left (an old file's "E25" key is ignored, an `NFS_ENH` "E25" is reported unknown)
     /// ENHANCEMENT E22 frame rate limit
     E22,
-    /// ENHANCEMENT E27 motion blur
+    /// ENHANCEMENT E27 motion blur: 0 off, 1 by mask, 2 per-pixel motion, 3 radial (listed by cost, `E27_ORDER`)
     E27,
     /// ENHANCEMENT E28 lens dirt
     E28,
@@ -569,6 +569,14 @@ impl Enhancements {
     pub const E51_WHERE_SUN: u8 = 1;
     /// E51: «always»
     pub const E51_ALWAYS: u8 = 2;
+    /// E27, the motion blur's styles (E27-KEEP 2026-12-12; the menu lists them in the order of their frame cost, [`E27_ORDER`]):
+    /// «by mask» (the camera's motion of every pixel, the player's car masked out), the stored number of the former «light»
+    pub const E27_MASK: u8 = 1;
+    /// E27: «per-pixel motion» (every pixel by its own motion: the camera's and its object's; the reconstruction filter), the
+    /// stored number of the former «medium»
+    pub const E27_PIXEL: u8 = 2;
+    /// E27: «radial» (the smear toward the direction of travel, by the camera's speed alone), as before
+    pub const E27_RADIAL: u8 = 3;
 }
 
 impl Enhancements {

@@ -239,6 +239,10 @@ mod tests {
         }
         for ms in [false, true] {
             v.push((format!("motion blur ms={ms}"), crate::camfx::blur_source(ms)));
+            // ENHANCEMENT E27 (per-pixel motion): the velocity pass and the object pass
+            v.push((format!("motion blur velocity ms={ms}"), crate::camfx::vel_source(ms)));
+            v.push((format!("motion blur key ms={ms}"), crate::camfx::key_source(ms)));
+            v.push((format!("motion blur objects ms={ms}"), crate::gpu::blur_obj_source(ms)));
             v.push((format!("dof ms={ms}"), crate::dof::source(ms)));
             for in_place in [false, true] {
                 v.push((format!("drops ms={ms} in_place={in_place}"), crate::drops::source(ms, in_place)));
@@ -251,6 +255,8 @@ mod tests {
                 }
             }
         }
+        v.push(("motion blur tiles".to_string(), crate::camfx::vel_tile_source()));
+        v.push(("motion blur gather".to_string(), crate::camfx::vel_gather_source()));
         v.push(("shafts mask".to_string(), crate::shafts::mask_source()));
         v.push(("shafts zmask".to_string(), crate::shafts::zmask_source()));
         for kind in DepthKind::ALL {

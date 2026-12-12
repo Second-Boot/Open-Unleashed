@@ -16,15 +16,11 @@
 //!   clock, so a replay (which re-simulates the same state) shakes the same way every time.
 
 use crate::*;
-use nfs_renderer::{KeepBox, MotionPrev};
+use nfs_renderer::MotionPrev;
 
-/// The exposure time the blur's streak covers, by level (light / medium), seconds.
-const BLUR_EXPOSURE: [f32; 3] = [0.0, 1.0 / 160.0, 1.0 / 80.0];
-/// How much larger than the car's model box the blur's sharp box is (m): the model's vertices lie on the box's faces,
-/// and the depth of an edge pixel (one sample of the multisampled depth) a little off them.
-const KEEP_MARGIN: f32 = 0.03;
-/// The model's scale for a `.TINYCAR` (`[0x5B37C8]`, the scale 0x4433D2 builds into the car's matrix).
-const TINY_SCALE: f32 = 0.4;
+/// The exposure time the blur's streak covers, seconds: one strength for the mask and per-pixel styles (E27-KEEP 2026-12-12: the
+/// former «medium»; the former «light» was 1 / 160 s). The radial style takes the camera's speed instead (`vel`).
+const BLUR_EXPOSURE: f32 = 1.0 / 80.0;
 /// The shake at amplitude 1 (the render camera's own delta, in its local axes): the angles are the old
 /// image-space shake's offset (0.35 % of the screen height) times the field of view, the roll in radians,
 /// the position offsets in metres (right, up).
@@ -53,13 +49,7 @@ pub(crate) struct CamFxState {
     /// this frame's shaken view for the renderer and its sun / flare, the cockpit rig and the culling margin
     /// (`None` = no shake: everything is the unshaken camera)
     pub(crate) view: Option<ShakeView>,
-    /// E27: the player's car model's box (model frame, the drawn origin `car+0x330 - M[1] car+0x3AC`: min, max) and the
-    /// car it was made for (model, body style, `.TINYCAR`; [`Self::car_box`]); kept by [`Self::reset`]
-    car_box: Option<(CarBoxKey, Option<(Vec3, Vec3)>)>,
 }
-
-/// The car a model box was made for: its model, body style and `.TINYCAR`.
-type CarBoxKey = (String, usize, bool);
 
 /// The shake in the camera's own axes: angles (radians) about its up / right / forward and the position offset (m).
 #[derive(Clone, Copy, Debug)]
@@ -124,29 +114,7 @@ impl CamFxState {
 impl CamFxState {
     /// Forget the history (a new race, the clock going backwards).
     pub(crate) fn reset(&mut self) {
-        *self = Self { car_box: self.car_box.take(), ..Self::default() };
-    }
-
-    /// E27: the player's car model's box, every drawn level of detail's (1 near, 5 the original's own box) and the
-    /// body style's articles (`nfs_game::world::car_model_box`), scaled as the model is drawn (0.4 for `.TINYCAR`); made
-    /// once per car (the model's articles are parsed again only when the car changes).
-    fn car_box(&mut self, car: &nfs_assets::car::CarAssets) -> Option<(Vec3, Vec3)> {
-        // compared in place: the model's name is cloned only when the box is made again, not every frame
-        if let Some(((model, style, tiny), b)) = &self.car_box
-            && (model.as_str(), *style, *tiny) == (car.model.as_str(), car.style_index, car.tiny)
-        {
-            return *b;
-        }
-        let key = (car.model.clone(), car.style_index, car.tiny);
-        let (mut lo, mut hi) = nfs_game::world::car_model_box(car, 1);
-        for lod in 2..=5 {
-            let (l, h) = nfs_game::world::car_model_box(car, lod);
-            (lo, hi) = (lo.min(l), hi.max(h));
-        }
-        let scale = if car.tiny { TINY_SCALE } else { 1.0 };
-        let b = hi.cmpgt(lo).all().then_some((lo * scale, hi * scale));
-        self.car_box = Some((key, b));
-        b
+        *self = Self::default();
     }
 }
 
@@ -174,9 +142,8 @@ fn fbm(t: f64, freq: f64, seed: u32) -> f32 {
 
 impl App {
     /// A frame's camera effects, after the camera slot has built `self.camera` (the unshaken camera the
-    /// game reads). `car_pos` / `car_rot` are the viewed car's drawn pose, `alpha` this frame's
-    /// interpolation fraction, `view` the camera slot's view.
-    pub(crate) fn camfx_frame(&mut self, car_pos: Vec3, car_rot: Quat, alpha: f32, view: u16) {
+    /// game reads). `alpha` is this frame's interpolation fraction, `view` the camera slot's view.
+    pub(crate) fn camfx_frame(&mut self, alpha: f32, view: u16) {
         self.scene.motion = None;
         self.camfx.view = None;
         if self.vehicle.is_none() {
@@ -229,12 +196,11 @@ impl App {
                 let turned = fwd(&cam).dot(fwd(&pc)).clamp(-1.0, 1.0).acos();
                 // a cut (a view change, a reset): further than any car goes in the span, or turned by 25 degrees
                 if span > 1e-4 && span < 0.2 && moved < 1.0 + 150.0 * span && turned < 0.44 {
-                    let shutter = (BLUR_EXPOSURE[blur.min(2) as usize] as f64 / span).min(1.0) as f32;
-                    // (level 3, the radial style, reads no depth: no box)
-                    let keep = if blur <= 2 { self.camfx_car_keep(car_pos, car_rot, view) } else { None };
+                    let shutter = (BLUR_EXPOSURE as f64 / span).min(1.0) as f32;
                     let vel = (cam.position - pc.position) / span as f32;
                     tracing::debug!(target: "camfx", moved, span, shutter, speed = moved / span, "motion blur frame");
-                    self.scene.motion = Some(MotionPrev { camera: pc, shutter, keep, vel });
+                    // (the per-pixel style takes the moving objects' own motion over the same span, `ct - pt`)
+                    self.scene.motion = Some(MotionPrev { camera: pc, shutter, vel, time: ct, prev_time: pt });
                 }
             }
         } else {
@@ -251,36 +217,6 @@ impl App {
     /// sound, the AI, the LOD pick and the camera slot read - is never the shaken one.**
     pub(crate) fn render_camera(&self) -> Camera {
         self.camfx.view.filter(|_| self.vehicle.is_some()).map_or(self.camera, |v| v.cam)
-    }
-
-    /// The player's car as a box in the world (chase views only: the bumper and driver views have no car in the
-    /// picture; the near-depth fade covers the hood and cabin). The blur tests each pixel's own point (its depth)
-    /// against it, so the road right beside the car blurs and the car itself stays sharp. `car_pos` is `car+0x330`,
-    /// `car+0x3AC` above the drawn model's origin. The box is the model's own (every level of detail) and
-    /// [`KEEP_MARGIN`] larger; a network replay viewing another car takes that car's half extents about `car+0x330`.
-    fn camfx_car_keep(&mut self, car_pos: Vec3, car_rot: Quat, view: u16) -> Option<KeepBox> {
-        if view <= 1 {
-            return None;
-        }
-        let seat = Self::viewed_seat_of(self.replay_net.as_ref(), self.replay_view);
-        let own = if seat.is_none() { self.camfx.car_box(&self.car) } else { None };
-        let (lo, hi) = match (seat, own, self.vehicle.as_ref()) {
-            (None, Some((lo, hi)), Some(v)) => {
-                let drop = Vec3::Y * v.body_lift;
-                (lo - drop, hi - drop)
-            }
-            _ => {
-                let v = match seat {
-                    Some(k) => self.road.opponents.get(k).map(|o| &o.vehicle),
-                    None => self.vehicle.as_ref(),
-                }?;
-                (-v.half_extents, v.half_extents)
-            }
-        };
-        if !hi.cmpgt(lo).all() {
-            return None;
-        }
-        Some(KeepBox { centre: car_pos + car_rot * ((lo + hi) * 0.5), rot: car_rot, half: (hi - lo) * 0.5 + Vec3::splat(KEEP_MARGIN) })
     }
 
     /// The shake of this frame from the viewed car's own state, `dt` seconds of sim clock after the last.

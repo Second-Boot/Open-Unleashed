@@ -176,6 +176,8 @@ impl App {
     /// The front end's music and speech: the CD player's advance, the end-of-era sting, the
     /// speech queue — none of it in a race.
     fn fe_frame_audio(&mut self) {
+        // the CD player's Title accessor update, 0x4BF0F0 -> the setter 0x4BEDC0: starts the shown title
+        self.cd_title_frame();
         // the front end's music, when the CD player started some: the end-of-stream advance
         // (0x4ADD6D) the race's audio update runs
         if self.vehicle.is_none()

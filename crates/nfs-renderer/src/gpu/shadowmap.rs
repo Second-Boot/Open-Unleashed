@@ -252,7 +252,7 @@ impl Core {
         order.sort_unstable();
         let base_vertex = self.base_vertex;
         pass.set_bind_group(1, &self.object_bg, &[]);
-        let (mut cur_pipe, mut cur_key, mut cur_mesh, mut cur_vb, mut cur_ib) = (None, u64::MAX, u32::MAX, u32::MAX, u32::MAX);
+        let (mut cur_pipe, mut cur_key, mut bound) = (None, u64::MAX, BoundMesh::default());
         let mut material_bound = false;
         let mut i = 0;
         while i < order.len() {
@@ -283,24 +283,8 @@ impl Core {
             }
             let mesh = &self.res.meshes[item.mesh.0 as usize];
             crate::prof::count_draw(u64::from(mesh.index_count / 3) * u64::from(n));
-            if base_vertex {
-                if cur_vb != mesh.vb_serial {
-                    crate::prof::cpu_count("n set_vertex/index_buffer (shadow)", 1);
-                    pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
-                    cur_vb = mesh.vb_serial;
-                }
-                if cur_ib != mesh.ib_serial {
-                    pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                    cur_ib = mesh.ib_serial;
-                }
-                let first_index = (mesh.index_offset / 4) as u32;
-                pass.draw_indexed(first_index..first_index + mesh.index_count, (mesh.vertex_offset / VERTEX_STRIDE) as i32, idx..idx + n);
-            } else {
-                if cur_mesh != item.mesh.0 {
-                    mesh.bind(pass);
-                    cur_mesh = item.mesh.0;
-                }
-                pass.draw_indexed(0..mesh.index_count, 0, idx..idx + n);
+            if bound.draw(pass, item.mesh.0, mesh, base_vertex, idx..idx + n) && base_vertex {
+                crate::prof::cpu_count("n set_vertex/index_buffer (shadow)", 1);
             }
             i += n as usize;
         }

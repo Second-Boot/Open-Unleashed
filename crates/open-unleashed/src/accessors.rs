@@ -469,47 +469,45 @@ impl App {
             }
             // A `Parts.*` accessor with **no** modifier: `FEAccessorWatch::tick` asks vtable +0x10
             // (§4.10), which is the base's 0x4BC4E0 — `this->slot12([this+0x18])`, the text of the
-            // accessor's **current row**, and that index is 0 out of the constructor and nothing
-            // in this port moves it.
+            // accessor's **current row**. The row is 0 out of the constructor and a click on a
+            // list row moves it (`self.fe.parts_sel` / `shop.install_sel`); `partsdesc.lay` and
+            // `carsetupdesc.lay` are sub-panels of `parts.lay` / `carsetup.lay`, so they read the
+            // same accessor and see the clicked row.
             //
-            // For `Parts.AllParts` row 0 is the first section header (0x5152E0's `row == 0` arm),
-            // whose text is `FEStrings` 2550, "PARTS AVAILABLE FOR %s", with the car (0x5157A1).
-            // For `Parts.InstallList` slot 12 is 0x516B50: `"%s %s"` of the row's part name and
-            // its type name, so row 0 is the first row of the list 0x5166E0 builds — the car's
-            // parts but the body and the spares that fit it, in 0x49C350's order
-            // (`Career::install_list`). *(Until 2026-09-25 this was the first installed part.)*
+            // `Parts.AllParts` slot 12 is 0x515CC0: 0x5152E0 decodes the row; kind 1 (a shop part)
+            // and kind 2 (a spare, 0x518B80) answer `"%s %s"` of `record+8` (family) and
+            // `0x4E06D0(record+4)` (the localised name) (0x515D2E...0x515D42); a section header
+            // (kind 0, the constructor's row) falls to the 2550 text with the car (0x5157A1).
+            // For `Parts.InstallList` slot 12 is 0x516B50: the same `"%s %s"` of the vector's
+            // record at the current row (0x516B69...0x516B84) - the list 0x5166E0 builds, in
+            // 0x49C350's order (`Career::install_list`).
             "Parts.AllParts" if modifier.is_empty() => {
+                let c = self.career.as_ref()?;
+                if let Some((title, _)) = parts_shop::PartsShop::all_parts_text(c, &self.fe.strings, self.fe.parts_open, self.fe.parts_sel) {
+                    return Some(title);
+                }
                 let (car, _) = self.garage_car()?;
                 self.fe.strings.get(2550)?.replacen("%s", &car.display_name.to_string(), 1)
             }
             "Parts.InstallList" if modifier.is_empty() => {
-                let c = self.career.as_ref()?;
-                let idx = garage_sel(c);
-                let p = match c.career.install_list(&c.tables, idx).first()? {
-                    nfs_game::shop::InstallRow::Fitted(id) => c.tables.parts.iter().find(|p| p.id == *id)?,
-                    nfs_game::shop::InstallRow::Spare(i) => c.career.spare_part(&c.tables, *i)?.0,
-                };
-                format!("{} {}", self.fe.strings.get(p.name_string_id).unwrap_or(""), p.kind_name)
+                self.fe.shop.install_text(self.career.as_ref()?, &self.fe.strings)?.0
             }
             // A `Parts.*` accessor **with** a modifier goes to vtable +0x14, and these two classes
             // override it with a function that never looks at the modifier at all: 0x515D60 and
-            // 0x516BA0 both take the accessor's current row and answer
-            // `FEStrings[part->nameStringId + 0x1F4]` — the part's **description**, 500 ids above
-            // its name. So `Parts.InstallList(DESC)` is the description of the first installed
-            // part, and `DESC` could have been any word.
+            // 0x516BA0 both take the accessor's current row (slot 0x28) and answer
+            // `FEStrings[part->nameStringId + 0x1F4]` - the part's **description**, 500 ids above
+            // its name; `DESC` could have been any word.
             //
-            // `Parts.AllParts(DESC)` is not portable: its current row is **0**, a section header
-            // (§4.x), and 0x5152E0's header arms leave the fourth and fifth out-parameters
-            // untouched (0x5152EE, 0x515346), so 0x515DCA reads an uninitialised stack slot. The
-            // original's answer there is undefined; this port draws nothing.
+            // `Parts.AllParts(DESC)` on a part row (kind 1 / 2, 0x515DA2 / 0x515DB9) is that
+            // string. While a section header (kind 0) is current 0x5152E0's header arms leave the
+            // fourth and fifth out-parameters untouched (0x5152EE, 0x515346), so 0x515DCA reads an
+            // uninitialised stack slot; the original's answer there is undefined, this port draws
+            // nothing.
+            "Parts.AllParts" => {
+                parts_shop::PartsShop::all_parts_text(self.career.as_ref()?, &self.fe.strings, self.fe.parts_open, self.fe.parts_sel)?.1?
+            }
             "Parts.InstallList" => {
-                let c = self.career.as_ref()?;
-                let idx = garage_sel(c);
-                let p = match c.career.install_list(&c.tables, idx).first()? {
-                    nfs_game::shop::InstallRow::Fitted(id) => c.tables.parts.iter().find(|p| p.id == *id)?,
-                    nfs_game::shop::InstallRow::Spare(i) => c.career.spare_part(&c.tables, *i)?.0,
-                };
-                self.fe.strings.get(p.name_string_id + 500)?.to_string()
+                self.fe.shop.install_text(self.career.as_ref()?, &self.fe.strings)?.1?
             }
             _ => return self.other_accessor(base, modifier),
         })
@@ -719,38 +717,38 @@ impl App {
                 let playing = self.snd.music.as_ref().is_some_and(|m| m.now_playing().is_some());
                 self.fe.strings.get(if playing { 10327 } else { 10328 })?.to_string()
             }
-            // The three timing lines. All of them end in `FEStrings[0x2859]` — `"%02d:%02d"` — over
-            // a millisecond count divided by 1000, then `/60` and `%60` (0x4BED1F, 0x4BEF6E).
+            // The timing lines, all ending in `FEStrings[0x2859]` `"%02d:%02d"` over a millisecond
+            // count divided by 1000, then `/60` and `%60` (0x4BED1F, 0x4BEF6E, 0x4BF03B).
             //
             // * `SelectedList(TOTALPLAY)` sums `track + 0x20` over the whole playlist (0x4BED16);
-            // * `Title(TRACKPLAY)` is the current track's own length;
-            // * `Title(SONGTIMEREMAIN)` is the elapsed time, or the length minus it when the
-            //   `CDPlayer.View` toggle is set (0x4BEF66). Nothing is playing in the front end, so
-            //   the elapsed time is zero.
+            // * `Title(TRACKPLAY)` (0x4BF005) is the **shown title's** song-table `+0x20` - the record
+            //   at the accessor's index, not the playlist's first song;
+            // * `Title(SONGTIMEREMAIN)` (0x4BEF06): nothing playing (`[0x4AD6F0()+4] == 0`, no song
+            //   chosen) -> 00:00, else `[+8]` = `MusicGlobals+0xA0`, the REMAINING ms of the playing
+            //   stream; with `CDPlayer.View` set (0x4BEF62 `test eax, eax`) the record's `+0x20` minus it.
             "CDPlayer.SelectedList" | "CDPlayer.Title"
                 if matches!(modifier, "TOTALPLAY" | "TRACKPLAY" | "SONGTIMEREMAIN") =>
             {
-                // `[0x65B62C]`, the CD player's own list (`App::cd_playlist`)
-                let list: Vec<usize> = self.cd_playlist();
-                let len = |i: usize| self.snd.music_lengths.get(i).copied().unwrap_or(0) as u64;
+                let len = |i: usize| self.snd.music_lengths.get(i).copied().unwrap_or(0) as i64;
+                // the shown title's record (the accessor's index, 0x4BEF0D)
+                let shown = || self.cd_shown().map_or(0, |(_, i, _)| len(i));
                 let ms = match modifier {
-                    "TOTALPLAY" => list.iter().map(|i| len(*i)).sum::<u64>(),
-                    "TRACKPLAY" => len(list.first().copied().unwrap_or(0)),
-                    // the elapsed time, which is 0 with nothing playing; `CDPlayer.View` would
-                    // make it the remainder instead
-                    _ if self.choice_index(choice::CDPLAYER_VIEW).is_some_and(|(i, _)| i != 0) => len(list.first().copied().unwrap_or(0)),
-                    _ => 0,
+                    // `[0x65B62C]`, the CD player's own list (`App::cd_playlist`)
+                    "TOTALPLAY" => self.snd.audio_settings.playlist.iter().map(|i| len(*i)).sum::<i64>(),
+                    "TRACKPLAY" => shown(),
+                    _ => {
+                        let remaining = self.snd.music.as_ref().and_then(|m| m.counter_remaining_ms());
+                        let elapsed_view = self.choice_index(choice::CDPLAYER_VIEW).is_some_and(|(i, _)| i != 0);
+                        cd_counter_ms(remaining, shown(), elapsed_view)
+                    }
                 };
-                let secs = ms / 1000;
-                format!("{:02}:{:02}", secs / 60, secs % 60)
+                cd_clock_text(ms)
             }
             // the title line. 0x4BEE70 reads the song table at the accessor's own index — the song
             // `SKIPFWD` / `SKIPBK` step to (0x4BEDC0) — and answers the empty string only when the
             // table itself is empty
             "CDPlayer.Title" if modifier.is_empty() => {
-                let names = self.cd_names();
-                let table = Self::cd_table(&names);
-                let (_, n) = table.get(self.fe.cd_title.min(table.len().checked_sub(1)?))?;
+                let (_, _, n) = self.cd_shown()?;
                 nfs_audio::music::split_title(n).0.to_string()
             }
             _ => return self.other_accessor(base, modifier),
@@ -957,5 +955,47 @@ mod tests {
         assert_eq!(keyboard_device_name(&with("keyboard %s")), "Keyboard");
         assert_eq!(keyboard_device_name(&with("Tastatur %s")), "Keyboard");
         assert_eq!(keyboard_device_name(&nfs_formats::locale::Strings::default()), "Keyboard");
+    }
+}
+
+/// The counter's millisecond value (0x4BEF06…0x4BEF6C): nothing playing (`remaining` `None`) is 0, else the
+/// stream's remaining ms, or in the `CDPlayer.View` "elapsed" view the shown record's `+0x20` length minus
+/// it (a signed subtraction, 0x4BEF6C `sub edi, eax`).
+pub(crate) fn cd_counter_ms(remaining: Option<i32>, record_len: i64, elapsed_view: bool) -> i64 {
+    match remaining {
+        None => 0,
+        Some(r) if elapsed_view => record_len - r as i64,
+        Some(r) => r as i64,
+    }
+}
+
+/// `FEStrings[0x2859]` `"%02d:%02d"` over `ms / 1000` (truncating, 0x4BEF6E) as minutes and seconds.
+pub(crate) fn cd_clock_text(ms: i64) -> String {
+    let secs = ms / 1000;
+    format!("{:02}:{:02}", secs / 60, secs % 60)
+}
+
+#[cfg(test)]
+mod cd_counter_tests {
+    use super::*;
+
+    #[test]
+    fn the_counter_shows_remaining_or_elapsed_from_the_shown_titles_record() {
+        // live original, Activator (record +0x20 147868, stream 148243 ms): remaining view
+        assert_eq!(cd_clock_text(cd_counter_ms(Some(96664), 147868, false)), "01:36");
+        // elapsed view: length - remaining; 28328 elapsed of a 141885 stream at record 141528
+        assert_eq!(cd_clock_text(cd_counter_ms(Some(113557), 141528, true)), "00:27");
+        // nothing playing: 00:00 in both views
+        assert_eq!(cd_clock_text(cd_counter_ms(None, 147868, false)), "00:00");
+        assert_eq!(cd_clock_text(cd_counter_ms(None, 147868, true)), "00:00");
+        // the record's length can be shorter than the stream: the first instants are slightly negative
+        assert_eq!(cd_clock_text(cd_counter_ms(Some(148243), 147868, true)), "00:00");
+    }
+
+    #[test]
+    fn track_time_is_the_titles_record_length() {
+        assert_eq!(cd_clock_text(147868), "02:27");
+        assert_eq!(cd_clock_text(141528), "02:21");
+        assert_eq!(cd_clock_text(0), "00:00");
     }
 }

@@ -212,6 +212,18 @@ fn the_real_registry_is_well_formed() {
     assert_eq!(REGISTRY[E22.0 as usize].default_level, 6); // frame rate limit: auto (2026-10-04)
     assert_eq!(REGISTRY[E27.0 as usize].token, "E27");
     assert_eq!(REGISTRY[E27.0 as usize].default_level, 0); // motion blur: off (taste)
+    // E27-KEEP: off and three styles; the stored numbers keep the former levels' places (1 light -> by mask, 2 medium -> per-pixel
+    // motion, 3 radial), the menu lists them by frame cost: off / radial / by mask / per-pixel motion
+    assert_eq!(REGISTRY[E27.0 as usize].levels.len(), 4);
+    assert_eq!((Enhancements::E27_MASK, Enhancements::E27_PIXEL, Enhancements::E27_RADIAL), (1, 2, 3));
+    assert_eq!(combo_levels(E27.0 as usize), &[0, Enhancements::E27_RADIAL, Enhancements::E27_MASK, Enhancements::E27_PIXEL]);
+    assert!(level_rank(E27, Enhancements::E27_RADIAL) < level_rank(E27, Enhancements::E27_MASK));
+    assert!(level_rank(E27, Enhancements::E27_MASK) < level_rank(E27, Enhancements::E27_PIXEL));
+    assert_eq!(REGISTRY[E27.0 as usize].levels[Enhancements::E27_RADIAL as usize][0], "radial");
+    assert_eq!(REGISTRY[E27.0 as usize].levels[Enhancements::E27_MASK as usize][1], "по маске");
+    assert_eq!(REGISTRY[E27.0 as usize].levels[Enhancements::E27_PIXEL as usize][1], "по движению пикселей");
+    assert!(LITE_PRESET.iter().all(|(s, _)| *s != E27));
+    assert_eq!(Enhancements::all().level(E27), 0);
     assert_eq!(REGISTRY[E28.0 as usize].token, "E28");
     assert_eq!(REGISTRY[E29.0 as usize].token, "E29");
     assert_eq!(REGISTRY[E29.0 as usize].default_level, 1); // camera shake: light
@@ -267,13 +279,15 @@ fn the_real_registry_is_well_formed() {
     assert_eq!(REGISTRY[E54.0 as usize].token, "E54");
     assert_eq!(REGISTRY[E54.0 as usize].default_level, 0);
     assert_eq!(REGISTRY[E54.0 as usize].levels.len(), 2);
-    // ENHANCEMENT E55: the chase cameras turned with the right stick, the last entry: off / on, off by default
-    assert_eq!(E55.0 as usize, REGISTRY.len() - 1);
+    // ENHANCEMENT E55: the chase cameras turned with the right stick: off / on, off by default
     assert_eq!(E55.0, E54.0 + 1);
     assert_eq!(REGISTRY[E55.0 as usize].token, "E55");
     assert_eq!(REGISTRY[E55.0 as usize].default_level, 0);
     assert_eq!(REGISTRY[E55.0 as usize].levels.len(), 2);
     assert!(LITE_PRESET.iter().all(|(s, _)| *s != E55));
+    assert_eq!(E55.0 as usize, REGISTRY.len() - 1);
+    // E27-KEEP: no separate switch for the blur's method; its styles are E27's levels
+    assert!(!REGISTRY.iter().any(|e| e.token == "E56"));
     assert_eq!((E39.0, E40.0, E41.0, E42.0, E43.0, E44.0, E47.0), (35, 36, 37, 38, 39, 40, 41));
     // ENHANCEMENT E48: the steady slope lift of the chase cameras, index 43, on by default, off / on
     assert_eq!(E48.0, 42);

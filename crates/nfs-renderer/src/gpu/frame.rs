@@ -640,10 +640,12 @@ impl Core {
             _ => Fold::None,
         };
         let shafts_ms = overlay && (haze.is_some() || lbeam.is_some() || (shafts.is_some() && fold_shafts != Fold::Flare));
-        // ENHANCEMENT E27: the depth is kept to the end of the frame for the motion blur (the main view's float scene)
+        // ENHANCEMENT E27: the depth is kept to the end of the frame for the motion blur's streak styles (the main view's float
+        // scene; PERF REVIEW-032: not for «radial», which reads no depth)
         // ENHANCEMENT ENH-TEMPORAL: ... and for the temporal pass (and the upscaler after it)
+        let blur_depth = matches!(self.enhancements.level(crate::E27), crate::Enhancements::E27_MASK | crate::Enhancements::E27_PIXEL);
         let keep_depth = f.tcur.is_some()
-            || (((scene.motion.is_some() && self.enhancements.is_on(crate::E27))
+            || (((scene.motion.is_some() && blur_depth)
                 // ENHANCEMENTS E7 / E31: ... and for the depth of field (the photo mode's or a replay's lens)
                 || scene.dof.is_some()
                 // ENHANCEMENT E40: ... and for the windscreen drops
@@ -1013,6 +1015,12 @@ impl Core {
         drop(cpu);
         let _cpu = crate::prof::cpu_span("encode: scene post (shafts / haze / overlay / sprites)");
         let shafts_fold = self.scene_depth_passes(&mut encoder, post, tg, camera, overlay, soft_view);
+        // ENHANCEMENT E27 (by mask, per-pixel motion): the motion blur's object pass of the main view (the moving objects' own motion, or the player's
+        // car mask), over the finished depth
+        if let Some(mask) = self.blur_obj_method(scene, with_sprites, depth_far) {
+            self.blur_obj_pass(&mut encoder, scene, n, &buckets, &scratch.draws, camera, aspect, chain::depth_src(ms, depth_view), (target.width(), target.height()), mask);
+            crate::prof::mark(&mut encoder, Stage::BlurObjects);
+        }
         // The lens flare's test (0x460525): the block of the finished 3-D pass, before the flare's
         // own elements are laid over it
         if let Some(p) = probe.filter(|p| p.test) {
@@ -1078,7 +1086,7 @@ impl<'a> FrameTargets<'a> {
 
 /// The stage an item draws in (its bucket), in drawing order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum DrawStage {
+pub(super) enum DrawStage {
     /// no depth test: the sky layers and the sun
     Sky,
     Opaque,

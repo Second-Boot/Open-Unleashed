@@ -208,7 +208,7 @@ impl Core {
                 pass.set_bind_group(1, &self.object_bg, &[]);
                 // (the mesh layout's sky map group is 2, the material's 3: `shader.wgsl`)
                 pass.set_bind_group(2, self.sky_bgs[self.res.white.0 as usize].as_ref().expect("white sky bind group"), &[]);
-                let (mut cur_pipe, mut cur_mat, mut cur_vb, mut cur_ib, mut cur_mesh) = (usize::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX);
+                let (mut cur_pipe, mut cur_mat, mut bound) = (usize::MAX, u32::MAX, BoundMesh::default());
                 let pipe_of = |d: &ItemDraw| (d.group.cull as usize) * 2 + usize::from(d.group.group != pipelines::Group::Solid);
                 let mut i = 0;
                 while i < items.len() {
@@ -231,25 +231,7 @@ impl Core {
                         pass.set_bind_group(3, &self.res.materials[(d.material >> 1) as usize].bind_group, &[]);
                         cur_mat = d.material;
                     }
-                    let mesh = &self.res.meshes[d.mesh as usize];
-                    if self.base_vertex {
-                        if cur_vb != mesh.vb_serial {
-                            pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
-                            cur_vb = mesh.vb_serial;
-                        }
-                        if cur_ib != mesh.ib_serial {
-                            pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                            cur_ib = mesh.ib_serial;
-                        }
-                        let first_index = (mesh.index_offset / 4) as u32;
-                        pass.draw_indexed(first_index..first_index + mesh.index_count, (mesh.vertex_offset / VERTEX_STRIDE) as i32, idx..idx + n);
-                    } else {
-                        if cur_mesh != d.mesh {
-                            mesh.bind(&mut pass);
-                            cur_mesh = d.mesh;
-                        }
-                        pass.draw_indexed(0..mesh.index_count, 0, idx..idx + n);
-                    }
+                    bound.draw(&mut pass, d.mesh, &self.res.meshes[d.mesh as usize], self.base_vertex, idx..idx + n);
                     i += n as usize;
                 }
             }

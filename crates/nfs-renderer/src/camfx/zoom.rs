@@ -1,4 +1,4 @@
-//! ENHANCEMENT E27 level 3, the radial style: Need for Speed: Underground 2's motion blur (its exe's fcn.005cc470 for the
+//! ENHANCEMENT E27 «radial»: Need for Speed: Underground 2's motion blur (its exe's fcn.005cc470 for the
 //! parameters, fcn.005c5c10 for the smear, run twice, the second time at 4x the offsets, then blended over the scene by a
 //! weight that grows with the speed). Not the Porsche original's (it has none): an enhancement like the depth-based style.
 //! The whole image is smeared toward the camera's motion projected into clip space; it reads no depth and needs no mask:

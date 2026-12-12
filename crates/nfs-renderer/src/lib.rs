@@ -70,7 +70,7 @@ mod upscale;
 mod wgsl;
 
 pub use camera::Camera;
-pub use camfx::{KeepBox, MotionPrev};
+pub use camfx::MotionPrev;
 pub use dof::{Dof, F_MAX as DOF_F_MAX, F_MIN as DOF_F_MIN};
 pub use drops::Drops;
 pub use haze::{HAZE_LAMPS, Haze, HazeLamp};

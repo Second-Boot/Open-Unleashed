@@ -50,6 +50,8 @@ pub(super) struct Layouts {
     pub(super) sky: wgpu::BindGroupLayout,
     pub(super) sprite: wgpu::BindGroupLayout,
     pub(super) mesh: wgpu::PipelineLayout,
+    /// the object buffer's group (ENHANCEMENT E27's object pass binds it too)
+    pub(super) object: wgpu::BindGroupLayout,
 }
 
 /// ENHANCEMENT E7 / the lens flare's frame read-backs ([`Core::set_lens_enabled`]).

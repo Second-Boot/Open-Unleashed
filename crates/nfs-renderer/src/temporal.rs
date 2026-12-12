@@ -25,9 +25,9 @@
 
 use crate::gfx::{self, Fullscreen, PostCtx};
 use crate::wgsl;
-use crate::camera::{vp64, vp64_at};
+use crate::camera::{dmat, f32_cols, vp64, vp64_at};
 use crate::{Camera, DrawItem};
-use glam::{DMat4, Mat4};
+use glam::Mat4;
 
 /// The motion vectors' format (what `wgpu-ffx`'s `FsrDispatchInfo::motion_vectors` takes).
 pub(crate) const MV_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
@@ -128,8 +128,10 @@ pub(crate) fn jittered(vp: Mat4, ndc: [f32; 2]) -> Mat4 {
 const CUT_DISTANCE: f32 = 40.0;
 const CUT_TURN: f32 = 0.5;
 /// An item without an identical previous transform is the one of its (mesh, material) that was left unpaired
-/// before it, when that was this close (metres): a car does not move further between two frames.
-const PAIR_REACH: f32 = 12.0;
+/// before it, when that was this close (metres): a car does not move further between two frames. An item with an id
+/// further from its previous place is a respawn / a cut of that object: the camera's motion alone (here and in E27's
+/// object motion, `camfx::motion`).
+pub(crate) const PAIR_REACH: f32 = 12.0;
 
 struct Prev {
     cam: Camera,
@@ -233,9 +235,8 @@ impl Temporal {
             Some(p) => (vp64(&p.cam, p.aspect, p.mirror), vp64_at(&p.cam, p.aspect, p.mirror, true)),
             None => (cur, vp64_at(cam, aspect, mirror, true)),
         };
-        let f32s = |m: DMat4| m.to_cols_array().map(|v| v as f32);
-        out.mats.push(f32s(prev_vp * inv_cur));
-        out.mats.push(f32s(prev_rot_vp * vp64_at(cam, aspect, mirror, true).inverse()));
+        out.mats.push(f32_cols(prev_vp * inv_cur));
+        out.mats.push(f32_cols(prev_rot_vp * vp64_at(cam, aspect, mirror, true).inverse()));
         // this frame's items by key (draw order kept within a key)
         self.keys.clear();
         self.cur_items.clear();
@@ -256,7 +257,6 @@ impl Temporal {
         self.keys.sort_unstable();
         self.id_keys.sort_unstable();
         tracing::trace!(target: "temporal", items = n, with_id = self.id_keys.len(), pieces = self.id_keys.iter().filter(|k| k.0 & 0xF000_0000 == crate::MOTION_PIECE).count(), movers = self.id_keys.iter().filter(|k| k.0 & 0xF000_0000 != crate::MOTION_CAR).count(), "temporal motion ids");
-        let dmat = |m: &[f32; 16]| DMat4::from_cols_array(&m.map(f64::from));
         let have_prev = self.prev.is_some();
         // ENHANCEMENT E37: the items with an id: the previous frame's transform of the same id, the same transform =
         // static (the camera's motion alone), else the object's own motion too (a partner further than `PAIR_REACH`
@@ -279,7 +279,7 @@ impl Temporal {
             }
             let r = prev_vp * dmat(&pm) * dmat(&m.to_cols_array()).inverse() * inv_cur;
             out.index[i as usize] = out.mats.len() as u32;
-            out.mats.push(f32s(r));
+            out.mats.push(f32_cols(r));
         }
         let mut j0 = 0usize;
         let (mut a, n_keys) = (0usize, self.keys.len());
@@ -331,7 +331,7 @@ impl Temporal {
                         }
                         let r = prev_vp * dmat(&pm) * dmat(&m.to_cols_array()).inverse() * inv_cur;
                         out.index[i as usize] = out.mats.len() as u32;
-                        out.mats.push(f32s(r));
+                        out.mats.push(f32_cols(r));
                     }
                 }
             }
@@ -735,7 +735,7 @@ impl Pass {
 /// `previous - current` of a world point, in pixels of the render size (y down), by the matrices alone: the
 /// reference the GPU's vectors are tested against.
 #[cfg(test)]
-fn project_px(vp: DMat4, p: glam::DVec3, size: (u32, u32)) -> glam::DVec2 {
+fn project_px(vp: glam::DMat4, p: glam::DVec3, size: (u32, u32)) -> glam::DVec2 {
     let c = vp * p.extend(1.0);
     let n = glam::DVec2::new(c.x / c.w, c.y / c.w);
     glam::DVec2::new((n.x * 0.5 + 0.5) * size.0 as f64, (0.5 - n.y * 0.5) * size.1 as f64)
@@ -802,15 +802,14 @@ mod tests {
         t.motion(&[item(1, 1, cur_car), item(2, 1, wall)], &[false, false], &cur_cam, aspect, false, &mut m);
         assert_eq!(m.index[1], 0, "the wall did not move: the static matrix");
         assert!(m.index[0] >= 2, "the car moved: its own matrix");
-        let to_mat = |a: &[f32; 16]| DMat4::from_cols_array(&a.map(f64::from));
         // a point of the car's body, in object space
         let local = DVec3::new(0.3, 0.7, 1.1);
-        let world_cur = (DMat4::from_cols_array(&cur_car.to_cols_array().map(f64::from)) * local.extend(1.0)).truncate();
-        let world_prev = (DMat4::from_cols_array(&prev_car.to_cols_array().map(f64::from)) * local.extend(1.0)).truncate();
+        let world_cur = (dmat(&cur_car.to_cols_array()) * local.extend(1.0)).truncate();
+        let world_prev = (dmat(&prev_car.to_cols_array()) * local.extend(1.0)).truncate();
         let (vp_cur, vp_prev) = (vp64(&cur_cam, aspect, false), vp64(&prev_cam, aspect, false));
         let want = project_px(vp_prev, world_prev, size) - project_px(vp_cur, world_cur, size);
         let clip_cur = vp_cur * world_cur.extend(1.0);
-        let prev_clip = to_mat(&m.mats[m.index[0] as usize]) * clip_cur;
+        let prev_clip = dmat(&m.mats[m.index[0] as usize]) * clip_cur;
         let n = glam::DVec2::new(prev_clip.x / prev_clip.w, prev_clip.y / prev_clip.w);
         let got_prev = glam::DVec2::new((n.x * 0.5 + 0.5) * size.0 as f64, (0.5 - n.y * 0.5) * size.1 as f64);
         let got = got_prev - project_px(vp_cur, world_cur, size);
@@ -818,7 +817,7 @@ mod tests {
         // the wall's point: the camera's motion alone
         let wp = DVec3::new(95.0, 2.0, 0.0);
         let want = project_px(vp_prev, wp, size) - project_px(vp_cur, wp, size);
-        let pc = to_mat(&m.mats[0]) * (vp_cur * wp.extend(1.0));
+        let pc = dmat(&m.mats[0]) * (vp_cur * wp.extend(1.0));
         let n = glam::DVec2::new(pc.x / pc.w, pc.y / pc.w);
         let got = glam::DVec2::new((n.x * 0.5 + 0.5) * size.0 as f64, (0.5 - n.y * 0.5) * size.1 as f64) - project_px(vp_cur, wp, size);
         assert!((got - want).length() < 0.01, "got {got:?} want {want:?}");
@@ -843,7 +842,7 @@ mod tests {
         // the rear-left wheel's matrix maps its current position to its previous one, not a front wheel's
         let cur = vp64(&cam, 1.6, false);
         let p_cur = DVec3::new(-0.8, 0.3, 1.4 - 1.2);
-        let c = DMat4::from_cols_array(&m.mats[4].map(f64::from)) * (cur * p_cur.extend(1.0));
+        let c = dmat(&m.mats[4]) * (cur * p_cur.extend(1.0));
         let back = cur.inverse() * c;
         let back = back.truncate() / back.w;
         assert!((back - DVec3::new(-0.8, 0.3, -1.2)).length() < 1e-3, "{back:?}");
@@ -880,7 +879,7 @@ mod tests {
         assert!(m.index.iter().all(|&i| i >= 2) && m.index[0] != m.index[1], "both rear wheels have a matrix of their own");
         let cur = vp64(&cam, 1.6, false);
         let p_cur = DVec3::new(-0.8, 0.3, 1.4 - 1.2);
-        let c = DMat4::from_cols_array(&m.mats[m.index[0] as usize].map(f64::from)) * (cur * p_cur.extend(1.0));
+        let c = dmat(&m.mats[m.index[0] as usize]) * (cur * p_cur.extend(1.0));
         let back = cur.inverse() * c;
         let back = back.truncate() / back.w;
         assert!((back - DVec3::new(-0.8, 0.3, -1.2)).length() < 1e-3, "{back:?}");
@@ -942,7 +941,7 @@ mod tests {
                     for (i, it) in items.iter().enumerate() {
                         let prev = if it.motion_id == crate::motion_item(1) { pos_a(f - 1.0) } else { pos_b(f - 1.0) };
                         let p = it.transform.w_axis.truncate();
-                        let c = DMat4::from_cols_array(&m.mats[m.index[i] as usize].map(f64::from)) * (cur * p.as_dvec3().extend(1.0));
+                        let c = dmat(&m.mats[m.index[i] as usize]) * (cur * p.as_dvec3().extend(1.0));
                         let b = cur.inverse() * c;
                         worst = worst.max((b.truncate() / b.w - prev.as_dvec3()).length());
                     }
@@ -967,7 +966,7 @@ mod tests {
         let cur = vp64(&cam, 1.6, false);
         // where a matrix of `m` sends the world point `p` (now): its place a frame ago
         let back_of = |m: &Motion, i: usize, p: Vec3| {
-            let c = DMat4::from_cols_array(&m.mats[m.index[i] as usize].map(f64::from)) * (cur * p.as_dvec3().extend(1.0));
+            let c = dmat(&m.mats[m.index[i] as usize]) * (cur * p.as_dvec3().extend(1.0));
             let b = cur.inverse() * c;
             b.truncate() / b.w
         };

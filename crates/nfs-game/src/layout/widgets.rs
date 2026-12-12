@@ -2486,9 +2486,8 @@ impl LayoutScreen {
         // 0x525310) — for every shipped case the port's `px, py` (a panel's offset is applied by
         // `embedded()`). The knob's index is the port's own scroll position (§4.45). The full
         // trace (settled 2026-09-28): `RE/notes/game-history.md` §33.4.
-        if scrolls {
-            self.list_scrollbar_sprites(out, aspect, i, px + panel_w, py, panel_h);
-        }
+        // The draw order is the original's: the row loop (0x4C670B...0x4C6917, its foot test at
+        // 0x4C6915), then the scrollbar `0x4DB530` at 0x4C693D - it covers the rows in its strip.
         // `textcolor` is black and the two highlights amber and dark red, all three
         // straight out of `ListBox.ctr`; a highlighted row's own text turns white
         // (0x4C67A6 → 0x4D87D0).
@@ -2674,6 +2673,9 @@ impl LayoutScreen {
                 out.push(self.quad(aspect, cx, ry, 1.0, 14.0, tint([0, 0, 0, 0xFF])));
             }
             ry += row.height();
+        }
+        if scrolls {
+            self.list_scrollbar_sprites(out, aspect, i, px + panel_w, py, panel_h);
         }
         super::fe_depth::apply(&mut out[inside_from..], inside);
     }

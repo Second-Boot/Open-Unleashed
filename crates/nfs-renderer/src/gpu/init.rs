@@ -167,7 +167,7 @@ impl Core {
                 proj: proj_samplers,
             },
             dummies: state::Dummies { _proj_default: proj_default, proj_default_view, refl_view: refl_dummy_view, _refl: refl_dummy, soft_view: soft_dummy_view, _soft: soft_dummy, probe: probe_dummy },
-            layouts: state::Layouts { globals: globals_layout, material: material_layout, sky: sky_layout, sprite: sprite_layout, mesh: pipeline_layout },
+            layouts: state::Layouts { globals: globals_layout, material: material_layout, sky: sky_layout, sprite: sprite_layout, mesh: pipeline_layout, object: object_layout },
             lens: state::Lens { enabled: false, surface_copy, pending: Vec::new(), done: Vec::new(), staged: Vec::new(), free: Vec::new() },
             diag: state::Diag {
                 gpu_time: crate::prof::WallTimer::new(crate::dbg::flags().gpu_time),

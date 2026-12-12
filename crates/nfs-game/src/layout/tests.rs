@@ -421,3 +421,29 @@ fn turning_e53_rebuilds_the_fonts_of_every_embedded_screen() {
     l.refresh_fonts(&mut r);
     assert_eq!(l.open_font_count(), (fresh.0, 0), "and back");
 }
+
+/// `FeListBox::draw` runs the row loop first (foot test 0x4C6915) and the scrollbar 0x4DB530
+/// after it (0x4C693D), so the scrollbar's track lies over the rows: its sprite comes after
+/// every row sprite of an overflowing list.
+#[test]
+fn the_list_scrollbar_is_drawn_after_the_rows() {
+    let _root = nfs_devdata::need_game!();
+    let Ok(paths) = GamePaths::locate() else { return };
+    let mut r = Renderer::headless((640, 480));
+    let mut l = LayoutScreen::load(&mut r, &paths, "advancedrepair").expect("advancedrepair.lay");
+    for _ in 0..120 {
+        l.advance_transition(16);
+    }
+    let list = l.list_boxes().into_iter().next().expect("a list box").index;
+    let rows: Vec<ListRow> = (0..60).map(|n| ListRow::GroupHeading(format!("row {n}"))).collect();
+    l.set_list_rows(list, rows, None);
+    let strings = Strings::default();
+    let sprites = l.sprites(640.0 / 480.0, &strings, None, &|_| None);
+    // the track is the one amber quad (0xFFBB00) of the screen; the heading rows are black quads
+    let amber = |s: &Sprite| (s.color[0] - 1.0).abs() < 0.01 && (s.color[1] - 0.733).abs() < 0.02 && s.color[2] < 0.01;
+    let track = sprites.iter().rposition(|s| amber(s)).expect("the scrollbar track");
+    // the heading rows' black rules that lie inside the track's vertical span
+    let (top, bottom) = (sprites[track].pos[1], sprites[track].pos[1] + sprites[track].size[1]);
+    let last_row = sprites.iter().rposition(|s| s.color[..3] == [0.0, 0.0, 0.0] && s.size[0] > 0.1 && s.pos[1] >= top && s.pos[1] < bottom).expect("a row rule");
+    assert!(track > last_row, "the scrollbar track ({track}) is drawn over the rows (last {last_row})");
+}

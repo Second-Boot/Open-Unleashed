@@ -247,10 +247,13 @@ pub const REGISTRY: &[Entry] = &[
         token: "E27",
         name: ["motion blur", "размытие в движении"],
         help: [
-            "a soft streak of the scenery at speed, from the camera's own movement (the car itself stays sharp); subtle, the faster the longer. \"radial\" is another style: the whole picture smeared toward the direction of travel above 90 km/h, stronger with the speed (the look of the 2004 street-racing games). Taste: off by default. Needs 'HDR and tone mapping' on",
-            "мягкая смазка окружения на скорости от самого движения камеры (машина остаётся чёткой); неброская, чем быстрее, тем длиннее. «Радиальное» - другой стиль: вся картинка смазывается к направлению движения выше 90 км/ч, тем сильнее, чем быстрее (как в уличных гонках 2004 года). На вкус: по умолчанию выключено. Нужен включённый «HDR и тонемап»",
+            "a soft streak of the scenery at speed (your car itself stays sharp), the styles in the order of their cost to the frame: \"radial\" smears the whole picture toward the direction of travel above 90 km/h, stronger with the speed (the look of the 2004 street-racing games); \"by mask\" streaks every pixel by the camera's own movement, with your car cut out of the blur (the other cars streak like the road); \"per-pixel motion\" streaks every pixel by its own movement on the screen, so your car (which the camera follows) stays sharp by itself, the road streaks right up to it and the other cars by how fast they move past you. Both streak styles have one strength (the former «medium»). Taste: off by default. Needs 'HDR and tone mapping' on",
+            "мягкая смазка окружения на скорости (сама машина остаётся чёткой), стили по возрастанию нагрузки на кадр: «радиальное» смазывает всю картинку к направлению движения выше 90 км/ч, тем сильнее, чем быстрее (как в уличных гонках 2004 года); «по маске» смазывает каждый пиксель по движению самой камеры, а ваша машина вырезана из размытия (другие машины смазываются как дорога); «по движению пикселей» смазывает каждый пиксель по его собственному движению на экране, поэтому ваша машина (за ней следует камера) остаётся чёткой сама собой, дорога смазывается вплотную к ней, а другие машины - по тому, как быстро они проносятся мимо. У обоих стилей со смазкой одна сила (прежняя «средне»). На вкус: по умолчанию выключено. Нужен включённый «HDR и тонемап»",
         ],
-        levels: &[["off", "выкл"], ["light", "слабо"], ["medium", "средне"], ["radial", "радиальное"]],
+        // E27-KEEP (2026-12-12): one setting for the style; the stored numbers keep the old ones' places (1 light -> by mask, 2 medium
+        // -> per-pixel motion, 3 radial), so a settings file or an `NFS_ENH=E27=<n>` of before keeps a like choice; the menu lists the
+        // styles in the order of their frame cost (`E27_ORDER`)
+        levels: &[["off", "выкл"], ["by mask", "по маске"], ["per-pixel motion", "по движению пикселей"], ["radial", "радиальное"]],
         default_level: 0,
         platforms: Platforms::All,
     },

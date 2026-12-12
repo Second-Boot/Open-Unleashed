@@ -17,6 +17,9 @@ mod folvar;
 #[cfg(test)]
 pub(crate) const TL_LAMP_BITS: usize = light_mask::LAMP_BITS;
 mod contact;
+mod blur_obj;
+#[cfg(test)]
+pub(crate) use blur_obj::blur_obj_source;
 mod fill;
 mod init;
 mod resources;
@@ -253,7 +256,53 @@ impl GpuMesh {
         pass.set_vertex_buffer(0, self.vertex_buf.slice(self.vertex_offset..self.vertex_offset + self.vertex_len.max(4)));
         pass.set_index_buffer(self.index_buf.slice(self.index_offset..self.index_offset + self.index_len.max(4)), wgpu::IndexFormat::Uint32);
     }
+}
 
+/// The mesh buffers a pass has bound, for its draws in turn (the shadow maps, the low lamp maps, E27's object pass): the arenas'
+/// vertex / index buffers by serial with base-vertex draws, else the mesh whose own slices are bound.
+#[derive(Clone, Copy)]
+struct BoundMesh {
+    vb: u32,
+    ib: u32,
+    mesh: u32,
+}
+
+impl Default for BoundMesh {
+    fn default() -> Self {
+        Self { vb: u32::MAX, ib: u32::MAX, mesh: u32::MAX }
+    }
+}
+
+impl BoundMesh {
+    /// Draw `instances` of mesh `id` (`mesh`), binding its buffers first when the pass holds others: with `base_vertex` the whole
+    /// arena once and the mesh as its range of indices and its first vertex, else the mesh's own slices ([`GpuMesh::bind`]).
+    /// Returns whether a vertex buffer was set (the profiler's count).
+    fn draw(&mut self, pass: &mut wgpu::RenderPass<'_>, id: u32, mesh: &GpuMesh, base_vertex: bool, instances: std::ops::Range<u32>) -> bool {
+        if !base_vertex {
+            let set = self.mesh != id;
+            if set {
+                mesh.bind(pass);
+                self.mesh = id;
+            }
+            pass.draw_indexed(0..mesh.index_count, 0, instances);
+            return set;
+        }
+        let set = self.vb != mesh.vb_serial;
+        if set {
+            pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
+            self.vb = mesh.vb_serial;
+        }
+        if self.ib != mesh.ib_serial {
+            pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+            self.ib = mesh.ib_serial;
+        }
+        let first_index = (mesh.index_offset / 4) as u32;
+        pass.draw_indexed(first_index..first_index + mesh.index_count, (mesh.vertex_offset / VERTEX_STRIDE) as i32, instances);
+        set
+    }
+}
+
+impl GpuMesh {
     /// A dynamic mesh ([`Core::upload_dynamic_mesh`]): buffers of its own, from offset 0, the whole buffers its range and reserve.
     fn dynamic(vertex_buf: wgpu::Buffer, index_buf: wgpu::Buffer, serial: u32, index_count: u32, bounds: ([f32; 3], f32), alpha_one: bool) -> Self {
         let (vertex_len, index_len) = (vertex_buf.size(), index_buf.size());

@@ -98,10 +98,10 @@ impl App {
             parts,
             tiny: self.cheat_bits & CHEAT_TINY != 0,
             glass: self.cheat_bits & CHEAT_GLASS != 0,
-            abs_accessor: if entry.abs { index("Car.ABS") } else { 0 },
-            traction_accessor: if entry.traction { index("Car.Traction") } else { 0 },
+            abs_accessor: through_predicate(entry.abs, index("Car.ABS")),
+            traction_accessor: through_predicate(entry.traction, index("Car.Traction")),
             // 0x4F1E40 forces `Car.Roof` to 0 on a car without the convertible flag
-            roof_accessor: if entry.cabrio { index("Car.Roof") } else { 0 },
+            roof_accessor: through_predicate(entry.cabrio, index("Car.Roof")),
         })
     }
 
@@ -761,3 +761,26 @@ impl App {
 const IDS_MCARNOTAVAILABLE: u32 = 814;
 /// `FEStrings` 825 `IDS_SCARNOTAVAILABLE`: "You selected the %s. You will need to download this car to Race." (0x4D5818…0x4D5864).
 const IDS_SCARNOTAVAILABLE: u32 = 825;
+
+/// A `Car.ABS` / `Car.Traction` / `Car.Roof` value as the accessor dump 0x4BC3D0 sends it. Its predicate (`[this+0x20]`, 0x4BC3F1…0x4BC40F:
+/// 0x4F1DA0 / 0x4F1DF0 / 0x4F1E40, registered at 0x4F25DF…) looks the `CARSETTINGS.CAR` record up through slot 0x90; with a record whose byte
+/// (`+0x2E2` ABS, `+0x2E3` traction, `+0x1BF` convertible) is set it returns false and the stored value goes on, otherwise (no record, or
+/// the byte clear: 0x4F1DDF) it writes 0 through its out pointer and returns true, and the dump pushes that 0. **Only the dumped copy is
+/// forced**: the accessor's own stored value is never touched, so the screen keeps what the player chose and a later car that has the
+/// feature gets it back. The race itself reads neither (`.ABS` is 0 and `.TRACTION` the mission's flag, `physics.md` §5.4).
+fn through_predicate(car_has_it: bool, value: u32) -> u32 {
+    if car_has_it { value } else { 0 }
+}
+
+#[cfg(test)]
+mod predicate_tests {
+    use super::through_predicate;
+
+    /// A car without ABS / traction control / a roof sends 0 whatever the accessor holds; one with it sends the value.
+    #[test]
+    fn a_car_without_the_feature_sends_zero() {
+        assert_eq!(through_predicate(false, 1), 0);
+        assert_eq!(through_predicate(true, 1), 1);
+        assert_eq!(through_predicate(true, 0), 0);
+    }
+}

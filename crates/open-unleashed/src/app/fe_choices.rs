@@ -1092,8 +1092,11 @@ pub(crate) const CHOICE_ACCESSORS: &[(&str, &str, &[u32])] = &[
     // Each one's sixth argument is a predicate — 0x4F1DA0, 0x4F1DF0 and 0x4F1E40 — that looks the
     // current car up through `CARSETTINGS.CAR` and, when the byte at `car+0x2E2` (ABS), `car+0x2E3`
     // (traction) or `car+0x1BF` (roof) is clear, forces the value to 0 and locks it. The roof's is
-    // applied where the race reads the value (`.CABRIODOWN`, the player's car upload); the other
-    // two, and the lock, are not.
+    // applied where the race reads the value (`.CABRIODOWN`, the player's car upload). The predicate
+    // is called from one place only, the accessor dump 0x4BC3D0 (0x4BC3F1…0x4BC40F): it forces the
+    // *dumped* copy, never the stored value, and the row's lock is 0x50CC30's, not the predicate's
+    // (`bind_settings_rows`). The race reads neither: `.ABS` is always 0 and `.TRACTION` the
+    // mission's flag (`physics.md` §5.4), so a stale "on" cannot reach it.
     // Three more the same walk turned up, each a `0x4BB680` call whose list this port had no row
     // for: `Car.Transmission` at 0x4F22B8 takes 0x5DAB5C, **560, 561** — "manual" and "automatic"
     // — and `fe.txt` names it `car[0].transmission`; `OwnedCar.PackageNum` at 0x4F1FD1 takes

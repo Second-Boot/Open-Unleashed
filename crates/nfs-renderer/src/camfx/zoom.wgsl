@@ -1,4 +1,4 @@
-// ENHANCEMENT E27 level 3, the radial style: the full-screen smear of Need for Speed: Underground 2's exe (fcn.005c5c10;
+// ENHANCEMENT E27 «radial»: the full-screen smear of Need for Speed: Underground 2's exe (fcn.005c5c10;
 // the Porsche original has no motion blur). Four taps of the whole image's rectangle, shifted and zoomed by `k * o`
 // (k = 0..3), weight 1/4 each; no depth, no mask.
 struct U { o: vec4<f32>, p: vec4<f32> };

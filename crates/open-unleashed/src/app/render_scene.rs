@@ -531,7 +531,7 @@ impl App {
             self.camfx.view = None;
             self.scene.motion = None;
         } else {
-            self.camfx_frame(car_pos, car_rot, alpha, view);
+            self.camfx_frame(alpha, view);
         }
         // ENHANCEMENTS E7 / E31: the photo mode's lens (its depth of field), the replay's lens
         self.photo_scene_fx();

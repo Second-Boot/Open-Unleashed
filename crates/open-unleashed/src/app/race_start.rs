@@ -1491,6 +1491,7 @@ impl App {
         // front-end launch the name argument 0x4EEDA0 sends to both (0x4EEDF1 / 0x4EEE7E)
         let plate = if self.fe0 { self.registry.get("car[0].license").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) } else { None };
         let mut text = self.page_text(0, plate.as_deref().unwrap_or(&self.player_name), None);
+        text.race_number = player_base_race_number(self.fe0, text.race_number);
         // a garage car brings its own race number (the front end's 0x4D1800 from `DecalNum`)
         if let (Some(n), true) = (self.owned_decal, self.owned_paint.is_some_and(|p| p.exterior == self.paint)) {
             text.race_number = n as i32;
@@ -1698,3 +1699,30 @@ pub(crate) fn fe_laps(circuits: &[String], track: &str, laps: u32) -> u32 {
 /// `TRAFFIC_DENSITY` 0..3 → number of traffic cars for a single race, quick knockout and knockout:
 /// `_ftol(index · 2.5)` (0x4FC13B, `traffic.md` §1). Career events use `{0, 2, 4, 8}` instead.
 pub(crate) const TRAFFIC_COUNT: [u32; 4] = [0, 2, 5, 7];
+
+/// The player's `.RACENUMBER` (`FECar+0x688`, key 0x24D streamed at 0x4EF15D) before a garage car's own number replaces it.
+///
+/// A front-end launch builds the player's `FECar` for a catalogue car at 0x4EB8D5…0x4EB90E: 0x4EB710 hands the accessor slots
+/// 34, 33, 32, 31, 30, 29, 36 to the constructor 0x4EE3B0 → `FECar::init` 0x4EEBA0, and slot 34 of a catalogue car is 0x502710,
+/// which answers **−1** ("none", `controls.md` §4.137: a quick race has package 0 and no decal); −1 prints nothing. Only a launch
+/// with no front end (`fe = 0`) reads the registry's `car[0].racenumber`; a missing key stays 0 there as in the original, whose
+/// 0x4B4DA0 clears the option block 0x6573E8 (0x3E24 bytes, 0x4B4DAA…0x4B4DB6; `.RACENUMBER` is 0x65859C) before the keys
+/// are applied — which is why the shipped `fe.txt` carries −1.
+fn player_base_race_number(fe0: bool, registry_value: i32) -> i32 {
+    if fe0 { registry_value } else { -1 }
+}
+
+#[cfg(test)]
+mod player_race_number_tests {
+    use super::player_base_race_number;
+
+    /// A quick race from the front end prints no number whatever the registry holds (a Windows user without
+    /// `car[0].racenumber` read 0 and got "00"); an `fe = 0` launch keeps the registry's value.
+    #[test]
+    fn a_front_end_catalogue_car_has_no_number() {
+        assert_eq!(player_base_race_number(false, 0), -1);
+        assert_eq!(player_base_race_number(false, 7), -1);
+        assert_eq!(player_base_race_number(true, 0), 0);
+        assert_eq!(player_base_race_number(true, -1), -1);
+    }
+}

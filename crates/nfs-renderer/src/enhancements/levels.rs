@@ -20,8 +20,14 @@ pub fn upscaler_choices() -> &'static [u8] {
 /// their meaning; only the menu lists it between off and low.
 pub const E9_ORDER: &[u8] = &[0, 3, 1, 2];
 
+/// ENHANCEMENT E27 (E27-KEEP): the motion blur's stored levels in the combo's order, the cheapest first (measured on an M1 Pro at
+/// 1920x1080 since REVIEW-032: radial +0.4 ms, by mask +2.0 ms, per-pixel motion +3.9 ms over off): off / radial / by mask / per-pixel motion. The
+/// stored numbers keep the former levels' places (1 light -> by mask, 2 medium -> per-pixel motion, 3 radial), so an older
+/// `enhancements.json` or `NFS_ENH=E27=<n>` keeps a like choice without a file version step.
+pub const E27_ORDER: &[u8] = &[0, 3, 1, 2];
+
 /// The stored levels of registry entry `i` in the combo's order: its levels in number order, except the upscaler choice (this
-/// platform's backends, [`upscaler_choices`]) and E9 ([`E9_ORDER`]).
+/// platform's backends, [`upscaler_choices`]), E9 ([`E9_ORDER`]) and E27 ([`E27_ORDER`]).
 pub fn combo_levels(i: usize) -> &'static [u8] {
     const PLAIN: [u8; super::MAX_LEVELS] = [0, 1, 2, 3, 4, 5, 6, 7];
     if i == super::E38.0 as usize {
@@ -29,6 +35,9 @@ pub fn combo_levels(i: usize) -> &'static [u8] {
     }
     if i == super::E9.0 as usize {
         return E9_ORDER;
+    }
+    if i == super::E27.0 as usize {
+        return E27_ORDER;
     }
     let n = super::REGISTRY.get(i).map_or(0, |e| e.levels.len()).min(PLAIN.len());
     &PLAIN[..n]
