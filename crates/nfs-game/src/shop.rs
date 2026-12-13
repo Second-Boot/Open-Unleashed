@@ -244,7 +244,8 @@ impl Career {
     /// starts by dropping the current row (slot 0x40, 0x5166EF).
     pub fn install_list(&self, tables: &CareerTables, car: usize) -> Vec<InstallRow> {
         let Some(owned) = self.garage.get(car) else { return Vec::new() };
-        let Some(record) = tables.car(owned.car_id) else { return Vec::new() };
+        // 0x517F70 reads the car object's own record (`FECar+0x332`)
+        let Some(record) = owned.record(tables) else { return Vec::new() };
         let mut v: Vec<(InstallRow, &Part)> = owned
             .parts
             .iter()

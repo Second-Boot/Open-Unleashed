@@ -37,7 +37,8 @@ pub const GROUPS: &[([&str; 2], &[EnhancementSwitch])] = &[
     (["light and shadows", "Свет и тени"], &[E7, E9, E51, E43, E50, E14, E32, E16, E15, E24, E23, E47]),
     (["surfaces", "Поверхности"], &[E8, E49, E17, E26, E40, E41, E42, E52]),
     (["atmosphere and effects", "Атмосфера и эффекты"], &[E10, E11, E13, E19, E36, E44, E21, E18, E12]),
-    (["camera", "Камера"], &[E27, E28, E29, E48, E31]),
+    (["camera", "Камера"], &[E27, E28, E29, E48, E55, E31]),
+    (["controller", "Геймпад"], &[E54]),
 ];
 
 /// The registry entries the upscaler choice (E38) carries as settings rows, not rows of their own.
@@ -214,7 +215,7 @@ pub fn line_info(item: Item, state: &Enhancements) -> Option<LineInfo> {
         Item::Virtual(v) => Some(LineInfo { name_id: v.name_id(), help_id: v.help_id(), accessor: v.accessor().to_string(), inactive: false }),
         Item::Entry(i) => {
             let e = &ENHANCEMENT_REGISTRY[i];
-            let blocked = state.blocked(e.token);
+            let blocked = state.blocked(nfs_renderer::EnhancementSwitch(i as u8));
             Some(LineInfo {
                 name_id: STR_NAME + i as u32,
                 help_id: blocked.map_or(STR_HELP + i as u32, |b| STR_REASON + b.dep as u32 * 3 + b.by as u32),

@@ -187,6 +187,25 @@ pub fn is_candidate(c: &CarCatalogEntry, has_model: impl Fn(&str) -> bool) -> bo
     c.kind == 0 && has_model(&c.model)
 }
 
+/// **0x4F4450** — is the car `id` on the racing list `[0x6919F0]`? A linear scan of the list's
+/// records comparing the record's first **word** with the argument's low word (`cmp word [edi], si`,
+/// 0x4F446E), so an id is taken modulo 0x10000. The list is 0x4F3E40's: the `nfs5.car` records of
+/// kind 0 whose `"%s%s.crp"` (`[0x65B300]` = `GameData/CarModel/`, `record+0x7F`) opens (0x4F40D1…
+/// 0x4F4116) — [`is_candidate`]. Only the catalogue goes in, never a profile's own car record
+/// (`savegame.md` §4.7b), so a mod car saved under an id `nfs5.car` lacks is never on it.
+pub fn racing_list_has(catalog: &[CarCatalogEntry], id: i32, has_model: impl Fn(&str) -> bool) -> bool {
+    let word = id as u16;
+    catalog.iter().any(|c| c.id == word && is_candidate(c, &has_model))
+}
+
+/// **0x4F4360(id) + 2** — the name of the catalogue record whose first word is `id` (the whole
+/// `[0x6919E8]`, every kind, no model test), or of the **first** record when there is none
+/// (0x4F438E); `+2` is the record's display name.
+pub fn catalog_name_or_first(catalog: &[CarCatalogEntry], id: i32) -> String {
+    let word = id as u16;
+    catalog.iter().find(|c| c.id == word).or_else(|| catalog.first()).map(|c| c.display_name.clone()).unwrap_or_default()
+}
+
 /// `0x4F4FA0` — fill the seven opponent cars.
 ///
 /// `selected` indexes `catalog` and is the car the player has chosen (`zMergedList.Car`'s record,
@@ -300,6 +319,35 @@ mod tests {
     fn the_front_ends_generator_starts_where_the_image_does() {
         let r = FeRng::new(0);
         assert_eq!(r.s, [0xF22D_0E56, 0x8831_26E9, 0xC624_DD2F, 0x0702_C49C, 0x9E35_3F7D, 0x6FDF_3B64]);
+    }
+
+    /// 0x4F4450 / 0x4F4360: kind 0 with a model on disk only, the word compare, the first record's
+    /// name for an id the catalogue lacks.
+    #[test]
+    fn the_racing_list_test_and_the_notice_name() {
+        let mut a = entry(521, 501);
+        a.id = 127;
+        a.model = "914_6".into();
+        a.display_name = "'70 914/6".into();
+        let mut b = entry(521, 501);
+        b.id = 128;
+        b.model = "gone".into();
+        b.display_name = "B".into();
+        let mut t = entry(0, 0);
+        t.id = 200;
+        t.kind = 1;
+        t.model = "eden1".into();
+        t.display_name = "eden".into();
+        let cat = vec![a, b, t];
+        let on_disk = |m: &str| m != "gone";
+        assert!(racing_list_has(&cat, 127, on_disk));
+        assert!(racing_list_has(&cat, 0x1_0000 + 127, on_disk));
+        assert!(!racing_list_has(&cat, 128, on_disk), "no .crp: not on the list");
+        assert!(!racing_list_has(&cat, 200, on_disk), "traffic: not on the list");
+        assert!(!racing_list_has(&cat, 224, on_disk), "a profile-only id");
+        assert_eq!(catalog_name_or_first(&cat, 200), "eden");
+        assert_eq!(catalog_name_or_first(&cat, 128), "B");
+        assert_eq!(catalog_name_or_first(&cat, 224), "'70 914/6");
     }
 
     #[test]

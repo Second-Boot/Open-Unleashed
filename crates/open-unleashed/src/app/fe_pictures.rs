@@ -17,7 +17,7 @@ impl App {
     /// `993tCo96.fsh` if the car's own pack is missing on disk, `0x59DC30`) for the **same** car
     /// `Showcase.Text`'s own `.loc` load uses. So the pack is the compare-column car's, not
     /// `zMergedList.Car` unconditionally — see `showcase_text`'s own doc comment for the address
-    /// trail (`0x508B70`/`0x50E5C0`/`0x50DC40`).
+    /// trail (`0x508B70`/`0x50DB20`/`0x50DCC0`).
     ///
     /// **`glancestats.lay`'s empty photo box, fixed 2026-09-29.** Not a data
     /// or car-routing bug: `356-14.fsh`'s eight entries all decode (dumped with `asset-inspector`
@@ -65,9 +65,13 @@ impl App {
         if want.is_empty() {
             return;
         }
+        // 0x508BDE formats `<Showcase>\<record+0xE3>.fsh`; when that file is not there (0x59DC30
+        // false, 0x508BF9) it formats `993tCo96.fsh` instead (0x508C17) — a record naming no pack
+        // or a pack the install lacks shows the '96 993's pictures
         let pack = self
             .logo_car(Some("CarCompare1"), None)
             .map(|c| format!("{}.fsh", c.showcase))
+            .map(|p| if GamePaths::find_file(&self.paths.fe_data().join("Showcase"), &p).is_some() { p } else { SHOWCASE_FALLBACK.to_string() })
             .unwrap_or_default();
         let (Some(l), Some(r)) = (self.fe.layout_preview.as_mut(), self.renderer.as_mut()) else { return };
         for (index, number) in want {
@@ -306,7 +310,7 @@ impl App {
                 const PROFILE_FACE: [usize; 6] = [2, 0, 3, 1, 4, 5];
                 let by_profile = l.layout.elements[i].get("source").is_some_and(|s| s.eq_ignore_ascii_case("profile"));
                 let entry = if by_profile {
-                    PROFILE_FACE[(self.fe.factory_profile as usize).min(5)]
+                    PROFILE_FACE[self.fe.factory_profile.min(5)]
                 } else {
                     self.career
                         .as_ref()
@@ -453,7 +457,7 @@ impl App {
                     .position(|n| *n == base)
                     .and_then(|k| {
                         let c = self.career.as_ref()?;
-                        let idx = c.car_sel.min(c.career.garage.len().saturating_sub(1));
+                        let idx = garage_sel(c);
                         Some(nfs_game::career::car_setup_index(k, c.career.garage.get(idx)?.setup[k]))
                     });
                 (i, v)
@@ -471,3 +475,6 @@ impl App {
         }
     }
 }
+
+/// The showcase pack 0x508B70 opens when the car's own `<record+0xE3>.fsh` is missing (`%s993tCo96.fsh`, 0x508C17).
+const SHOWCASE_FALLBACK: &str = "993tCo96.fsh";

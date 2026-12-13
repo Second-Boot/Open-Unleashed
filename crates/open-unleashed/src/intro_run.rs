@@ -50,18 +50,54 @@ pub struct IntroRun {
     /// **PLATFORM GLUE** (D67): a start that asked for full screen shows black until the window has entered it (or 5 s),
     /// so the first movie is not frozen by the system's full-screen transition
     pub hold: Option<Instant>,
+    /// TEST GLUE (`NFS_INTRO_LOG`): the redraw times written at the end
+    log: Option<IntroLog>,
+    /// TEST GLUE (`NFS_INTRO_LOG`): each movie's dropped pictures
+    dropped: Vec<u32>,
+}
+
+/// **TEST GLUE** `NFS_INTRO_LOG=<csv>[:<ms>]`: one row a redraw of the start-up movies (milliseconds since the run began when the
+/// redraw's picture was done, whether the D67 wait held it, whether a new movie picture was shown, the movies over before it), written
+/// when the movies are over;
+/// `<ms>`: a scripted `NFS_PLAY_INTRO` run holds Esc only from that age on (`App::intro_event`), so the movies play that long.
+struct IntroLog {
+    path: PathBuf,
+    t0: Instant,
+    rows: Vec<(f64, bool, bool, usize)>,
+    /// when the last redraw's picture was done (ms)
+    drawn: f64,
+}
+
+impl IntroLog {
+    fn from_env() -> Option<Self> {
+        let v = nfs_game::config::cfg().nfs_intro_log.as_str()?;
+        let path = v.split(':').next().filter(|p| !p.is_empty())?;
+        Some(Self { path: PathBuf::from(path), t0: Instant::now(), rows: Vec::new(), drawn: 0.0 })
+    }
+
+    fn write(&self, dropped: &[u32]) {
+        let mut out = format!("# dropped {dropped:?}\nms,hold,shown,movie\n");
+        for (ms, hold, shown, movie) in &self.rows {
+            out.push_str(&format!("{ms:.3},{},{},{movie}\n", u8::from(*hold), u8::from(*shown)));
+        }
+        if let Err(e) = std::fs::write(&self.path, out) {
+            tracing::warn!(error = %e, "NFS_INTRO_LOG not written");
+        }
+    }
+}
+
+/// **TEST GLUE** (`NFS_INTRO_LOG`'s `<ms>`): how long a scripted run lets the movies play before it holds Esc (0: at once).
+pub fn scripted_skip_after_ms() -> u128 {
+    nfs_game::config::cfg().nfs_intro_log.as_str().and_then(|v| v.split(':').nth(1)?.parse().ok()).unwrap_or(0)
 }
 
 impl IntroRun {
     pub fn new(window: Arc<Window>, renderer: Renderer, paths: &GamePaths) -> Self {
         let dir = paths.fe_data().join("Movies");
         let files = MOVIES.iter().filter_map(|n| GamePaths::find_file(&dir, n)).collect();
-        let tables = MadTables::load(&paths.root).ok();
-        if tables.is_none() {
-            tracing::warn!("start-up movies: the decoder's tables could not be read (madtables.bin / nfs5.exe)");
-        }
+        let tables = Some(MadTables::standard());
         window.request_redraw();
-        Self { window, renderer, files, tables, movie: None, blank: 0, tex: None, keys: VecDeque::new(), buttons: [false; 4], t0: Instant::now(), wait_release: false, hold: None }
+        Self { window, renderer, files, tables, movie: None, blank: 0, tex: None, keys: VecDeque::new(), buttons: [false; 4], t0: Instant::now(), wait_release: false, hold: None, log: IntroLog::from_env(), dropped: Vec::new() }
     }
 
     /// **0x4DC140** — `FEMainScreen`'s idle re-roll (0x510210): 0x4DD4A0's `inPC-av.mad` alone (a
@@ -71,6 +107,30 @@ impl IntroRun {
         run.files.retain(|p| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("inPC-av.mad")));
         run.wait_release = true;
         run
+    }
+
+    /// One redraw's picture to the window. **TEST GLUE** (`NFS_INTRO_LOG` with `NFS_OFFSCREEN_FRAMES`, PORT-DEVIATION D63's way): a
+    /// scripted window is hidden and its surface gives no image, so the redraw is drawn into an image (read back: the GPU's work is
+    /// done when it returns), its time logged, and the loop then waits for the next 60 Hz slot as a vsync'd window would.
+    fn draw(&mut self, scene: &Scene, camera: &Camera) -> anyhow::Result<()> {
+        let Some(l) = self.log.as_mut() else { return self.renderer.render(scene, camera) };
+        if !nfs_game::config::cfg().nfs_offscreen_frames.is_set() {
+            let r = self.renderer.render(scene, camera);
+            l.drawn = l.t0.elapsed().as_secs_f64() * 1000.0;
+            return r;
+        }
+        let (w, h) = self.renderer.size();
+        let r = self.renderer.render_to_image(scene, camera, w, h).map(|_| ());
+        l.drawn = l.t0.elapsed().as_secs_f64() * 1000.0;
+        const SLOT_MS: f64 = 1000.0 / 60.0;
+        let next = ((l.drawn / SLOT_MS).floor() + 1.0) * SLOT_MS;
+        std::thread::sleep(std::time::Duration::from_secs_f64((next - l.drawn) / 1000.0));
+        r
+    }
+
+    /// TEST GLUE (`NFS_INTRO_LOG`): milliseconds since the run began (`u128::MAX` without the log).
+    pub fn age_ms(&self) -> u128 {
+        self.log.as_ref().map_or(u128::MAX, |l| l.t0.elapsed().as_millis())
     }
 
     pub fn key(&mut self, esc: bool) {
@@ -112,8 +172,11 @@ impl IntroRun {
                 self.t0 = Instant::now();
             } else {
                 let scene = Scene { clear_color: [0.0, 0.0, 0.0, 1.0], ..Scene::default() };
-                if let Err(e) = self.renderer.render(&scene, camera) {
+                if let Err(e) = self.draw(&scene, camera) {
                     tracing::error!(error = %e, "start-up movie render failed");
+                }
+                if let Some(l) = self.log.as_mut() {
+                    l.rows.push((l.drawn, true, false, 0));
                 }
                 self.window.request_redraw();
                 return false;
@@ -128,6 +191,9 @@ impl IntroRun {
                     self.window.request_redraw();
                     return false;
                 }
+                if let Some(l) = self.log.take() {
+                    l.write(&self.dropped);
+                }
                 return true;
             };
             self.movie = self.open(&path);
@@ -136,7 +202,7 @@ impl IntroRun {
                 // above `MOVIES`) — an unreadable file drops out of the queue and the next redraw
                 // tries the next one. Returning early here without the `request_redraw` below used
                 // to leave the window on a blank frame forever the moment either movie could not be
-                // decoded (a missing `nfs5.exe` table set, or a corrupt/short movie file) — the same
+                // decoded (a missing, corrupt or short movie file) — the same
                 // stalled-loading-still class 548aa02b fixed for the front end past the intro.
                 tracing::warn!(?path, "start-up movie unreadable, skipped");
             } else {
@@ -144,6 +210,7 @@ impl IntroRun {
                 self.tex = None;
             }
         }
+        let mut new_picture = false;
         if self.blank > 0 {
             self.blank -= 1;
         } else if let Some(m) = self.movie.as_mut() {
@@ -178,6 +245,7 @@ impl IntroRun {
             let shown = player.step(tick, &mut decode, &mut skip);
             let size = m.size;
             if let Some(rgba) = shown {
+                new_picture = true;
                 let td = TextureData::single(size.0 as u32, size.1 as u32, rgba);
                 match self.tex {
                     Some((id, _)) => self.renderer.update_texture(id, &td),
@@ -190,6 +258,7 @@ impl IntroRun {
                     a.stop(v);
                 }
                 tracing::info!(dropped = m.player.dropped, "start-up movie over");
+                self.dropped.push(m.player.dropped);
                 self.movie = None;
             }
         }
@@ -199,8 +268,11 @@ impl IntroRun {
             sprites.push(design_sprite(self.renderer.aspect(), tex, x as f32, y as f32, w as f32, h as f32));
         }
         let scene = Scene { sprites, clear_color: [0.0, 0.0, 0.0, 1.0], ..Scene::default() };
-        if let Err(e) = self.renderer.render(&scene, camera) {
+        if let Err(e) = self.draw(&scene, camera) {
             tracing::error!(error = %e, "start-up movie render failed");
+        }
+        if let Some(l) = self.log.as_mut() {
+            l.rows.push((l.drawn, false, new_picture, self.dropped.len()));
         }
         self.window.request_redraw();
         false

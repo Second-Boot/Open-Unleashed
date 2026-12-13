@@ -59,8 +59,7 @@ impl App {
         // damaged or listed.)
         if let Some(c) = self.career.as_mut() {
             let parts: Vec<(i16, f32)> = {
-                let car = c.career.garage.first().map(|o| o.car_id);
-                let family = car.and_then(|id| c.tables.car(id)).and_then(nfs_game::career::part_family).map(str::to_string);
+                let family = c.career.garage.first().and_then(|o| o.record(&c.tables)).and_then(nfs_game::career::part_family).map(str::to_string);
                 c.tables
                     .parts
                     .iter()
@@ -591,6 +590,10 @@ pub(crate) enum ScriptedHudKey {
     Pad(nfs_input::Action, bool),
     /// **TEST GLUE** (`ptr<x>/<y>`): the pointer moved to that point of the race HUD's 640 × 480 space
     Pointer(f32, f32),
+    /// **TEST GLUE** (`space`): one Space press on the race's dialogs (`App::race_accept`)
+    Space,
+    /// **TEST GLUE** (`esc`): one Esc press, read by the frame's `race_interface_keys` (`ScriptedHud::esc`)
+    Esc,
 }
 
 impl App {
@@ -730,6 +733,16 @@ impl App {
                             self.session_next_from_fe(game_type, event_loop);
                             return true;
                         }
+                        // **TEST GLUE** `NFS_FE_KEYS_AFTER=<tokens>` (tooling): as after a finished race, the
+                        // `NFS_FE_KEYS` tokens run on the screen the quit came back to; the run ends at their `exit`
+                        if self.fe.menu.is_some()
+                            && let Some(spec) = nfs_game::config::cfg().nfs_fe_keys_after.as_str()
+                        {
+                            for k in spec.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+                                self.fe_scripted_key(k, event_loop);
+                            }
+                            return true;
+                        }
                         event_loop.exit();
                         return true;
                     }
@@ -772,7 +785,8 @@ impl App {
                 self.update_damage_decals(dt);
             }
             let phase = t as f32 / ticks as f32;
-            if t % 2 == 0 {
+            // TEST GLUE `NFS_TEST_IDLE=1`: the scripted run leaves the car standing (no throttle, no steering)
+            if t % 2 == 0 && !nfs_game::config::cfg().nfs_test_idle.is_set() {
                 self.input.press(Action::Throttle);
                 // **TEST GLUE** (not in the original): `NFS_NO_STEER=1` keeps the scripted run's
                 // last third straight, for a still of the wheel and the hands at rest
@@ -1370,6 +1384,9 @@ pub(crate) fn parse_hud_keys(s: &str) -> Vec<(u64, ScriptedHudKey)> {
                 "pausequit" => ScriptedHudKey::PauseQuit,
                 // test glue: one press of the camera key (`I_CYCLECAMERA`)
                 "cam" => ScriptedHudKey::Tap(nfs_input::Action::CameraNext),
+                // test glue: one press of Esc (`I_PAUSE`, read by `race_interface_keys`) / Space (`race_accept`)
+                "esc" => ScriptedHudKey::Esc,
+                "space" => ScriptedHudKey::Space,
                 // network test glue: the horn button held from that tick / released
                 "horn" => ScriptedHudKey::Pad(nfs_input::Action::Horn, true),
                 "hornoff" => ScriptedHudKey::Pad(nfs_input::Action::Horn, false),

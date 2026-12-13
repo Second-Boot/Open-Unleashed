@@ -61,6 +61,7 @@ they change the game's behaviour.
 
 Enhancements: AMD FidelityFX Super Resolution 3 through [wgpu-ffx](https://github.com/cwfitzgerald/wgpu-ffx)
 (MIT, vendored in `third_party/`); the DirectX Shader Compiler (Windows builds, its licences in `licenses/dxc`);
+the [Roboto](https://github.com/googlefonts/roboto-classic) font of the «new font and alignment» enhancement (SIL OFL 1.1, in `enhanced/fonts`);
 upscaling models used by `tools/hd-textures`: 4x-PBRify (CC0) and 4xTextures_GTAV_rgt-s by **Philip Hofmann** (CC-BY-4.0).
 
 *OpenUnleashed is a working name.*

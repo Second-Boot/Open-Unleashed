@@ -173,13 +173,16 @@ pub struct Net {
     /// The origin of the 128 Hz tick clock the connections' timers run on (glue: the original's
     /// `[0x6B7C7C]` is the multimedia timer's counter).
     epoch: std::time::Instant,
-    /// Host only: the game's gate on a joiner, which the original runs as the callback `conn[0x1C]+0x4C`
-    /// (0x588EBF…0x588ED3, refusing with `-3`) — 0x48A700's version check (the identity's second
-    /// field against `"3.5"`, 0x5D06FC): the version this host answers to. A joiner whose identity
-    /// string ([`comm::identity`], the `'j'` record's tail) names another version is refused. The
-    /// room's game-name test (0x49151E…0x491569) belongs to the `0xB6` room request of the lobby
-    /// service (case 182 of 0x491010) and is not run for a LAN / direct join (`network.md` §11.28).
-    /// `None` (a test's bare session) lets everyone in.
+    /// Host only: the game's gate on a joiner — the version this host answers to. The original's hosted
+    /// room tests the arrival's identity (case 7 of 0x491010, after the parse 0x48A700): the **third**
+    /// field `peer+0x84` (the joiner's own `net+0x2C`, its `version.txt`) against the room's version
+    /// string `room+0x40` (0x491B01…0x491B41, and 0x491B94…0x491BD4 for the second room list), a
+    /// mismatch answering `0xC6 (0xA)` (→ state 10, notice 822). The second field is the builder's
+    /// literal `"3.5"` (0x48AA10 / 0x48AB7C), the same in every original. Measured on two running
+    /// originals (`REFERENCE-2026-12-07-NE.md`): a joiner whose `net+0x2C` was set to `3.4` sent
+    /// `TEST~3.5~3.4`, the host's room read `+0x40` = `3.5` and the joiner showed 822. The port runs
+    /// the test where the callback `conn[0x1C]+0x4C` would refuse (0x588EBF…0x588ED3, `-3`), which
+    /// ends in the same state 10. `None` (a test's bare session) lets everyone in.
     pub identity_gate: Option<String>,
     /// Host only: how many joiners the slot table admits at most. The LAN host's is [`MAX_JOINER_SLOTS`] (a room of eight); a
     /// dedicated lobby host holds every lobby member on one `Net` and raises it (the table is `limit` entries, the mask 32 bits).
@@ -743,6 +746,15 @@ impl Net {
         // `link+0x4C` turns 1 (0x5826DF): no more connect `'q'` to this peer
         self.q_sent.insert(from);
         let slot = if self.role == Role::Host { self.refresh(from) } else { None };
+        // The data layer is per link: each link's receive poll 0x582660 reads only from its own peer's address (`link+0x38`, the
+        // transport's slot +0x54) into its own connection object, and a link exists only for a joined peer (0x5824F0 registers it
+        // at the join). So a frame from an address that holds no slot — a peer that has just left with `'K'` / `'b'` and whose
+        // last ack frame comes after it — makes no connection on the host: no state, no acks back. (Live, REFERENCE-2026-12-08-
+        // LOBBY-ORIG: the original's teardown sends `'b'` and an ack frame in the same millisecond; the host made a connection
+        // for that ack and acked the closed port once a second for good.)
+        if self.role == Role::Host && slot.is_none() {
+            return;
+        }
         // (live, the original hosting; `RE/notes/network.md` §7.20): the original host's `'*'`
         // ping rounds stop ~3 s after admission, what keeps the link alive afterwards is its data
         // layer's frames. (§7.21 (c)): the original has no liveness test
@@ -889,7 +901,8 @@ impl Net {
             return JoinReply { status: JoinStatus::NameTaken, ..echo };
         }
         if let Some(version) = &self.identity_gate {
-            let (_, v, _) = comm::identity::parse(j.identity());
+            // the third field against the room's version (0x491B01…0x491B41)
+            let (_, _, v) = comm::identity::parse(j.identity());
             if &v != version {
                 return JoinReply { status: JoinStatus::Refused, ..echo };
             }

@@ -1,6 +1,7 @@
 //! Car-against-car collision (0x498FF0…): the broad phase, the pair test, the separation and the impulse (a move out of the parent module, no logic changed).
 
 use super::*;
+use crate::x87::wide;
 
 /// The broad phase in front of the pair test (0x498FF0, 0x499077…0x499101): each of `|Δy|`, `|Δx|`
 /// and `|Δz|` under the sum of the two bounding radii `car+0x3B4` — `|car+0x3A8…+0x3B0|`, the half
@@ -26,6 +27,69 @@ const CORNERS: [Vec3; 8] = [
     Vec3::new(-1.0, -1.0, -1.0),
 ];
 
+/// The tables `0x497B10` fills once on entry for the box test `0x496FD0` (0x497B1F…0x497D3C): `r[i][j]` = `A.row i · B.row j`
+/// (0x532910, one `fstp` each, globals 0x628F08…0x628F28), `tb[i][j]` = `r[i][j] · hB[j]` (0x628F2C…0x628F4C) and
+/// `ta[i][j]` = `r[i][j] · hA[i]` (0x628C8C…0x628CAC), each one rounding. The rows do not move between the passes; only the
+/// offset does ([`BoxPair::offset`]).
+struct BoxPair {
+    tb: [[f32; 3]; 3],
+    ta: [[f32; 3]; 3],
+    /// `A.row i · d` (0x628CC4…0x628CCC) and `B.row j · d` (0x628CD0…0x628CD8) with `d = B.pos − A.pos` (0x497D42…0x497DE2)
+    da: [f32; 3],
+    db: [f32; 3],
+}
+
+impl BoxPair {
+    fn new(a: &Vehicle, b: &Vehicle) -> Self {
+        let ra = [a.orientation.row(0), a.orientation.row(1), a.orientation.row(2)];
+        let rb = [b.orientation.row(0), b.orientation.row(1), b.orientation.row(2)];
+        let r: [[f32; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| dot_x87(ra[i], rb[j])));
+        let (ha, hb) = (a.half_extents.to_array(), b.half_extents.to_array());
+        let mut p = BoxPair {
+            tb: std::array::from_fn(|i| std::array::from_fn(|j| r[i][j] * hb[j])),
+            ta: std::array::from_fn(|i| std::array::from_fn(|j| r[i][j] * ha[i])),
+            da: [0.0; 3],
+            db: [0.0; 3],
+        };
+        p.offset(a, b);
+        p
+    }
+
+    /// The top of every pass (0x497D42…0x497DE2): `d = B.pos − A.pos` (0x532330, `f32`), its dots with both bodies' rows.
+    fn offset(&mut self, a: &Vehicle, b: &Vehicle) {
+        let d = b.position - a.position;
+        self.da = std::array::from_fn(|i| dot_x87(a.orientation.row(i), d));
+        self.db = std::array::from_fn(|j| dot_x87(b.orientation.row(j), d));
+    }
+
+    /// `0x495600` / `0x495B30`: B's point `s` (unit box coordinates) in A's frame, `(tb[i]·s) + da[i]`, one rounding each.
+    fn b_in_a(&self, s: Vec3) -> [f32; 3] {
+        let s = s.to_array().map(wide);
+        std::array::from_fn(|i| (wide(self.tb[i][0]) * s[0] + wide(self.tb[i][1]) * s[1] + wide(self.tb[i][2]) * s[2] + wide(self.da[i])) as f32)
+    }
+
+    /// `0x495890` / `0x495D30`: A's point `s` in B's frame, `(Σ ta[i][j]·s_i) − db[j]`, one rounding each.
+    fn a_in_b(&self, s: Vec3) -> [f32; 3] {
+        let s = s.to_array().map(wide);
+        std::array::from_fn(|j| (wide(self.ta[0][j]) * s[0] + wide(self.ta[1][j]) * s[1] + wide(self.ta[2][j]) * s[2] - wide(self.db[j])) as f32)
+    }
+}
+
+/// The point of a body's box at `s` in the world (0x4957AE…0x495886, 0x495C50…0x495D28): per component
+/// `(h.x·row0)·s.x + (h.y·row1)·s.y + (h.z·row2)·s.z + pos` in the register, one `fstp`.
+fn box_point(v: &Vehicle, s: Vec3) -> Vec3 {
+    let (h, s) = (v.half_extents.to_array().map(wide), s.to_array().map(wide));
+    let r = [v.orientation.row(0), v.orientation.row(1), v.orientation.row(2)].map(|r| r.to_array().map(wide));
+    let p = v.position.to_array();
+    Vec3::from_array(std::array::from_fn(|c| (h[0] * r[0][c] * s[0] + h[1] * r[1][c] * s[1] + h[2] * r[2][c] * s[2] + wide(p[c])) as f32))
+}
+
+/// A face normal (0x495720…0x4957AB): per component `s.x·row0 + s.y·row1 + s.z·row2` (one row only, so exact).
+fn face_normal(v: &Vehicle, s: Vec3) -> Vec3 {
+    let o = v.orientation;
+    o.row(0) * s.x + o.row(1) * s.y + o.row(2) * s.z
+}
+
 /// `0x496FD0(A, B, &point, &normal)` — whether the two bodies' boxes (`car+0x330` centred, rows
 /// `car+0x364…`, half extents `car+0x3A8…`) overlap, and if so where and along what: **28 point
 /// tests**, the first hit deciding.
@@ -41,76 +105,86 @@ const CORNERS: [Vec3; 8] = [
 ///    same way (0x4974C4…0x4975EC, 0x497ACD).
 ///
 /// A point is inside when every coordinate is within the half extent, both ends inclusive. The
-/// normal always points from B toward A, which is the way `0x496860` wants it.
+/// normal always points from B toward A, which is the way `0x496860` wants it. The arithmetic is
+/// the tables' ([`BoxPair`]): `q` is one rounding of a register sum, the point one of another.
+#[cfg(test)]
 pub(crate) fn box_contact(a: &Vehicle, b: &Vehicle) -> Option<(Vec3, Vec3)> {
-    let ra = [a.orientation.row(0), a.orientation.row(1), a.orientation.row(2)];
-    let rb = [b.orientation.row(0), b.orientation.row(1), b.orientation.row(2)];
-    let (ha, hb) = (a.half_extents, b.half_extents);
-    let d = b.position - a.position;
-    // a point of B's box (`s` in B's unit coordinates) in A's frame, and the other way round
-    let b_in_a = |s: Vec3| -> Vec3 {
-        let p = rb[0] * (hb.x * s.x) + rb[1] * (hb.y * s.y) + rb[2] * (hb.z * s.z) + d;
-        Vec3::new(p.dot(ra[0]), p.dot(ra[1]), p.dot(ra[2]))
-    };
-    let a_in_b = |s: Vec3| -> Vec3 {
-        let p = ra[0] * (ha.x * s.x) + ra[1] * (ha.y * s.y) + ra[2] * (ha.z * s.z) - d;
-        Vec3::new(p.dot(rb[0]), p.dot(rb[1]), p.dot(rb[2]))
-    };
-    let inside = |q: Vec3, h: Vec3| q.x.abs() <= h.x && q.y.abs() <= h.y && q.z.abs() <= h.z;
-    let world = |pos: Vec3, r: &[Vec3; 3], h: Vec3, s: Vec3| pos + r[0] * (h.x * s.x) + r[1] * (h.y * s.y) + r[2] * (h.z * s.z);
+    box_contact_with(&BoxPair::new(a, b), a, b)
+}
+
+fn box_contact_with(t: &BoxPair, a: &Vehicle, b: &Vehicle) -> Option<(Vec3, Vec3)> {
+    let (ha, hb) = (a.half_extents.to_array(), b.half_extents.to_array());
+    let inside = |q: [f32; 3], h: [f32; 3]| (0..3).all(|i| q[i] <= h[i] && -h[i] <= q[i]);
     for s in FACES {
-        if inside(b_in_a(s), ha) {
-            return Some((world(b.position, &rb, hb, s), rb[0] * s.x + rb[1] * s.y + rb[2] * s.z));
+        if inside(t.b_in_a(s), ha) {
+            return Some((box_point(b, s), face_normal(b, s)));
         }
     }
     for s in FACES {
-        if inside(a_in_b(s), hb) {
-            return Some((world(a.position, &ra, ha, s), -(ra[0] * s.x + ra[1] * s.y + ra[2] * s.z)));
+        if inside(t.a_in_b(s), hb) {
+            return Some((box_point(a, s), -face_normal(a, s)));
         }
     }
-    // the corner's normal: `axes` the other box's rows, `q` the corner in its frame, `flip` the
-    // side rule (B's corner: an axis is turned where `q > 0`; A's: where `q < 0`), `v` the corner
-    // owner's velocity
+    // 0x4971FB…0x497297 / 0x4976D6…0x497772: `|vB − vA|` per axis; the x difference stays in the register, y is tested against
+    // the **stored** x, z against the running maximum
     let fast = {
-        let dv = (b.velocity - a.velocity).abs();
-        dv.max_element() > 15.0
+        let dx = (wide(b.velocity.x) - wide(a.velocity.x)).abs();
+        let dy = (b.velocity.y - a.velocity.y).abs();
+        let dz = (b.velocity.z - a.velocity.z).abs();
+        let mut m = dx;
+        if dy > dx as f32 {
+            m = wide(dy);
+        }
+        if wide(dz) > m {
+            m = wide(dz);
+        }
+        m > 15.0
     };
-    let corner_normal = |axes: &[Vec3; 3], q: Vec3, h: Vec3, flip: &dyn Fn(f32) -> bool, v: Vec3| -> Vec3 {
-        let q = q.to_array();
-        let turned: [Vec3; 3] = std::array::from_fn(|i| if flip(q[i]) { -axes[i] } else { axes[i] });
+    // the corner's normal: `axes` the other box's rows, `q` the corner in its frame (the globals 0x628F50 / 0x628F54 / 0x628CB0),
+    // `h` that box's extents, `flip` the side rule (B's corner: an axis is turned where `q > 0`; A's: where `q < 0`), `v` the
+    // corner owner's velocity
+    let corner_normal = |axes: [Vec3; 3], q: [f32; 3], h: [f32; 3], flip: &dyn Fn(f32) -> bool, v: Vec3| -> Vec3 {
         if fast {
-            let dots: [f32; 3] = std::array::from_fn(|i| turned[i].dot(v).abs());
-            let k = if dots[0] > dots[1] && dots[0] > dots[2] {
+            // 0x4972D6…0x497453: the turned axes (`× −1`, 0x5B2624); `|axis0·v|` and `|axis1·v|` stored, `|axis2·v|` in the
+            // register
+            let turned: [Vec3; 3] = std::array::from_fn(|i| if flip(q[i]) { -axes[i] } else { axes[i] });
+            let d0 = wide(dot_x87(turned[0], v).abs());
+            let d1 = wide(dot_x87(turned[1], v).abs());
+            let d2 = dot_x87_wide(turned[2], v).abs();
+            let k = if d0 > d1 && d0 > d2 {
                 0
-            } else if dots[1] > dots[2] {
+            } else if d1 > d2 {
                 1
             } else {
                 2
             };
             turned[k]
         } else {
-            let h = h.to_array();
-            let p: [f32; 3] = std::array::from_fn(|i| h[i] - q[i].abs());
-            let k = if p[0] < p[1] && p[0] < p[2] {
+            // 0x4974C4…0x4975EC: `h − |q|`, x stored, y and z in the register; the axis untouched, turned after (0x497ACD)
+            let px = wide((wide(h[0]) - wide(q[0]).abs()) as f32);
+            let py = wide(h[1]) - wide(q[1]).abs();
+            let pz = wide(h[2]) - wide(q[2]).abs();
+            let k = if px < py && px < pz {
                 0
-            } else if p[1] < p[2] {
+            } else if py < pz {
                 1
             } else {
                 2
             };
-            turned[k]
+            if flip(q[k]) { -axes[k] } else { axes[k] }
         }
     };
+    let rows = |v: &Vehicle| [v.orientation.row(0), v.orientation.row(1), v.orientation.row(2)];
     for s in CORNERS {
-        let q = b_in_a(s);
+        let q = t.b_in_a(s);
         if inside(q, ha) {
-            return Some((world(b.position, &rb, hb, s), corner_normal(&ra, q, ha, &|x| x > 0.0, b.velocity)));
+            return Some((box_point(b, s), corner_normal(rows(a), q, ha, &|x| x > 0.0, b.velocity)));
         }
     }
     for s in CORNERS {
-        let q = a_in_b(s);
+        let q = t.a_in_b(s);
         if inside(q, hb) {
-            return Some((world(a.position, &ra, ha, s), corner_normal(&rb, q, hb, &|x| x < 0.0, a.velocity)));
+            return Some((box_point(a, s), corner_normal(rows(b), q, hb, &|x| x < 0.0, a.velocity)));
         }
     }
     None
@@ -130,30 +204,44 @@ const SEPARATION_PASSES: usize = 0x20;
 pub(crate) fn separate(a: &mut Vehicle, mass_a: f32, b: &mut Vehicle, mass_b: f32) -> Option<(Vec3, Vec3)> {
     let mut contact = None;
     let (mut push_a, mut push_b) = (Vec3::ZERO, Vec3::ZERO);
-    for _ in 0..SEPARATION_PASSES {
-        let Some(c) = box_contact(a, b) else { break };
+    let mut t = BoxPair::new(a, b);
+    for pass in 0..SEPARATION_PASSES {
+        if pass > 0 {
+            t.offset(a, b);
+        }
+        let Some(c) = box_contact_with(&t, a, b) else { break };
         if contact.is_none() {
+            // 0x497E0B…0x497E45: `dv = vA − vB` (`f32`), `dv.z² + dv.x²` in the register against 3600
             let dv = a.velocity - b.velocity;
             let d = b.position - a.position;
-            let along = if dv.x * dv.x + dv.z * dv.z > 3600.0 {
-                if d.x * d.x + d.z * d.z < 0.05 {
+            let along = if wide(dv.z) * wide(dv.z) + wide(dv.x) * wide(dv.x) > 3600.0 {
+                // 0x497E4B…0x497E68: `d.x² + d.z²` against the `f32` 0.05 (`[0x5B26A0]`); else 0x497E99…0x497F04: both
+                // directions through 0x5328D0, their dot in the register against the `f32` 0.85 (`[0x5B25E0]`)
+                if wide(d.x) * wide(d.x) + wide(d.z) * wide(d.z) < wide(0.05) {
                     true
                 } else {
-                    d.normalize_or_zero().dot(dv.normalize_or_zero()) > 0.85
+                    dot_x87_wide(normalize_x87(d), normalize_x87(dv)) > wide(0.85)
                 }
             } else {
                 false
             };
             if along {
-                let s = dv.length() * 0.5;
-                let k = -(if s == 0.0 { 1.0 } else { 0.5 / s });
+                // 0x497E6A…0x497F3C: `k = −(0.5 / (|dv|·0.5))` (or −1 when the length is 0), one `fstp`; each push
+                // `v·k` (0x532360) then `× 1/32` (0x5B24B8), each `f32`
+                let s = dot_x87_wide(dv, dv).sqrt() * 0.5;
+                let k = -(if s == 0.0 { 1.0 } else { 0.5 / s }) as f32;
                 push_a = a.velocity * k * 0.031_25;
                 push_b = b.velocity * k * 0.031_25;
             } else {
-                let n = d.normalize_or_zero();
-                let sum = mass_a + mass_b;
-                push_a = n * (mass_b / sum) * -0.031_25;
-                push_b = n * (mass_a / sum) * 0.031_25;
+                // 0x497FC5…0x498079: `n` = `d` through 0x5328D0; `qA = mA / (mB + mA)` stored, `mB / (mB + mA)` kept in the
+                // register: A's push `n·(mB/sum)·(−1/32)` and B's `n·qA·(1/32)`, one rounding per component
+                let n = normalize_x87(d);
+                let (ma, mb) = (wide(mass_a), wide(mass_b));
+                let sum = mb + ma;
+                let qa = wide((ma / sum) as f32);
+                let qb = mb / sum;
+                push_a = Vec3::from_array(n.to_array().map(|c| (wide(c) * qb * -0.031_25) as f32));
+                push_b = Vec3::from_array(n.to_array().map(|c| (wide(c) * qa * 0.031_25) as f32));
             }
         }
         contact = Some(c);
@@ -270,18 +358,33 @@ fn collide_rad(a: &mut Vehicle, mass_a: f32, b: &mut Vehicle, mass_b: f32, walls
 fn pair_impulse(a: &mut Vehicle, mass_a: f32, b: &mut Vehicle, mass_b: f32, pt: Vec3, ni: Vec3) -> Option<(f32, f32)> {
     // `CarCarImpulse` 0x496860, symmetric and with no special case for traffic; the solver works on the rad/s spin
     // [`collide_pair`] has scaled by 2π (0x498FF0). `ni` points from B toward A.
-    // `car+0x358` = 1/mass (0x49B652); the port's kg masses are never below 1
-    let (inv_a, inv_b) = (1.0 / mass_a.max(1e-6), 1.0 / mass_b.max(1e-6));
-    let (inv6_a, inv6_b) = (inv_a / 6.0, inv_b / 6.0);
+    // `car+0x358` = 1/m (0x49B635…0x49B652: `fld 1.0; fdiv [car+0x354]`, one `fstp`) and `car+0x398` = 1/(6m)
+    // (0x49B658…0x49B672: `m·6` stays in the register, `fdiv` by it, one `fstp`); the port's kg masses are 128 times the
+    // original's units, a power of two, so every rounding below lands on the same bits. Never below 1 kg for a car.
+    let m_a = f64::from(mass_a.max(1e-6));
+    let m_b = f64::from(mass_b.max(1e-6));
+    let (inv_a, inv_b) = ((1.0 / m_a) as f32, (1.0 / m_b) as f32);
+    let (inv6_a, inv6_b) = ((1.0 / (m_a * 6.0)) as f32, (1.0 / (m_b * 6.0)) as f32);
+    // 0x49687E / 0x496899 (0x532330): `r = pt − pos`, `f32`; 0x4968B0 / 0x4968C3 (0x532880): `c = r × n`, each component one
+    // rounding
     let (r_a, r_b) = (pt - a.position, pt - b.position);
-    let (c_a, c_b) = (r_a.cross(ni), r_b.cross(ni));
+    let (c_a, c_b) = (cross_x87(r_a, ni), cross_x87(r_b, ni));
     let (w_a, w_b) = (a.angular_velocity, b.angular_velocity);
-    let vrel = b.velocity.dot(ni) - a.velocity.dot(ni) - w_a.dot(c_a) + w_b.dot(c_b);
-    let den = 0.5 * (c_a.length_squared() * inv6_a + c_b.length_squared() * inv6_b + inv_b + inv_a);
-    let mut j = if den > 1e-9 { vrel / den } else { 0.0 };
+    // 0x4968C8…0x496938: the closing speed, four dots (0x532910) chained through the stack slot `[esp+0x74]`, each step
+    // one `fstp`: `vB·n`, `− vA·n`, `− ωA·cA`, `+ ωB·cB` (stored at `[esp+0x7C]`)
+    let mut vrel = dot_x87(b.velocity, ni);
+    vrel = (wide(vrel) - dot_x87_wide(a.velocity, ni)) as f32;
+    vrel = (wide(vrel) - dot_x87_wide(w_a, c_a)) as f32;
+    vrel = (dot_x87_wide(w_b, c_b) + wide(vrel)) as f32;
+    // 0x49693F…0x49699C: `x = (cA·cA)·invIA·0.5` stored; then `(cB·cB)·invIB·0.5 + x + invB·0.5 + invA·0.5` in the
+    // register and `j = vrel / that` (`fdivr`), unrounded
+    let x = (dot_x87_wide(c_a, c_a) * wide(inv6_a) * 0.5) as f32;
+    let den = dot_x87_wide(c_b, c_b) * wide(inv6_b) * 0.5 + wide(x) + wide(inv_b) * 0.5 + wide(inv_a) * 0.5;
+    let mut j = wide(vrel) / den;
     // a smackable's first contact (0x496985 / 0x4969BC)
     for body in [&mut *a, &mut *b] {
         if body.smackable && !body.disturbed {
+            // `fchs` below 0 (0x4969A9…0x4969B6)
             j = j.abs();
             body.disturbed = true;
         }
@@ -299,13 +402,19 @@ fn pair_impulse(a: &mut Vehicle, mass_a: f32, b: &mut Vehicle, mass_b: f32, pt: 
         // 0x496A35…0x496A66: `[0x657408]` and either car's `car+0xDAC` — a car of a positional race that
         // has a remote car in the pair — scale the impulse by `[0x5B2694]` = 0.2 (a remote car's own
         // position comes from its owner's packet, so a bump is only felt a fifth)
-        let jj = j * 0.5 * if a.net_car || b.net_car { f32::from_bits(0x3E4C_CCCD) } else { 1.0 };
+        // 0x496A35: `j·0.5`, one `fstp`; the remote car's scale another (0x496A5C…0x496A66)
+        let mut jj = (j * 0.5) as f32;
+        if a.net_car || b.net_car {
+            jj *= f32::from_bits(0x3E4C_CCCD);
+        }
+        // 0x496A77 (0x532360): `n·jj`, `f32` per component
         let imp = ni * jj;
         // impact magnitude 0x430: `min(4·|Δv|, |vclose·(mA+mB)|/m)`, floored at 9 when the other body
         // is lighter than 0.65 mass units; a smackable under 3.0 has its own rule
-        let vclose = a.velocity.dot(ni) - b.velocity.dot(ni);
-        let p = vclose * (mass_a + mass_b);
-        let sp = 4.0 * (a.velocity - b.velocity).length();
+        // 0x496A7C…0x496ABE: `p = (vA·n stored − vB·n)·(mB + mA)`, one `fstp`; 0x496AC5…0x496AED: `sp = |vA − vB|·4`, the
+        // length 0x532B20 in the register, one `fstp`
+        let p = ((wide(dot_x87(a.velocity, ni)) - dot_x87_wide(b.velocity, ni)) * (m_b + m_a)) as f32;
+        let sp = (dot_x87_wide(a.velocity - b.velocity, a.velocity - b.velocity).sqrt() * 4.0) as f32;
         let own = |body: &Vehicle, m: f32, inv: f32, other: f32| -> f32 {
             if body.smackable && m < 3.0 {
                 ((4.0 - mass_a) * sp).min(p.abs() * inv)
@@ -317,11 +426,15 @@ fn pair_impulse(a: &mut Vehicle, mass_a: f32, b: &mut Vehicle, mass_b: f32, pt: 
         };
         let eff_a = own(a, mass_a, inv_a, mass_b);
         let eff_b = own(b, mass_b, inv_b, mass_a);
-        a.velocity += imp * inv_a * if eff_a >= 80.0 { 1.25 } else { 1.0 };
-        b.velocity -= imp * inv_b * if eff_b >= 80.0 { 1.25 } else { 1.0 };
+        // 0x496C44…0x496C92 / 0x496D55…0x496DA9: the scale `invM` (×1.25 rounded first when `car+0x430 ≥ 80`), then
+        // `imp·scale` per component (0x532360) and the add / subtract (0x532300 / 0x532330), each `f32`
+        let lin = |inv: f32, eff: f32| if eff >= 80.0 { inv * 1.25 } else { inv };
+        a.velocity += imp * lin(inv_a, eff_a);
+        b.velocity -= imp * lin(inv_b, eff_b);
         let turn = |body: &Vehicle, m: f32, eff: f32| -> f32 {
             if body.smackable && m < 0.75 {
-                1.5 / m
+                // 0x496DF8…0x496E04: `fld 1.5; fdiv m`, one `fstp`
+                (1.5 / f64::from(m)) as f32
             } else if eff > 80.0 {
                 3.0
             } else {
@@ -329,8 +442,10 @@ fn pair_impulse(a: &mut Vehicle, mass_a: f32, b: &mut Vehicle, mass_b: f32, pt: 
             }
         };
         let (t_a, t_b) = (turn(a, mass_a, eff_a), turn(b, mass_b, eff_b));
-        let w_a = w_a + r_a.cross(imp) * (t_a * inv6_a);
-        let w_b = w_b - r_b.cross(imp) * (t_b * inv6_b);
+        // 0x496E2D…0x496E75 / 0x496ECF…0x496F19: `r × imp` (0x532880, one rounding per component) times
+        // `t·invI` (one `fstp`, B's negated), added to `ω`
+        let w_a = w_a + cross_x87(r_a, imp) * (t_a * inv6_a);
+        let w_b = w_b + cross_x87(r_b, imp) * -(t_b * inv6_b);
         // `Damage`'s crash response (0x496F8E / 0x496FB9) runs **inside** the solver, so on the
         // rad/s spin (the original's own `Damage` entry reads 2π times the turns/s that the tick
         // ends with — a live sign hit: (2.50, 1.43, 5.06) at the call, (0.40, 0.23, 0.81) after —
@@ -361,7 +476,7 @@ fn pair_impulse(a: &mut Vehicle, mass_a: f32, b: &mut Vehicle, mass_b: f32, pt: 
         // which picks no zone. So A's points from B toward A, the same sense as a wall's (a hit
         // on the nose reads `z < −0.1`, zone 1), and B takes it negated (0x496F93…0x496FB9). The
         // port handed A the contact normal from A toward B, which put a nose hit on the tail.
-        let dn = if ni == Vec3::ZERO { Vec3::Y } else { (a.position - b.position).normalize() };
+        let dn = if ni == Vec3::ZERO { Vec3::Y } else { normalize_x87(a.position - b.position) };
         a.damage_by_normal(eff_a, dn, 2, mass_a);
         b.damage_by_normal(eff_b, -dn, 2, mass_b);
         Some((eff_a, eff_b))

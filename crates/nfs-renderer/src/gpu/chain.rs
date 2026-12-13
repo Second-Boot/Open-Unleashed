@@ -5,7 +5,7 @@
 //! below); the tone map after them reads [`PostChain::current`]. `PostPasses::ensure_tone_layouts` builds the bloom and eye
 //! passes early when the tone map needs their layouts.
 
-use crate::gfx::{self, DepthSrc, PostCtx, RtImage};
+use crate::gfx::{self, DepthSrc, PostCtx, RtImage, RtSpec};
 use super::*;
 
 /// The post chain's passes (each built at its first use) and the lens dirt.
@@ -17,6 +17,11 @@ pub(super) struct PostPasses {
     pub eye: Option<crate::adapt::EyePass>,
     /// ENHANCEMENT E27: the motion blur pass (built at first use)
     pub mblur: Option<crate::camfx::MotionBlur>,
+    /// ENHANCEMENT E27 «radial»: the radial style's two passes (built at first use)
+    pub zoom: Option<crate::camfx::ZoomBlur>,
+    /// ENHANCEMENT E27 (by mask, per-pixel motion): the main view's object pass of the blur (the car's mask / the moving objects' own
+    /// motion), built at first use
+    pub(super) obj: Option<super::blur_obj::BlurObj>,
     /// ENHANCEMENTS E31 / the photo mode (D46): the depth-of-field pass, built at the first use
     pub dof: Option<crate::dof::DofPass>,
     /// ENHANCEMENT E40: the windscreen drops' pass and the water on the glass (built on first use)
@@ -34,7 +39,7 @@ pub(super) struct PostPasses {
 fn pool_target<'p>(pool: &'p mut [Option<RtImage>; 2], chain: &PostChain, cx: &PostCtx, size: (u32, u32)) -> &'p RtImage {
     let cur = chain.out.as_ref().map(|o| &o.1);
     let i = usize::from(pool[0].as_ref().is_some_and(|img| Some(&img.view) == cur));
-    RtImage::ensure(&mut pool[i], cx.device, "post chain image", cx.layout, cx.sampler, size.0, size.1, HDR_FORMAT, gfx::RT_USAGE)
+    RtImage::ensure(&mut pool[i], cx.device, RtSpec { label: "post chain image", layout: cx.layout, sampler: cx.sampler, size, format: HDR_FORMAT, usage: gfx::RT_USAGE })
 }
 
 /// Which passes of the chain run this frame, and with what.
@@ -156,15 +161,27 @@ impl PostPasses {
         if self.dirt.is_none() && self.dirt_job.is_none() {
             self.dirt_job = Some(crate::camfx::Dirt::generate());
         }
+        // ENHANCEMENT E27 (by mask, per-pixel motion): the object pass's image, when this frame drew one (read once: a later frame without the pass never sees it)
+        let obj = self.obj.as_mut().and_then(|o| if std::mem::replace(&mut o.fresh, false) { o.target.as_ref().map(|t| (t.view.clone(), o.moving)) } else { None });
         // ENHANCEMENT E27: the camera-motion blur of the float scene, into an image of its own, which the
         // bloom, the eye adaptation and the tone map then take as the scene
         // PERF: not while the camera stands still (every pixel would come out as it went in)
-        if let (Some((level, prev)), Some(src)) = (plan.blur, chain.src())
-            && !crate::camera::camera_still(cx.camera, &prev.camera, cx.aspect, cx.mirror)
+        // «radial» (the smear of Underground 2): by the camera's speed alone, no depth
+        if let (Some((crate::Enhancements::E27_RADIAL, prev)), Some(src)) = (plan.blur, chain.src())
+            && let Some(z) = crate::camfx::zoom_params(cx.camera, prev.vel, cx.aspect, cx.mirror)
+        {
+            let m = self.zoom.get_or_insert_with(|| crate::camfx::ZoomBlur::new(cx.device, cx.layout));
+            let out = pool_target(&mut self.pool, chain, cx, cx.size);
+            m.run(cx, &src, &z, &out.view);
+            chain.set((&out.bg, &out.view));
+        } else if let (Some((level @ (crate::Enhancements::E27_MASK | crate::Enhancements::E27_PIXEL), prev)), Some(src)) = (plan.blur, chain.src())
+            // the main view's object image of this very frame (`blur_obj.rs`); a moving object blurs even while the camera stands still
+            && let Some((obj, moving)) = obj.as_ref()
+            && (*moving || !crate::camera::camera_still(cx.camera, &prev.camera, cx.aspect, cx.mirror))
         {
             let m = self.mblur.get_or_insert_with(|| crate::camfx::MotionBlur::new(cx.device, cx.layout));
             let out = pool_target(&mut self.pool, chain, cx, cx.size);
-            m.run(cx, &src, &prev, level, &out.view);
+            m.run(cx, &src, &prev, level == crate::Enhancements::E27_MASK, obj, &out.view);
             chain.set((&out.bg, &out.view));
         }
         // ENHANCEMENTS E31 / the photo mode (D46): the depth of field of the photo mode / a replay, on whatever the blur left

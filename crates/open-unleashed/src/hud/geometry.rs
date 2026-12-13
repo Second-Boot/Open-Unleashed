@@ -3,6 +3,18 @@
 use crate::*;
 
 impl Hud {
+    /// ENHANCEMENT E53: rebuild the fonts made with E53 at the other setting ([`BitmapFont::refresh`]) and drop the glyph runs
+    /// laid out in their old atlases.
+    pub(crate) fn refresh_fonts(&mut self, r: &mut Renderer) {
+        let mut changed = false;
+        for f in [self.font.as_mut(), self.font_small.as_mut(), self.font_italic.as_mut()].into_iter().flatten() {
+            changed |= f.refresh(r);
+        }
+        if changed {
+            self.text_runs.borrow_mut().iter_mut().for_each(|m| m.clear());
+        }
+    }
+
     /// `night` picks the `*N.fsh` faces and needles the original switches to when the night flag
     /// `word[0x628A28]` is set (`RE/notes/hud.md` §3.2).
     pub(crate) fn load(
@@ -13,6 +25,8 @@ impl Hud {
         // `Display.SpeedUnits` → `SPEEDUNITS`: the FE copies the car's km/h or mph dial group into
         // the options (0x4EBA8E…, `hud.md` §3.1) and the face comes from `speedK` or `speedM` (§3.2)
         mph: bool,
+        // ENHANCEMENT E53 (open font): window pixels per HUD pixel, the scale its fonts are rasterised at
+        px_per_texel: f32,
     ) -> Option<Self> {
         let dir = paths.game_data().join("DashHud");
         let load_idx = |r: &mut Renderer,
@@ -103,7 +117,7 @@ impl Hud {
             GamePaths::find_file(&dir, name)
                 .and_then(|p| std::fs::read(p).ok())
                 .and_then(|d| nfs_formats::fnt::Font::parse(&d).ok())
-                .map(|f| BitmapFont::upload(r, f))
+                .map(|f| BitmapFont::upload_named_px(r, f, name, px_per_texel))
         };
         let font = load_font("UniversC12b.ffn");
         let font_small = load_font("unviers9b.ffn");
@@ -414,34 +428,9 @@ impl Hud {
         ([(x + ox) / sw, (y + oy) / sh], [w / sh, h / sh])
     }
 
-    /// **0x41E480**, the rule 0x41EBF0 / 0x41EFF0 apply to every element's 640×480 position when the
-    /// game runs at another resolution (`hud.md` §2.2), on the render target `W × H`: above
-    /// `W = 640` only (0x41E49C), an element left of the centre line that crosses it is re-centred,
-    /// `W/2 − w/2` (signed halves, 0x41E4B6…0x41E4C6), one right of it moves with the right edge,
-    /// `W + x − 640` (0x41E4EC / 0x41E4FD), one below the middle with the bottom, `H + y − 480`
-    /// (0x41E504; only reached inside that branch), and the far edges are clamped at every
-    /// resolution (0x41E50B…0x41E521).
+    /// **0x41E480** ([`crate::hud_cfg::anchor_rule`]) on the render target `W × H`.
     fn anchor_rule(sw: i32, sh: i32, x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
-        let (mut ax, mut ay) = (x, y);
-        if sw > 640 {
-            if ax < 320 {
-                if ax + w > 320 {
-                    ax = sw / 2 - w / 2;
-                }
-            } else if ax > 320 {
-                ax = sw + ax - 640;
-            }
-            if ay > 240 {
-                ay = sh + ay - 480;
-            }
-        }
-        if ax + w > sw {
-            ax = sw - w;
-        }
-        if ay + h > sh {
-            ay = sh - h;
-        }
-        (ax, ay)
+        crate::hud_cfg::anchor_rule(sw, sh, x, y, w, h)
     }
 
     /// An element's pixel position at the render target: 0x41EFF0's block (`x640 · y480` through
@@ -459,14 +448,30 @@ impl Hud {
     /// Returned in design coordinates (pixel − [`Hud::origin`]), as [`Hud::place`] takes them.
     pub(crate) fn anchor_passes(x: f32, y: f32, w: f32, h: f32, passes: u8) -> (f32, f32) {
         let (sw, sh) = HUD_PX.with(|c| c.get());
-        let (sw, sh) = (sw as i32, sh as i32);
+        let (ox, oy) = Self::origin();
+        // ISS4B-HUDDRAG: an element the player has dragged this session sits where the drag left it —
+        // the drag (0x4344F0) writes `+0x2C` / `+0x30` and, through the element's slot 12, its pixel
+        // global (`hud.md` §2.4); the session's HUD keeps it until the HUD is made again
+        if let Some((px, py)) = super::drag::live_position((x, y, w)) {
+            return (px as f32 - ox, py as f32 - oy);
+        }
         // N01a: a record that exists is used as stored (0x41F7A0 / 0x41FB40: `ftol(frac · W)`) —
         // 0x41EFF0's anchoring ran when the record was made, not now
         if let Some((fx, fy)) = HUD_STORED.with(|t| t.borrow().iter().find(|e| e.0 == x && e.1 == y && e.2 == w).map(|e| e.3)) {
             let (px, py) = ((fx as f64 * sw as f64) as i32, (fy as f64 * sh as f64) as i32);
-            let (ox, oy) = Self::origin();
             return (px as f32 - ox, py as f32 - oy);
         }
+        let (fx, fy) = Self::derived_frac(x, y, w, h, passes);
+        let (px, py) = ((fx as f64 * sw as f64) as i32, (fy as f64 * sh as f64) as i32);
+        (px as f32 - ox, py as f32 - oy)
+    }
+
+    /// **0x41EFF0**'s block for one element on the render target `W × H`: the 640×480 position through
+    /// 0x41E480 and stored as `float(n / W)`, `float(n / H)`, `passes` times (HGear: 2, block 11) — what a
+    /// record 0x41EBF0 makes for this size holds in the element's field.
+    pub(crate) fn derived_frac(x: f32, y: f32, w: f32, h: f32, passes: u8) -> (f32, f32) {
+        let (sw, sh) = HUD_PX.with(|c| c.get());
+        let (sw, sh) = (sw as i32, sh as i32);
         let (wi, hi) = (w as i32, h as i32);
         let (mut ax, mut ay) = Self::anchor_rule(sw, sh, x as i32, y as i32, wi, hi);
         let store = |n: i32, d: i32| (n as f64 / d as f64) as f32;
@@ -476,9 +481,33 @@ impl Hud {
             (ax, ay) = Self::anchor_rule(sw, sh, x2, y2, wi, hi);
             (fx, fy) = (store(ax, sw), store(ay, sh));
         }
-        let (px, py) = ((fx as f64 * sw as f64) as i32, (fy as f64 * sh as f64) as i32);
-        let (ox, oy) = Self::origin();
-        (px as f32 - ox, py as f32 - oy)
+        (fx, fy)
+    }
+
+    /// The thirteen position-carrying elements of layout `layout` in [`hud_cfg::HudCfg::stored_positions`]
+    /// order, as the draw code names them to [`Hud::anchor_passes`]: `(design x, design y, width, height,
+    /// anchor passes)`. `HPosition`'s height grows with its rows; the one here (no row) is used only where
+    /// no draw has told the real one. The damage trays sit at (0, 0) in every layout and are told apart by
+    /// their width (124 `HTextDamage` `+0x1A0`, 127 `HGraphicDamage` `+0x1B0`).
+    pub(crate) fn element_rects(layout: usize) -> [(f32, f32, f32, f32, u8); 13] {
+        let l = &SCREEN_LAYOUTS[layout.min(3)];
+        let map = MAP_PX as f32;
+        let r = |(x, y): (f32, f32), w: f32, h: f32| (x, y, w, h, 1);
+        [
+            (l.gear.0, l.gear.1, 85.0, 35.0, 2),
+            r(l.speed, 73.0, 35.0),
+            r(l.time, 73.0, 35.0),
+            r(l.tach_digital, 73.0, 35.0),
+            r(l.tach, 128.0, 128.0),
+            r(l.speedometer, 128.0, 128.0),
+            r(l.position, 138.0, 19.0),
+            r(l.track_map, map, map),
+            r(l.leader, 59.0, 85.0),
+            r(l.rearview, 240.0, 84.0),
+            r(l.multi_time, 73.0, 34.0),
+            r((0.0, 0.0), 124.0, 100.0),
+            r((0.0, 0.0), 127.0, 105.0),
+        ]
     }
 
     /// The stored positions of the record in use ([`HudCfg::stored_positions`] order), keyed by the
@@ -486,25 +515,12 @@ impl Hud {
     /// [`Hud::anchor_passes`] only that rectangle; the width disambiguates the elements that share a
     /// position). `None`: the size has no record, [`Hud::anchor_passes`] derives.
     pub(crate) fn set_stored(layout: usize, stored: Option<[(f32, f32); 13]>) {
-        let l = &SCREEN_LAYOUTS[layout.min(3)];
         HUD_STORED.with(|t| {
             let mut t = t.borrow_mut();
             t.clear();
             let Some(s) = stored else { return };
-            let map = MAP_PX as f32;
-            let at = [
-                (l.gear, 85.0), (l.speed, 73.0), (l.time, 73.0), (l.tach_digital, 73.0), (l.tach, 128.0), (l.speedometer, 128.0),
-                (l.position, 138.0), (l.track_map, map), (l.leader, 59.0), (l.rearview, 240.0), (l.multi_time, 73.0),
-                ((0.0, 0.0), 127.0), ((0.0, 0.0), 124.0),
-            ];
-            for (k, ((x, y), w)) in at.into_iter().enumerate() {
-                // the damage trays: 127 wide is HGraphicDamage (+0x1B0), 124 wide HTextDamage (+0x1A0)
-                let f = match k {
-                    11 => s[12],
-                    12 => s[11],
-                    _ => s[k],
-                };
-                t.push((x, y, w, f));
+            for (k, (x, y, w, _, _)) in Self::element_rects(layout).into_iter().enumerate() {
+                t.push((x, y, w, s[k]));
             }
         });
     }
@@ -584,6 +600,11 @@ impl Hud {
         PENDING_TEXT.with(|p| {
             p.borrow_mut().retain(|rec| {
                 let Some(i) = sprites.iter().position(|s| s.texture == rec.texture && s.pos == rec.pos) else { return true };
+                // ENHANCEMENT E53 (alignment): the open font keeps its pen as placed — the snap's one-pixel round-off
+                // (`snap_pen`) set the opponents' rows unevenly apart
+                if rec.open {
+                    return false;
+                }
                 let (px, py) = (rec.pen[0] + shift.0 + ox, rec.pen[1] + shift.1 + oy);
                 let (sx, sy) = Self::snap_pen(px, py, w, h);
                 let (dx, dy) = ((sx - px) / w, (sy - py) / h);
@@ -640,8 +661,35 @@ impl Hud {
         }
         if let Some(pos) = first {
             let count = out.len() - n0;
-            PENDING_TEXT.with(|p| p.borrow_mut().push(PendingText { texture: f.texture(), pos, count, pen: [x, y] }));
+            PENDING_TEXT.with(|p| p.borrow_mut().push(PendingText { texture: f.texture(), pos, count, pen: [x, y], open: f.open_px().is_some() }));
         }
+    }
+
+    /// ENHANCEMENT E53 (alignment): the pen top that centres `s` drawn `h` tall in the rows `top..bottom` of its box (a tray's
+    /// strip, a row, a button): its optical band ([`BitmapFont::optical_band`]: baseline to the x-height, or to the cap height
+    /// for capitals, figures and ascenders) in the middle, on the window's pixel grid, unless the original already reads
+    /// centred there ([`BitmapFont::optical_top`]). `y`, the original's pen, with E53 off.
+    pub(crate) fn top_in(&self, s: &str, h: f32, y: f32, rows: (f32, f32)) -> f32 {
+        self.top_by(s, h, y, rows, false)
+    }
+
+    /// [`Self::top_in`] for a row of a list or a table: centred by the font's own band ([`BitmapFont::row_band`]), the
+    /// same for every row, so the rows stay evenly apart.
+    pub(crate) fn top_in_row(&self, s: &str, h: f32, y: f32, rows: (f32, f32)) -> f32 {
+        self.top_by(s, h, y, rows, true)
+    }
+
+    fn top_by(&self, s: &str, h: f32, y: f32, (top, bottom): (f32, f32), row: bool) -> f32 {
+        let Some((run, eh)) = self.text_run(s, h) else { return y };
+        let f = self.run_font(&run);
+        let band = if row { f.row_band() } else { f.optical_band(s) };
+        // design units per texel
+        let k = eh / f.line_px();
+        let moved = band.and_then(|b| f.optical_top(b, y, (top, bottom - top), k));
+        if band.is_some() {
+            tracing::trace!(target: "e53_align", text = s, pen = y, moved_to = ?moved, rows = ?(top, bottom), k, band = ?band, "hud label");
+        }
+        moved.unwrap_or(y)
     }
 
     /// The font a size stands for: `FONT_SMALL` is `unviers9b` and `FONT_ITALIC` `unviers9bi`, each at
@@ -754,6 +802,9 @@ impl Hud {
             2 => ((xi - t * (xi + wi) / 11).max(-wi) - xi, 0),
             _ => (0, 0),
         };
+        // ISS4B-HUDDRAG: where the tray is now (`+0x24` / `+0x28`, set by the draw's slot-12 call 0x434110 →
+        // 0x434310 with the slid place) and its state, for the next frame's hit test 0x4344F0
+        super::drag::drawn(super::drag::DrawnTray { key: (x, y, w), rect: (xi + dx, yi + dy, wi, hi), state: s.state });
         let (dx, dy) = (x0 + dx as f32, y0 + dy as f32);
         Self::resolve_text(&mut out[n0..], (dx, dy));
         if (dx, dy) == (0.0, 0.0) {

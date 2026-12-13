@@ -116,9 +116,9 @@ fn the_driver_detail_overlay_names_driver_articles() {
     bodies.sort_unstable();
     // one per LOD family, and both are variant 1
     assert_eq!(bodies, vec!["DriverBody1", "LODDriver1"], "the overlay picks variant 1");
-    // every `.DRIVER` the race set-up can draw (`rand() & 7`, 0x4EEDA0) lands on one body per
-    // LOD family, its limbs and its hands
-    for d in 0..8 {
+    // every `.DRIVER` the race set-up can draw (`rand() & 7`, 0x4EEDA0) and the player's profile
+    // pictures 8 and 9 land on one body per LOD family, its limbs and its hands (GitHub #20)
+    for d in 0..10 {
         let mut st = CarStyle::from_tpg(&assets.tpg, 1);
         st.apply_driver_detail(d, false, false);
         for slot in [9u8, 43, 56] {
@@ -251,4 +251,33 @@ fn the_rotation_channels_bind_the_parts_the_notes_name() {
     }
     assert_eq!(with17, vec!["914", "928", "944"], "the pop-up headlight cars");
     assert_eq!(with16, vec!["996", "boxster"], "the moving-spoiler cars in this set");
+}
+
+/// The player's `.DRIVER` is the profile's picture, 8 for a profile made without choosing one, and
+/// 0x43AEEA's arm for 8 and 9 sets the hands' slot 56 to 1 as well (the shared store 0x43AF6B). The
+/// 996's styles set no slot 56, so without that write its hands were not drawn (GitHub #20).
+#[test]
+fn the_default_picture_keeps_the_hands_on_the_996() {
+    let Ok(paths) = GamePaths::locate() else {
+        eprintln!("skipping: no game data");
+        return;
+    };
+    let Ok(assets) = nfs_assets::car::CarAssets::load(&paths, "996") else {
+        eprintln!("skipping: no 996");
+        return;
+    };
+    let hands: Vec<u8> = assets
+        .crp
+        .articles(&assets.crp_data)
+        .unwrap()
+        .iter()
+        .filter_map(|a| assets.crp.article_geometry(&assets.crp_data, a).ok())
+        .filter_map(|g| g.base.as_ref().filter(|b| b.tag[0] == 56).map(|b| b.tag[1]))
+        .collect();
+    assert!(!hands.is_empty(), "the 996 has no hand articles");
+    for picture in [8, 9] {
+        let mut st = CarStyle::from_tpg(&assets.tpg, 1);
+        st.apply_driver_detail(picture, false, false);
+        assert!(hands.iter().any(|&v| st.article_enabled(56, v)), "picture {picture}: no hands");
+    }
 }

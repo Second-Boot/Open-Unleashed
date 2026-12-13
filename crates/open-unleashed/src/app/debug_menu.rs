@@ -177,7 +177,7 @@ impl App {
                 let Some(m) = self.fe.menu.as_mut() else { return };
                 let template = m.race_template();
                 let look = PlayerLook::from_menu(m, &car);
-                self.player_car_id = Some(car.id);
+                self.set_player_car(&car);
                 self.apply_player_look(look);
                 self.fe.menu_template = Some(template);
                 let car = self.cheat_993(car);
@@ -197,13 +197,7 @@ impl App {
                     (Ok(t), Ok(c), Ok(sim)) => {
                         self.track = t;
                         self.car = c;
-                        let race_class =
-                            car.sim.to_lowercase().starts_with("gt") || car.sim.starts_with("935");
-                        self.specs = CarSpecs::from_sim(&sim, race_class);
-                        // `.TINYCAR` (cheat bit 1) at the `.sim` load, 0x49C9B2
-                        if self.cheat_bits & CHEAT_TINY != 0 {
-                            self.specs.apply_tinycar();
-                        }
+                        self.specs = self.player_specs(&sim, &car.sim);
                         // a freshly built catalogue car: its stock parts (0x4EE9A0) and the constructor's
                         // neutral sliders (0x4EED2D) go through 0x49CB50 like any car's
                         let table = self.fe_parts_table();
@@ -226,7 +220,7 @@ impl App {
                 self.ko.player_grid_override = None;
                 let template = m.race_template();
                 self.opp_choice = m.opp_car as u32;
-                self.player_car_id = Some(car.id);
+                self.set_player_car(&car);
                 // the single race (game type 0) with the Fuzzyfuz code is the cops race (0x4EB4FD)
                 // (read off `template`, the menu's field-for-field copy, while `m` holds the menu mutably)
                 let m = &template;
@@ -269,13 +263,7 @@ impl App {
                     (Ok(t), Ok(c), Ok(sim)) => {
                         self.track = t;
                         self.car = c;
-                        let race_class =
-                            car.sim.to_lowercase().starts_with("gt") || car.sim.starts_with("935");
-                        self.specs = CarSpecs::from_sim(&sim, race_class);
-                        // `.TINYCAR` (cheat bit 1) at the `.sim` load, 0x49C9B2
-                        if self.cheat_bits & CHEAT_TINY != 0 {
-                            self.specs.apply_tinycar();
-                        }
+                        self.specs = self.player_specs(&sim, &car.sim);
                         // a freshly built catalogue car: its stock parts (0x4EE9A0) and the constructor's
                         // neutral sliders (0x4EED2D) go through 0x49CB50 like any car's
                         let table = self.fe_parts_table();
@@ -376,11 +364,7 @@ impl FeCatalogues {
             0.045,
             sel(2),
         ));
-        let paint = c
-            .paint_sets
-            .get(self.paint_idx % c.paint_sets.len().max(1))
-            .map(|p| p.colours[0])
-            .unwrap_or([0xD4, 0x10, 0x10]);
+        let paint = super::race_setup::exterior_paint(c, self.paint_idx);
         out.extend(f.sprites(
             &format!(
                 "PAINT   < {} / {} >",

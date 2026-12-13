@@ -317,6 +317,38 @@ fn the_link_classification_reads_the_ping_for_us_and_the_packet_age_for_the_othe
     assert_eq!(p.link_quality(1, 1), LinkQuality::NotListed);
 }
 
+/// **HPosition's own row after a peer times out** (0x42B4D1…0x42B536 → 0x490140 → 0x490390): the
+/// class of a row is asked for that row's race index alone, and 0x490390 tests only that player's bit
+/// of `net+0xE5`. A peer dropped by its link countdown leaves through the room's `0xB1`, which clears
+/// its own bits (0x48F4FD…0x48F51B) and nobody else's, so the host's own dot stays green (class 0) —
+/// as on the original (`REFERENCE-2026-12-07-NE.md`, the network tray sequence) — while the peer's
+/// goes black (3). Only the host's own `0xB7 (−2)`, sent on its way back to the front end, makes its
+/// own row 4 (white): a HUD frame drawn after that is no longer a race frame.
+#[test]
+fn a_peer_timing_out_leaves_our_own_row_green() {
+    let mut host = NetPlay::start("host:0", "HOSTY").unwrap();
+    let out = host.room.admit(1, b"PLAYER");
+    host.dispatch(out);
+    host.note_race_indices(&[(0, 0), (1, 1)]);
+    host.request_start();
+    assert_eq!(host.in_race, 0b11, "0x48F837 `+0xE5 = +0xE4`");
+    let first = host.room.go_request(5);
+    host.hear(&first[0].1);
+    // our own car's class is our own ping (0x4905A0), here a short one
+    host.tick_override = Some(10_000_000);
+    let me = host.pings.get_mut(&0).unwrap();
+    (me.pending, me.ping) = (true, 40);
+    assert_eq!(host.link_quality(0, 64), LinkQuality::Good);
+    // the joiner's link countdown runs out (0x587CE0): slot 0 = player 1
+    host.peer_timed_out(0);
+    assert_eq!(host.in_race, 0b01, "only the dropped player's bit leaves `+0xE5`");
+    assert_eq!(host.link_quality(1, 64), LinkQuality::NotListed, "the dropped racer: black, DNF");
+    assert_eq!(host.link_quality(0, 64), LinkQuality::Good, "our own row stays green");
+    // our own way back to the front end (0x48DA60(−2)): now our own bit is gone too
+    host.serve_race_request(0, &room::race_time_request(-2, -1));
+    assert_eq!(host.link_quality(0, 64), LinkQuality::NotRacing);
+}
+
 /// `0xB7` and the three-way race protocol (`network.md` §11.15): a player's finish time reaches
 /// every player under the sender's id and 0x48D770 / 0x48D7F0 answer it by race index; `−1` and
 /// `−2` do not make a time; `−2` takes the sender's bit out of `net+0xE5` and, once every player

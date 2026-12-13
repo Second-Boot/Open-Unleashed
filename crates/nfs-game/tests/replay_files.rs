@@ -7,6 +7,15 @@
 //! `CarRecord::livery` (file version 4): the `Debug` digests now print `livery: None`, and a written
 //! file is version 4; the `.rpl` bytes the port writes are unchanged. Re-pinned 2026-10-22 for `ReplaySetup::file_car` (the `Debug`
 //! digests print it; a master-written file has no `.FILENAME`, so it reads `None`); the network file's written bytes are unchanged.
+//! Re-pinned 2026-12-04 for `ReplaySetup::car_record` (section 3, the player's own `nfs5.car` record of a
+//! mod car): the `Debug` digests print `car_record: None`; every written byte (`.prpl` round trip, the
+//! network file, its `.rpl`) is unchanged.
+//! Re-pinned 2026-12-05 for `ReplaySetup::speed_units` (section 4, the block's `SPEEDUNITS`): the `Debug` digests
+//! print `speed_units: None` (a master-written `.rpl` has no slot fields, so no recorded units); every written byte
+//! (`.prpl` round trip, the network file, its `.rpl`) is unchanged.
+//! Re-pinned 2026-12-05 for `ReplaySetup::display` (section 5, the block's Display globals `0x657DB8…0x657DF0`): the
+//! `Debug` digests print `display: None` (a master-written `.rpl` has no slot fields, so no recorded globals); every
+//! written byte (`.prpl` round trip, the network file, its `.rpl`) is unchanged.
 use nfs_game::replay::{self, CarRecord, NetSeat, NetSetup, NetTraffic, ReplayFile, ReplaySetup};
 
 /// FNV-1a 64 — a stable digest with no dependency.
@@ -34,9 +43,9 @@ fn prefix_digest(d: &[u8]) -> u64 {
 const TRACKS: [&str; 3] = ["alps", "coastal", "monaco1"];
 
 /// `(parse, every prefix)` digests of the master-written `.prpl`s.
-const PRPL: [(u64, u64); 3] = [(0x8914_82d9_9760_a1aa, 0xeb60_35b3_d9ad_0f86), (0x07d1_977d_54f0_3df8, 0x05fe_84e4_ef34_ffc8), (0x2591_5e72_9593_c24e, 0x5bca_57b2_fe03_a70e)];
+const PRPL: [(u64, u64); 3] = [(0xcc95_f6ee_d585_4b49, 0x4738_fb7c_c41b_d7a5), (0x0b71_110f_a5a1_a8ff, 0x0db4_2409_3e7f_a1c2), (0x2d17_0ab6_23af_e96d, 0x7ef0_5960_570e_b095)];
 /// `parse_original_rpl` digest of the master-written `.rpl`s, and of the prefixes around the snapshot.
-const RPL: [(u64, u64); 3] = [(0x895b_d294_98c9_8ea8, 0x1466_ce0e_6c95_25be), (0xf3a9_7176_bc43_1f70, 0x2606_5773_5ec8_4055), (0x3237_eaf3_a37e_44f6, 0x3ae3_6e2f_c94b_d6f5)];
+const RPL: [(u64, u64); 3] = [(0x07a2_2e72_d33b_36c9, 0x959b_3cfa_69e4_05b2), (0x43a4_53da_9ed1_6121, 0xf44b_f8fc_22d3_1548), (0x5f5b_3d7d_bdef_c0bf, 0x3197_8653_4b74_fbef)];
 
 #[test]
 fn master_written_port_replays_parse_and_reserialise_to_the_same_bytes() {
@@ -63,6 +72,8 @@ fn master_written_original_replays_parse_as_before() {
     for t in TRACKS {
         let d = data(&format!("replays/{t}.rpl"));
         let whole = replay::parse_original_rpl(&d).unwrap_or_else(|| panic!("{t}.rpl parses"));
+        assert_eq!(whole.0.speed_units, None, "{t}.rpl: no slot fields, no recorded units");
+        assert_eq!(whole.0.display, None, "{t}.rpl: nor Display globals");
         let mut h = Vec::new();
         for n in (0..replay::SNAPSHOT_LEN + 64).chain([d.len() - 1]) {
             h.extend_from_slice(&digest(&replay::parse_original_rpl(&d[..n])).to_le_bytes());
@@ -135,7 +146,7 @@ fn net_file() -> ReplayFile {
 /// A network race's file with every optional section (`NetSetup` with seats / traffic / camera0 /
 /// own words / fe.txt, the launch block, the car records, the mission): the bytes master wrote and
 /// what the reader makes of every prefix.
-const NET: (u64, u64, u64, u64) = (0x4892_63f3_7273_cb45, 0xa854_6b3d_4f80_5950, 0x936e_708d_316a_5f17, 0xc43c_1f90_eed7_838e);
+const NET: (u64, u64, u64, u64) = (0x4892_63f3_7273_cb45, 0x8e0f_c8df_1277_c7cf, 0x936e_708d_316a_5f17, 0x15ce_a47a_360c_b415);
 
 #[test]
 fn a_network_replay_reads_back_as_master_wrote_it() {
@@ -156,8 +167,16 @@ fn a_network_replay_reads_back_as_master_wrote_it() {
 /// with PA-STOCK: a `.sav` kept its part lists as written, the stock list no longer rebuilt on load; and back with REG-PHYS:
 /// a car with no stock list gets its stock parts on load again (PORT-DEVIATION D40), the digests of before PA-STOCK.
 /// Moved again with PA-SAVNET: the setup accessors are written as range indices (0x4BC460) and custom well 0 as
-/// 0xFF3FBFBF (0x4C3BC7); the career and side digests did not move.)*
-const SAV: (u64, u64, u64) = (0x9901_2848_0975_68d3, 0x70f4_87fc_897c_cec6, 0x8943_0774_527f_2dca);
+/// 0xFF3FBFBF (0x4C3BC7); the career and side digests did not move. Moved again with MOD-CARREC: a loaded car
+/// keeps its FE car object (`OwnedCar::saved`) and the side its `loaded` slot — with both left out of the Debug
+/// text the career and side digests are the ones before (0x9901…68d3, 0x70f4…cec6) — and a car the session did
+/// not touch writes its part lists as read, so this file's car goes back with its empty stock list (removed 0 /
+/// installed 1), D40's rebuilt list staying in memory. Moved again with MOD-ASSETS: the career carries the
+/// profile's own eligible lists (`Career::saved_eligible`, 0x504A70 reads the loaded table), printed in its Debug
+/// text; the side and written digests did not move. Moved again with CD-EMPTY: the side's playlist is an
+/// `Option` (a module's list, empty too, against no module), so its Debug text reads `Some(..)`; the career and
+/// written digests did not move.)*
+const SAV: (u64, u64, u64) = (0x059d_9c5f_e1a1_1c6b, 0xec29_9112_4d45_9b7e, 0x75b4_3aff_9690_03c3);
 
 #[test]
 fn a_master_written_save_converts_as_before() {

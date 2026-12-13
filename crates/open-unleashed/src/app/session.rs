@@ -99,6 +99,9 @@ impl App {
             // movies played on the library's defaults and the front end's first sound configured
             // it — AUDIO-START.)*
             self.apply_audio_quality();
+            // PERF (FE-PREWARM, PORT-DEVIATION D69, not in the original): the front end's first 3-D frame's pipeline sets are built on
+            // the renderer's builder thread while the movies play (a cold system shader cache made that frame compile them itself)
+            renderer.prewarm_front_end();
             let mut intro = intro_run::IntroRun::new(window, renderer, &self.paths);
             intro.hold = self.fullscreen_start_pending.then(std::time::Instant::now);
             self.intro = Some(intro);
@@ -205,8 +208,8 @@ impl App {
                     .map_err(|e| tracing::warn!(error = %e, "cannot open a browsing socket"))
                     .ok();
                 // `Comms.Positional`'s default row is the games screen's (`fe_bind_screen`)
-                if let Some(l) = self.net.lobby.as_mut() {
-                    l.positional = !name.eq_ignore_ascii_case("local");
+                if let Some(row) = games_screen_positional_row(name) {
+                    self.net.comms_positional = row;
                 }
             }
             // 0x505570 at 0x4D5267 (the start-up's own entry), before the lists are bound

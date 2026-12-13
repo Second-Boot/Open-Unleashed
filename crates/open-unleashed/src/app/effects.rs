@@ -350,7 +350,7 @@ impl App {
     /// record has a texture.
     fn sun_def(&self) -> Option<&nfs_formats::flare::FlareDef> {
         self.track.sky_bin.as_ref().filter(|b| b.sun_active())?;
-        self.ambient.flare_defs.iter().find(|d| d.id == SUN_FLARE && d.textures.iter().any(|t| t.is_some()))
+        self.ambient.flare_defs.textured(SUN_FLARE)
     }
 
     /// The view's basis as the flare quads lay it: forward, right (the data's frame is left-handed:
@@ -497,7 +497,7 @@ impl App {
         let mut flares = self.scratch.flares.borrow_mut();
         w.running_flares_into(draws, &mut flares);
         for f in flares.iter() {
-            let Some(def) = self.ambient.flare_defs.iter().find(|d| d.id == f.id) else { continue };
+            let Some(def) = self.ambient.flare_defs.first(f.id) else { continue };
             if !def.lit(f.phase, tick) {
                 continue;
             }

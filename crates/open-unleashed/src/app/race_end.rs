@@ -20,7 +20,7 @@ impl App {
 
     /// `nfs5.car` as the front end's catalogue (`FEData/Data`).
     pub(crate) fn fe_car_catalog(&self) -> Vec<nfs_formats::fedata::CarCatalogEntry> {
-        nfs_formats::fedata::parse_car_catalog(&std::fs::read(self.paths.fe_data().join("Data").join("nfs5.car")).unwrap_or_default()).unwrap_or_default()
+        car_catalog(&self.paths)
     }
 
     /// `nfs5.prt` (`FEData/Data`) — the table [`nfs_physics::specs::stock_parts`] resolves a car's
@@ -191,8 +191,8 @@ impl App {
         menu.debug.knockout_line = k.message.clone();
     }
 
-    /// **The race run to its end is left** (the last page's Space, or the automatic replay running
-    /// out, 0x415CB3 → `REPLAY = 3` → the session loop's exit 0x4B6F2F): the mission and the career
+    /// **The race run to its end is left** (Esc over its automatic replay, 0x415299, the bar's quit,
+    /// or the replay running out, 0x415CB3 → `REPLAY = 3` → the session loop's exit 0x4B6F2F): the mission and the career
     /// event are filed from the result records, the replay is saved as the de-init chain does
     /// (`Replay_saveDefault` 0x413FD0 at 0x4B69F1) and the front end comes back with `[0x657E34]`
     /// clear. `false` when there is no menu to go back to (the app was started straight into a
@@ -288,6 +288,10 @@ impl App {
         // read `car_id`, so every front-end race filed and showed the start-up car's family —
         // "911 Carrera" for the default 993 — whatever was driven. User report.)*
         let id = self.player_car_id.unwrap_or(self.car_id);
+        // the record the launch took off the car object (a garage car's own copy), else the catalogue's
+        if let Some(r) = self.player_record() {
+            return r.family.clone();
+        }
         let family = |t: &nfs_game::career::CareerTables| t.car(id).map(|c| c.family.clone());
         match self.career.as_ref() {
             Some(c) => family(&c.tables),
@@ -444,8 +448,8 @@ impl App {
     /// the next race starts with no dialog up. The port's stand-ins for that queue's billboards are
     /// [`App::results_billboard`] (the result page open last frame, which only a frame with
     /// result records rewrites) and [`App::billboard_key`] (what [`App::hud_dialog_up`] reads):
-    /// both go. *(Until 2026-10-01 they did not: a race left from an open result page — Space on
-    /// the last page, the automatic replay running out, the bar's quit — kept `Some(page)` / `10 +
+    /// both go. *(Until 2026-10-01 they did not: a race left from an open result page — Esc
+    /// under a page, the automatic replay running out, the bar's quit — kept `Some(page)` / `10 +
     /// page`, so every later race of the run had a dialog "up" from its first frame: the pause
     /// orbit took over every view but 0, 1 and 0x0E, its offset frozen at the first such view's
     /// first eye — the chase cameras glued to the driver's head, looking up past the car — and the
@@ -481,6 +485,16 @@ impl App {
         }
         self.fe.test_drive = None;
         let Some(game_type) = self.fe.race_game_type.take() else { return };
+        // **The bottom bar is new on every entry.** Main builds the front-end object afresh before each
+        // run (constructor 0x4D1A90 at 0x4B6C4B, destructor 0x4D1BA0 at 0x4B6C6D after it returns), and
+        // 0x4D3420's preamble makes the bar unconditionally — `operator new(0x294)` 0x4D39B6, its
+        // constructor 0x4D7E70 at 0x4D39C4, stored in `[fe+0xDC]` at 0x4D39CD, then `bottombar.lay`
+        // 0x4D39D3 — after the loading screen's step 7 and before the first screen. The hand-off's exit
+        // 0x4D2DE0 sent the old bar out (0x4D2E45) and it went with its object; dropping it here lets
+        // `open_layout` build the new one ahead of the entry screen, as on the first entry. *(Until
+        // FE-RACEEXIT-BAR the port kept the bar object across the race, still gone out from the
+        // launch's exit, so every screen after a race had no bottom bar.)*
+        self.fe.layout_bottom = None;
         // 0x4D36BE: `LoadTrackRecords` runs on every entry, aborted or not. A non-aborted race
         // already redid it at the top of `file_track_record` (before *this* race's own filing,
         // per that fn's doc) — an aborted race never calls `file_track_record` at all, so redo
@@ -897,6 +911,11 @@ pub(crate) fn ko_row_of(src: &str) -> Option<u32> {
 /// 0x42B30B), then divided by 10 (the `0x66666667` multiply and `sar 2`, 0x42B30D…0x42B321).
 pub(crate) fn derby_damage_total(zones: &[f32; 10]) -> i32 {
     zones.iter().fold(0i32, |acc, z| (acc as f64 + *z as f64) as i32) / 10
+}
+
+/// `FEData/Data/nfs5.car` as parsed records; empty when the file is missing or does not parse.
+pub(crate) fn car_catalog(paths: &GamePaths) -> Vec<nfs_formats::fedata::CarCatalogEntry> {
+    nfs_formats::fedata::parse_car_catalog(&std::fs::read(paths.fe_data().join("Data").join("nfs5.car")).unwrap_or_default()).unwrap_or_default()
 }
 
 #[cfg(test)]

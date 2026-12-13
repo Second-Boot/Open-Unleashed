@@ -13,7 +13,7 @@
 //! What differs: full-precision reciprocals instead of the approximate ones; zero-range guards; and, for the float scene, the taps
 //! go through the invertible `c / (1 + max(c))` (RCAS's limits assume 0..1; the float scene's highlights go above 1).
 
-use crate::gfx::{self, Fullscreen, RtImage, Variants};
+use crate::gfx::{self, Fullscreen, RtImage, RtSpec, Variants};
 use crate::wgsl;
 
 /// The pass's shader.
@@ -79,7 +79,7 @@ impl Sharpen {
     pub(crate) fn run_float(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, img: SharpenImage, src: &wgpu::BindGroup, sharpness: f32) -> (wgpu::BindGroup, wgpu::TextureView) {
         let SharpenImage { layout, sampler, size, format } = img;
         let (bg, view) = {
-            let img = RtImage::ensure(&mut self.image, device, "sharpened 3d", layout, sampler, size.0, size.1, format, gfx::RT_USAGE);
+            let img = RtImage::ensure(&mut self.image, device, RtSpec { label: "sharpened 3d", layout, sampler, size, format, usage: gfx::RT_USAGE });
             (img.bg.clone(), img.view.clone())
         };
         self.run(device, encoder, src, SharpenDest { view: &view, format, hdr: true }, sharpness);

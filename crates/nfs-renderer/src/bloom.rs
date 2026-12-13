@@ -19,7 +19,7 @@
 //! image before it (inside `encode_frame`), so the probe is untouched; the rear-view mirror, the HUD
 //! and every 2D screen never see it.
 
-use crate::gfx::{self, Fullscreen, PostCtx, RtImage, Variants};
+use crate::gfx::{self, Fullscreen, PostCtx, RtImage, RtSpec, Variants};
 use crate::wgsl;
 use crate::gpu::HDR_FORMAT;
 
@@ -234,7 +234,7 @@ impl BloomPass {
         self.mips.clear();
         let (mut w, mut h) = ((width / 2).max(1), (height / 2).max(1));
         for _ in 0..MIPS {
-            self.mips.push(RtImage::new(device, "bloom mip", layout, sampler, w, h, HDR_FORMAT, gfx::RT_USAGE));
+            self.mips.push(RtImage::new(device, RtSpec { label: "bloom mip", layout, sampler, size: (w, h), format: HDR_FORMAT, usage: gfx::RT_USAGE }));
             if w <= SMALLEST_MIP || h <= SMALLEST_MIP {
                 break;
             }

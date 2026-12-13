@@ -28,7 +28,6 @@ use crate::collision::{PatchTracker, TriangleGrid};
 use crate::specs::{CarSpecs, CIRCLE_SOFTNESS, GRAVITY, GRIP_DRY, GRIP_WET, SURFACE_BOUNCE};
 use glam::{Mat3, Vec3};
 pub use car_car::*;
-use std::f32::consts::TAU;
 
 mod car_car;
 mod damage;
@@ -43,7 +42,7 @@ pub use crate::x87;
 pub use crate::x87::TURN_PER_RAD_IMAGE;
 pub use netcar::Block as NetBlock;
 use tuning::*;
-use x87::{cross_x87, rotate_turns, sin_cos_turns_f32, dot_x87, dot_x87_wide, fistp, normalize_x87, sign_clamp_wide, sign_clamp, tyre_demand_clamp};
+use x87::{cross_x87, mul_532470, rotate_turns, sin_cos_turns_f32, dot_x87, dot_x87_wide, fistp, normalize_x87, sign_clamp_wide, sign_clamp, tyre_demand_clamp};
 
 /// [`Vehicle::race_state`], `car+0xB50` (the finish state). Every store is one of these three
 /// (the app's per-tick writes, simulate.rs / net.rs); nothing reads it from a file or the wire.
@@ -286,9 +285,14 @@ pub struct Vehicle {
     /// clutch arm, 2 the over-run (engine braking) arm, 3 `diff == 0`, 4 a misfire under the
     /// target, 5 the driving arm under the target.
     pub engine_arm: EngineArm,
-    /// `DraftFactor` 0x49D9B0's result, which scales the drag. 1.0 = clean air; the caller sets it
-    /// from the other racers each tick with [`draft_factor`].
+    /// `DraftFactor` 0x49D9B0's result, which scales the drag. 1.0 = clean air; `Engine_update` 0x49E4E5 computes it
+    /// each step from [`Self::draft_others`] (see [`draft_factor`]).
     pub draft: f64,
+    /// The other racers' positions `car+0x330` (the racer array `0x5E8B34` without this car), set by the caller before
+    /// the step. 0x49D9B0 runs inside `Engine_update`, after `Car_physicsStep` 0x49F1E6…0x49F256 has refreshed
+    /// `car+0xD60`, so its speed gate and its reach use this tick's body-frame speed while the positions and the heading
+    /// `car+0x37C` are still the ones from before the integration (live, `REFERENCE-2026-12-08-VYBLIP-CARCAR.md`).
+    pub draft_others: Vec<Vec3>,
     /// `car+0x54C` — the induction boost state 0..1 (0x49E6C4), which the turbo sound reads.
     pub boost: f32,
     /// The `rand16` the AI's start-gear shift timer takes (0x40C06F…0x40C09E, `4 + (r·8 >> 16)`),
@@ -610,6 +614,7 @@ impl Vehicle {
             engine_kill: 0,
             engine_arm: EngineArm::None,
             draft: 1.0,
+            draft_others: Vec::new(),
             boost: 0.0,
             shift_roll: None,
             height_marker: 0.0,
@@ -1014,12 +1019,8 @@ impl Vehicle {
         // 0x49F1E6…0x49F256: six calls of the dot product 0x532910 (`fld/fmul` x3, `faddp` x2 in the 80-bit
         // register, one rounding at the `fstp` to `car+0xD58…+0xD6C`) over the physics frame's rows
         // `car+0x490 / +0x49C / +0x4A8`: [`dot_x87`] sums in f64, not f32 term by term.
-        self.v_local = Vec3::new(dot_x87(self.velocity, m.row(0)), dot_x87(self.velocity, m.row(1)), dot_x87(self.velocity, m.row(2)));
-        self.w_local = Vec3::new(
-            dot_x87(self.angular_velocity, m.row(0)),
-            dot_x87(self.angular_velocity, m.row(1)),
-            dot_x87(self.angular_velocity, m.row(2)),
-        );
+        self.v_local = x87::dot_rows_x87(self.velocity, m);
+        self.w_local = x87::dot_rows_x87(self.angular_velocity, m);
         let vl = self.v_local;
         // **Signed, not `|vz|`.** 0x49F25C loads `car+0xD60` with no `fabs` and 0x49F262 compares
         // it with `[0x5B2400]` = 5.0; 0x49F270's `test ah,0x41; jne` zeroes the ratio when
@@ -1131,10 +1132,10 @@ impl Vehicle {
         let local = self.accel_local;
         // 0x49F9E6 `0x532A00` transposes the frame into `[ebp-0x58]`; 0x49F9F6…0x49FA4F then take six dot
         // products 0x532910 (one rounding each, [`dot_x87`]) of `car+0xD4C` / `(0, torque, 0)` with its rows.
-        let acc = Vec3::new(dot_x87(local, m.col(0)), dot_x87(local, m.col(1)), dot_x87(local, m.col(2)));
+        let acc = x87::dot_cols_x87(local, m);
         self.accel_world = acc;
         let tq = Vec3::new(0.0, torque_y, 0.0);
-        let angacc = Vec3::new(dot_x87(tq, m.col(0)), dot_x87(tq, m.col(1)), dot_x87(tq, m.col(2)));
+        let angacc = x87::dot_cols_x87(tq, m);
         // 0x49FA54 `fst [car+0xD3C]` leaves the third dot in the register: the yaw-axis `z` step below uses it unrounded
         let angacc_z_wide = dot_x87_wide(tq, m.col(2));
         self.velocity += acc * DT32;
@@ -1306,22 +1307,7 @@ impl Vehicle {
         self.downshift_blip = false;
         self.shift_timer = 0;
         self.handbrake = false;
-        let tracker = self.tracker;
-        for w in &mut self.wheels {
-            w.tracker = tracker;
-            w.height_d = 0.0;
-            w.compression = 0.0;
-            w.render_angle = 0.0;
-            w.rough_prev = 0.0;
-            w.rough_target = 0.0;
-            w.rough_phase = 0.0;
-            w.airborne = false;
-            w.rotation = 0.0;
-            w.zone = 1;
-            w.surface = 1;
-            w.slip = 0.0;
-            w.steer = 0.0;
-        }
+        self.clear_wheels();
         self.accel_world = Vec3::ZERO;
         self.accel_local = Vec3::ZERO;
         self.v_local = Vec3::ZERO;
@@ -1335,6 +1321,34 @@ impl Vehicle {
         self.dive = 0.0;
         self.roll_lp = 0.0;
         self.rearm_after_reset();
+    }
+
+    /// The wheel clear `Car_reset` 0x410730 runs **after** its `Car_placeAtSlice` (0x410B29…0x410B93, 0x410B95…0x410C21) and
+    /// 0x49E220 runs before one (0x49E2B5…0x49E35A), the same stores in both: per wheel the tracker `wheel+4` = a copy of
+    /// the car's (0x473190), the block `+0x34…+0x88` zeroed but the normal's `y` `+0x50` = 1.0 — the suspension `y` `+0x5C`,
+    /// `d` `+0x64`, the compression `+0x68`, the render angle `+0x70`, the roughness state `+0x74…+0x7C`, hung `+0x84`, the
+    /// rotation `+0x88` — the zone `+0x8C` = 1, the steer angle `+0xB4` and the slip `+0xB8` = 0. So a racer's placement
+    /// `Susp_update`s leave nothing in the wheels: the live dumps hold every one of these 0 at the race's first `GameTick`
+    /// (`REFERENCE-2026-12-08-PHYS-TAILS.md`). Not carried: the probe / contact / normal vectors (`+0x34…+0x54`, the port
+    /// derives them in `Susp_update` and draws the wheels from [`Wheel::world_pos`]).
+    pub fn clear_wheels(&mut self) {
+        let tracker = self.tracker;
+        for w in &mut self.wheels {
+            w.tracker = tracker;
+            w.susp_y = 0.0;
+            w.height_d = 0.0;
+            w.compression = 0.0;
+            w.render_angle = 0.0;
+            w.rough_prev = 0.0;
+            w.rough_target = 0.0;
+            w.rough_phase = 0.0;
+            w.airborne = false;
+            w.rotation = 0.0;
+            w.zone = 1;
+            w.surface = 1;
+            w.slip = 0.0;
+            w.steer = 0.0;
+        }
     }
 
     /// Reset onto the track at a slice pose (the game's "reset car" 0x40F540 mode 3 — placement only,
@@ -1441,8 +1455,10 @@ impl Vehicle {
         let l = if absolute { offset } else { seat };
         self.tracker.seat(grid, l);
         let n = self.tracker.normal;
-        let lat = n.cross(slice_fwd).normalize_or_zero();
-        let fwd = lat.cross(n).normalize_or_zero();
+        // 0x49B27C…0x49B2AD: `lat = up × fwd`, `fwd = lat × up`, each through 0x532880 (one rounding per component) and
+        // normalised in place by 0x5328D0
+        let lat = normalize_x87(cross_x87(n, slice_fwd));
+        let fwd = normalize_x87(cross_x87(lat, n));
         self.position = if absolute {
             offset
         } else {
@@ -1476,11 +1492,15 @@ impl Vehicle {
         if !in_world {
             return;
         }
-        let probe_origin = self.position;
         self.ground_h = self.susp_update(grid, specs, false);
+        // the second pass reads the stored collision points (0x49B4C2 follows no 0x49AE30 of its own); the first
+        // pass's tail stored them (0x49A8CA, unconditional) from the position as it left it: after its two-wheel
+        // shift (0x49A756…0x49A8A4), before the `BodyHeight` drop (0x49B4A4…0x49B4BC, `y` only). Live: Cop930
+        // deployed on coastal slice 100 with both right wheels hanging lands 2.7 mm further along the shift than
+        // a second pass probing from the unshifted point gives, identical with this origin
+        let probe_origin = self.position;
         self.position.y -= self.body_height;
         self.body_height = 0.0;
-        // the second pass reads the collision points the first one used (0x49B4C2 follows no 0x49AE30)
         self.ground_h = self.susp_update_from(grid, specs, false, probe_origin);
         for w in &mut self.wheels {
             w.compression = 0.0;
@@ -1579,8 +1599,8 @@ impl Vehicle {
     /// only a quarter of the way to `M·(MᵀM)^(−½)`: the error falls by about ¾ a pass, 0.32 over
     /// the four, and the matrix is never made exactly orthonormal. *(Corrected 2026-09-26: the
     /// port rebuilt the rows by Gram–Schmidt from the forward axis, exactly orthonormal.)* The
-    /// three products of each element are summed in f64 and rounded once (0x532470, the 80-bit
-    /// register; the order inside the register is not carried).
+    /// three products of each element are summed in the register and rounded once, in 0x532470's
+    /// own order per element ([`mul_532470`]).
     pub fn renormalise(&mut self) {
         self.orientation = renormalise_matrix(self.orientation);
     }
@@ -1590,20 +1610,11 @@ impl Vehicle {
 /// orientation (its doc has the whole reading) and the camera's slot matrix (0x462F30 at
 /// 0x463071) runs on its own.
 pub fn renormalise_matrix(m: Mat3) -> Mat3 {
-    type M3 = [[f32; 3]; 3];
-    fn mul(a: &M3, b: &M3) -> M3 {
-        let mut d = [[0.0; 3]; 3];
-        for i in 0..3 {
-            for j in 0..3 {
-                // 0x532470: three `fmul` / two `faddp` in the 80-bit register, one rounding at the `fstp`
-                d[i][j] = (f64::from(a[i][0]) * f64::from(b[0][j]) + f64::from(a[i][1]) * f64::from(b[1][j]) + f64::from(a[i][2]) * f64::from(b[2][j])) as f32;
-            }
-        }
-        d
-    }
-    const I: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    use x87::{m3_from_rows, m3_rows, M3, M3_IDENTITY as I};
+    // 0x532470: three `fmul` / two `faddp` in the register, one rounding at the `fstp`, in its own order per element
+    let mul = mul_532470;
     const C: [f32; 3] = [-0.125, 0.093_75, -0.078_125];
-    let mut a: M3 = [m.row(0).to_array(), m.row(1).to_array(), m.row(2).to_array()];
+    let mut a: M3 = m3_rows(m);
     for _ in 0..4 {
         let t: M3 = std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]));
         let mut d = mul(&t, &a);
@@ -1621,7 +1632,7 @@ pub fn renormalise_matrix(m: Mat3) -> Mat3 {
         }
         a = mul(&a, &s);
     }
-    Mat3::from_cols(Vec3::from(a[0]), Vec3::from(a[1]), Vec3::from(a[2])).transpose()
+    m3_from_rows(a)
 }
 
 #[cfg(test)]
@@ -1649,24 +1660,14 @@ pub fn orientation_step(orientation: Mat3, w_turns: Vec3) -> Mat3 {
     // PORT-DEVIATION D1 (RE/notes/PORT-DEVIATIONS.md): portable rotations, not glam/std; original RotY/RotX/RotZ 0x532600 / 0x5325A0 / 0x532660 (x87) at 0x49B880…0x49B977.
     // the angle in turns goes through the image's own `2π` double [0x5BB2C0] (6.28318452835083, x87.rs), `sin` / `cos` stored to `f32`
     let ((sx, cx), (sy, cy), (sz, cz)) = (sin_cos_turns_f32(w.x), sin_cos_turns_f32(w.y), sin_cos_turns_f32(w.z));
-    let rx = Mat3::from_cols(Vec3::X, Vec3::new(0.0, cx, sx), Vec3::new(0.0, -sx, cx));
-    let ry = Mat3::from_cols(Vec3::new(cy, 0.0, -sy), Vec3::Y, Vec3::new(sy, 0.0, cy));
-    let rz = Mat3::from_cols(Vec3::new(cz, sz, 0.0), Vec3::new(-sz, cz, 0.0), Vec3::Z);
-    // 0x532470 forms every element as three `fmul` and two `faddp` in the 80-bit register, one rounding at the `fstp`
-    // ([`dot_x87`]); the chain is `T = M_x·M_y` (0x49B968), `Δ = T·M_z` (0x49B991): in glam's transposed convention
-    // `Rz·(Ry·Rx)`, the product of the last two rounded first.
-    let rot = mat3_mul_x87(rz, mat3_mul_x87(ry, rx));
-    // rows are body axes in world space: rotate each row (0x49B9A6 `car+0x364 = car+0x364 · Δ`, same 0x532470)
+    let mx = [[1.0, 0.0, 0.0], [0.0, cx, sx], [0.0, -sx, cx]];
+    let my = [[cy, 0.0, -sy], [0.0, 1.0, 0.0], [sy, 0.0, cy]];
+    let mz = [[cz, sz, 0.0], [-sz, cz, 0.0], [0.0, 0.0, 1.0]];
+    // `T = M_x·M_y` (0x49B968), `Δ = T·M_z` (0x49B991), `car+0x364 = car+0x364·Δ` (0x49B9A6), each 0x532470 with its own
+    // order of the three products in the register ([`mul_532470`]); the rows are the body axes in world space
+    let d = mul_532470(&mul_532470(&mx, &my), &mz);
     let m = orientation;
-    let rows = [m.row(0), m.row(1), m.row(2)];
-    let out = |r: Vec3| Vec3::new(dot_x87(r, rot.row(0)), dot_x87(r, rot.row(1)), dot_x87(r, rot.row(2)));
-    Mat3::from_cols(out(rows[0]), out(rows[1]), out(rows[2])).transpose()
-}
-
-/// `a · b` (glam order) with every element a [`dot_x87`] of a row of `a` and a column of `b`.
-fn mat3_mul_x87(a: Mat3, b: Mat3) -> Mat3 {
-    let c = |j: usize| Vec3::new(dot_x87(a.row(0), b.col(j)), dot_x87(a.row(1), b.col(j)), dot_x87(a.row(2), b.col(j)));
-    Mat3::from_cols(c(0), c(1), c(2))
+    x87::m3_from_rows(mul_532470(&x87::m3_rows(m), &d))
 }
 
 /// `Lod_shouldUpdate` 0x414B10 as `Car_ground` 0x49BD40 calls it (0x49BD6B…0x49BD8C,
@@ -1752,14 +1753,12 @@ pub fn body_points_setup(points: &mut [Vec3]) {
     points[..4].copy_from_slice(&slots);
 }
 
-/// `[0x5B2680]`, 1/3 as an `f32` (0x3EAAAAAB): `DraftFactor`'s reach is `vz · this` (0x49DA1F…).
-const ONE_THIRD: f32 = f32::from_bits(0x3EAA_AAAB);
 /// `[0x5B4A44]`, 111.11111 as an `f32` (0x42DE38E4): `DraftFactor`'s gain on `cos − 0.991`.
 const DRAFT_GAIN: f32 = f32::from_bits(0x42DE_38E4);
 
 /// `DraftFactor` 0x49D9B0, returning `st0` = `1 − best` (0x49DAD6 `fld 1; fsub [best]`) unrounded; `best` is the `f32` slot
 /// `[esp+0xC]`. Per other racer (0x49D9D6…0x49DAC3): `d = other − me` (0x532330, `f32`), `dist` = 0x532B20 stored to `f32`
-/// (0x49DA1F), skipped at `v/3 <= dist` (`vz · [0x5B2680]`, the `f32` 1/3) or `dist <= 0.1`; `d` normalised (0x5328D0) and
+/// (0x49DA1F), skipped at `v/3 <= dist` (`vz · [0x5B2680]`, the `f32` 1/3, unrounded) or `dist <= 0.1`; `d` normalised (0x5328D0) and
 /// dotted with the heading (0x532910) — the dot stays in `st0` for `cos > [0x5B4A48]` (the `f32` 0.991) and for
 /// `(1 − dist·3/vz) · (((cos − 0.991) · [0x5B4A44]) · 0.5)`, `[0x5B4A44]` = 0x42DE38E4 = 111.11111 (the port had 111.1), one chain
 /// stored to `best` when `best <= v` (0x49DAB2 `fcomp`, `je` skips only when `best > v`).
@@ -1771,7 +1770,8 @@ pub fn draft_factor(position: Vec3, forward: Vec3, forward_speed: f32, others: &
     for o in others {
         let d = *o - position;
         let dist = x87::dot_x87_wide(d, d).sqrt() as f32;
-        if forward_speed * ONE_THIRD <= dist || dist <= 0.1 {
+        // 0x49DA23…0x49DA3B: `vz · 1/3` stays in the register against the stored `dist`
+        if x87::wide(forward_speed) * x87::wide(x87::ONE_THIRD_F32) <= f64::from(dist) || dist <= 0.1 {
             continue;
         }
         let cos = x87::dot_x87_wide(x87::normalize_x87(d), forward);

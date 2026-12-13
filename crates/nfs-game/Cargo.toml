@@ -17,6 +17,8 @@ tracing.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json = "1"
+# ENHANCEMENT E53 (open font): ab_glyph (Apache-2.0) rasterises the bundled Roboto
+ab_glyph = "0.2"
 thiserror.workspace = true
 
 [dev-dependencies]

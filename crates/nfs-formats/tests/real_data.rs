@@ -796,13 +796,6 @@ fn festrings_loc_and_hud_loc() {
 #[test]
 fn mad_frames_consume_their_payload() {
     let root = need_game!();
-    let exe = match std::fs::read(root.join("nfs5.exe")) {
-        Ok(d) => d,
-        Err(_) => {
-            eprintln!("skipping: nfs5.exe not found");
-            return;
-        }
-    };
     let dir = root.join("FEData").join("Movies");
     let mut files = 0;
     for e in std::fs::read_dir(&dir).expect("Movies") {
@@ -815,7 +808,7 @@ fn mad_frames_consume_their_payload() {
         let covered: usize = nfs_formats::mad::chunks(&d).map(|c| c.data.len()).sum();
         assert_eq!(covered, d.len(), "{p:?}: chunks cover {covered} of {}", d.len());
 
-        let tables = nfs_formats::mad::MadTables::from_exe(&exe).expect("mad tables");
+        let tables = nfs_formats::mad::MadTables::standard();
         let video: Vec<_> = nfs_formats::mad::chunks(&d).filter(|c| c.is_video()).take(120).map(|c| c.data.to_vec()).collect();
         let h = nfs_formats::mad::MadHeader::parse(&video[0]).expect("header");
         let mut dec = nfs_formats::mad::MadDecoder::new(tables, &h);
@@ -845,10 +838,6 @@ fn mad_frames_consume_their_payload() {
 #[test]
 fn a_short_mad_frame_reads_its_last_macroblock_from_the_next_chunk() {
     let root = need_game!();
-    let Ok(exe) = std::fs::read(root.join("nfs5.exe")) else {
-        eprintln!("skipping: nfs5.exe not found");
-        return;
-    };
     let fnv = |s: &[u32]| s.iter().flat_map(|d| d.to_le_bytes()).fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
     for (name, n, digest) in [("ch6", 122usize, 0x5e7b_9bc3_800b_6e85u64), ("ch6", 148, 0x2da3_068a_9dc3_1b56), ("ch6", 999, 0x6156_c73a_2fd6_db02), ("ch4", 386, 0x4114_5de2_84e5_c7d0)] {
         let Ok(d) = std::fs::read(root.join("FEData").join("Movies").join(format!("{name}.mad"))) else { continue };
@@ -863,7 +852,7 @@ fn a_short_mad_frame_reads_its_last_macroblock_from_the_next_chunk() {
                 .collect()
         };
         let h = nfs_formats::mad::MadHeader::parse(&d[chunks[0].0..chunks[0].0 + chunks[0].1]).unwrap();
-        let mut dec = nfs_formats::mad::MadDecoder::new(nfs_formats::mad::MadTables::from_exe(&exe).unwrap(), &h);
+        let mut dec = nfs_formats::mad::MadDecoder::new(nfs_formats::mad::MadTables::standard(), &h);
         for &(off, len) in &chunks[..=n] {
             dec.decode_chunk(nfs_formats::mad::with_run_on(&d, off, len)).unwrap();
         }
@@ -1045,22 +1034,23 @@ fn native_test_sav_round_trips_byte_for_byte() {
     assert_eq!(out, data, "SaveFile::write() must reproduce the genuine file exactly");
 }
 
-/// `madtables.bin` (what `make_app.sh --with-data` bundles instead of `nfs5.exe`) round-trips the
-/// tables read out of the executable exactly.
+/// The movie decoder's tables built from the MPEG-1 standard (`MadTables::standard`: Table B.14, the
+/// default intra matrix, the zig-zag, the AAN scale factors) are byte for byte the ones 0x56CB00
+/// builds out of `nfs5.exe`'s own records (`RE/notes/mad.md` §5).
 #[test]
-fn mad_tables_blob_round_trips() {
+fn madtables_standard_match_the_image() {
     let root = need_game!();
     let Ok(exe) = std::fs::read(root.join("nfs5.exe")) else {
         eprintln!("skipping: nfs5.exe not found");
         return;
     };
-    let t = nfs_formats::mad::MadTables::from_exe(&exe).expect("tables");
-    let blob = t.to_bytes();
-    let back = nfs_formats::mad::MadTables::from_bytes(&blob).expect("blob");
-    assert_eq!(back.to_bytes(), blob);
-    assert_eq!(back.flat, t.flat);
-    assert_eq!(back.quant, t.quant);
-    assert_eq!(back.prescale, t.prescale);
-    assert_eq!(back.scan, t.scan);
-    assert!(nfs_formats::mad::MadTables::from_bytes(&blob[..blob.len() - 1]).is_err());
+    let image = nfs_formats::mad::MadTables::from_exe(&exe).expect("tables");
+    let std = nfs_formats::mad::MadTables::standard();
+    assert_eq!(std.quant, image.quant, "quantiser matrix");
+    assert_eq!(std.prescale, image.prescale, "AAN prescale");
+    assert_eq!(std.scan, image.scan, "zig-zag");
+    for (i, (a, b)) in std.flat.iter().zip(&image.flat).enumerate() {
+        assert_eq!(a, b, "lookup entry {i}: {a:#010x} vs {b:#010x}");
+    }
+    assert_eq!(std.to_bytes(), image.to_bytes());
 }

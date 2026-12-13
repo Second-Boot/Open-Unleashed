@@ -31,9 +31,10 @@ The settings are kept in `enhancements.json` in the saves folder.
 | Shadows | sun shadows (also the cars' own on dimly lit roads; they fade in snowfall and rain), moonlight on the Monaco night tracks, contact shadows under the cars, headlights and street lamps that light the road, the cars' shadows from the street and tunnel lamps, headlights in tunnels |
 | Atmosphere | fog and sky, haze and headlight beams, light shafts, the lighthouse beam, water, wet road and rain, raindrops on the windscreen |
 | Cars | clear coat on the body with reflections of the nearby surroundings, lamps and cars, rounded wheels and details, the track-selection picture wall without seams between its strips |
-| Camera | motion blur, depth of field in replays, lens dirt, camera shake, a steady chase camera on slopes |
+| Camera | motion blur in three styles, listed from the lightest on the frame: radial (the picture smeared toward the direction of travel), by mask (the scenery streaked by the camera's movement, your car cut out) and per-pixel motion (every pixel streaked by its own movement, so your car and the cars driving alongside stay sharp); both streak styles have one strength (the former «medium»), depth of field in replays, lens dirt, camera shake, a steady chase camera on slopes, turning the camera round the car with the gamepad's right stick in the views behind the car (off until switched on; it glides back behind the car when the stick is let go) |
 | Textures | HD textures (see below) |
-| Display | HDR output on HDR screens (macOS EDR); sharp menus: the menu letters drawn at the window's own pixels from the original fonts and the menu pictures enlarged with a sharper filter (the art itself stays the original 640x480 art) |
+| Gamepad | road rumble in the triggers of an Xbox One / Series pad (off until switched on; a rumble output only) |
+| Display | HDR output on HDR screens (macOS EDR); new font and alignment: all the text of the menus, the garage and the race display drawn with the open font Roboto at the window's own pixels, in the original's places and sizes, each label sitting evenly in its box; at «+ sharp pictures» the menu pictures are also enlarged with a sharper filter (the art itself stays the original 640x480 art) |
 
 ## Photo mode extras
 

@@ -1,5 +1,5 @@
 //! The race's audio update of the odd 32 Hz tick (`0x4A8120`), moved out of the simulation file unchanged. It is a **sim file** for the
-//! build fingerprint: the AI cars' loop producers draw the game's shared random stream here whether or not a sound device is up.
+//! build fingerprint: the loop producers of the even tick (`tick_loop_producers`) draw the game's shared random stream whether or not a sound device is up.
 
 use crate::*;
 use nfs_game::track_id::TrackId;
@@ -15,11 +15,11 @@ impl App {
     }
 
     /// **The odd tick's audio update** (`0x4A8120`, see the comment above its call in [`Self::simulate`]):
-    /// the speech service, the thunder, the audio slots and the cars in them, the loop producers, the
+    /// the speech service, the thunder, the audio slots and the cars in them, the queues' drain, the
     /// ambience, the car effects, the music, the tunnel reverb, the player's engine and SFX. Moved out
-    /// of `simulate` unchanged; `view` is the camera view id and `exch_humans_now` the exchange
-    /// session's human cars in registration order, both taken by `simulate` before the car was borrowed.
-    pub(super) fn simulate_audio(&mut self, view: u16, exch_humans_now: Vec<HumanCar>) {
+    /// of `simulate` unchanged; `view` is the camera view id, taken by `simulate` before the car was borrowed. The loop
+    /// producers run on the even tick ([`Self::tick_loop_producers`]).
+    pub(super) fn simulate_audio(&mut self, view: u16) {
         let Some(v) = self.vehicle.as_ref() else { return };
         let car_330 = self.audio_car_position(v);
         let Some(w) = self.world.as_ref() else { return };
@@ -290,102 +290,6 @@ impl App {
                 s.siren(a, slot, c.active && c.lights, d, nfs_audio::ai_engine::Heard { pan, pitch_base: nfs_audio::ai_engine::PITCH_BASE_STILL }, self.snd.audio_settings.ambient_level);
             }
         }
-        // Every non-player car's loop producer `Car_bodyScrapeSfx` 0x40FFF0 → `Car_squealSfx`
-        // 0x40FBC0 (from `Car_postImpact` 0x410280, every full car), then the drain 0x4A73DE of
-        // each slot car's queue inside 0x4A7080 (`CollisionSfx::drain_ai`), then 0x498220's clear of
-        // every car's count. The squeal needs the wheel slips only `Car_simulate` 0x49FD30 writes —
-        // an opponent's; a traffic car or a cop runs 0x408360 instead (`traffic.md` §21.5), so its
-        // are 0 and it only ever produces the roof scrape, whose draw is the game's LCG
-        // `[0x5D1028] · [0x5D102C]` (0x4100F8…0x41011E) — `nfs_game::rng::rand16`, the stream the
-        // AI draws from, as the player's. *(Until 2026-09-26 both took the collision bank's own
-        // generator, an approximation.)*
-        // not gated on the sound device: the draws belong to the game stream
-        {
-            // 0x40FBC8…0x40FC0D: `[0x606AE0]` (the track is `autobahn`, 0x414DFF…0x414E11) and
-            // nothing overhead (0x473330 at `car+0x330`, the lowest patch more than 3.5 m up)
-            let autobahn = self.track.name.eq_ignore_ascii_case(TrackId::Autobahn.name());
-            let wet = |p: Vec3| autobahn && w.overhead_flags(p) == 0;
-            let q = &mut self.snd.ai_sfx;
-            // **Input exchange:** every human car's producer runs in registration order — the local car
-            // among the seats, where the port runs it after them (below) — so that the draws on the shared
-            // stream fall to the same car on every machine (`Car_postImpact` 0x410280 walks the cars in
-            // slot order, `network.md` §11.18)
-            let exch_humans = exch_humans_now.clone();
-            let racer_order: Vec<HumanCar> = if exch_humans.is_empty() {
-                (0..self.road.opponents.len()).map(HumanCar::Seat).collect()
-            } else {
-                exch_humans
-            };
-            for h in racer_order {
-                let HumanCar::Seat(i) = h else {
-                    let input = nfs_audio::sfx::LoopInput {
-                        cos_tilt: v.cos_tilt,
-                        body_height: v.body_height,
-                        speed_est: v.horizontal_speed(),
-                        front_slip: v.wheels[0].slip + v.wheels[1].slip,
-                        rear_slip: v.wheels[2].slip + v.wheels[3].slip,
-                        racer_distance: 0.0,
-                        tyre_class: self.specs.class.min(2),
-                        surface_nibble: v.surface_nibble(),
-                        wet: wet(v.position),
-                        human: true,
-                    };
-                    self.snd.player_loops.produce_loops(&input, nfs_game::rng::rand16);
-                    continue;
-                };
-                let o = &self.road.opponents[i];
-                let b = &o.vehicle;
-                let input = nfs_audio::sfx::LoopInput {
-                    cos_tilt: b.cos_tilt,
-                    body_height: b.body_height,
-                    speed_est: b.horizontal_speed(),
-                    front_slip: b.wheels[0].slip + b.wheels[1].slip,
-                    rear_slip: b.wheels[2].slip + b.wheels[3].slip,
-                    // 0x417190: `car+0x78 = 0` for a racer (`car+0x52C & 1`, 0x4171A5)
-                    racer_distance: 0.0,
-                    tyre_class: o.specs.class.min(2),
-                    surface_nibble: b.surface_nibble(),
-                    wet: wet(b.position),
-                    human: false,
-                };
-                q.entry(AudioCar::Opponent(i)).or_default().produce_loops(&input, nfs_game::rng::rand16);
-            }
-            if let Some(pol) = &self.road.police {
-                for (i, c) in pol.cars.iter().enumerate().filter(|(_, c)| c.active) {
-                    let b = &c.body;
-                    let input = nfs_audio::sfx::LoopInput {
-                        cos_tilt: b.cos_tilt,
-                        body_height: b.body_height,
-                        speed_est: c.speed_estimate(),
-                        front_slip: 0.0,
-                        rear_slip: 0.0,
-                        racer_distance: c.racer_distance,
-                        tyre_class: 0,
-                        surface_nibble: b.surface_nibble(),
-                        wet: wet(b.position),
-                        human: false,
-                    };
-                    q.entry(AudioCar::Police(i)).or_default().produce_loops(&input, nfs_game::rng::rand16);
-                }
-            }
-            if let Some(tr) = &self.road.traffic {
-                for (i, (c, b)) in tr.cars.iter().zip(tr.bodies.iter()).enumerate().filter(|(_, (c, _))| c.active) {
-                    let input = nfs_audio::sfx::LoopInput {
-                        cos_tilt: b.cos_tilt,
-                        body_height: b.body_height,
-                        speed_est: c.speed_estimate(),
-                        front_slip: 0.0,
-                        rear_slip: 0.0,
-                        racer_distance: c.racer_distance,
-                        tyre_class: 0,
-                        surface_nibble: b.surface_nibble(),
-                        wet: wet(b.position),
-                        human: false,
-                    };
-                    q.entry(AudioCar::Traffic(i)).or_default().produce_loops(&input, nfs_game::rng::rand16);
-                }
-            }
-        }
         if slot_cars_on && let (Some(a), Some(s)) = (&self.snd.audio, self.snd.sfx.as_mut()) {
             let (target, view_0c) = (self.camera.target, view == 0x0C);
             for &(slot, key) in &held {
@@ -619,34 +523,6 @@ impl App {
                 view == 0x0C,
                 pan,
             );
-            // the player's loop producers **0x40FFF0 → 0x40FBC0** (`Car_postImpact` 0x410280), the
-            // opponents' own ([`SfxQueue::produce_loops`]): upright (`car+0x3A0 > 0.2`) the squeal
-            // pair on the front / rear channels, gated on `car+0x424 < 0.1` and `car+0x3A0 > 0.5`;
-            // on its side or roof the CarBody × surface scrape on the **rear** channel only, or its
-            // stop — the front channel gets no entry, so a front squeal left playing is not
-            // stopped there. The entries are walked last-first (0x4A7AF8…0x4A7C97) into 0x4A93C0
-            // on voices 0x12 / 0x14. *(Until 2026-09-27 the port hard-stopped the front loop at
-            // every scrape tick and released both channels whenever the car was not upright.)*
-            // The scrape's draw `[0x5D1028]` is still made inside the audio update.
-            let input = nfs_audio::sfx::LoopInput {
-                cos_tilt: v.cos_tilt,
-                body_height: v.body_height,
-                speed_est: v.horizontal_speed(),
-                front_slip: v.wheels[0].slip + v.wheels[1].slip,
-                rear_slip: v.wheels[2].slip + v.wheels[3].slip,
-                // 0x417190: `car+0x78 = 0` for a racer
-                racer_distance: 0.0,
-                tyre_class: self.specs.class.min(2),
-                // `car+0x464` (0x40FC1B, 0x4100BB), the body's surface nibble
-                surface_nibble: v.surface_nibble(),
-                // `[0x606AE0]` && 0x473330 == 0 (0x40FBC8…0x40FC0D)
-                wet: self.track.name.eq_ignore_ascii_case(TrackId::Autobahn.name()) && w.overhead_flags(v.position) == 0,
-                human: true,
-            };
-            // (an exchange race, or its `--resim`, produced it above, in registration order)
-            if !self.net.session.as_ref().is_some_and(|n| n.exchanging()) && self.resim.is_none() {
-                self.snd.player_loops.produce_loops(&input, nfs_game::rng::rand16);
-            }
             // the queue's one-shots — pushed during the tick's physics, above — take the angle to
             // `car+0x440` as it stands now, read ONCE at this drain (0x4A7BB1…0x4A7C3B), after the
             // whole tick's collisions: every one-shot of the tick takes the same, final contact,
@@ -688,5 +564,108 @@ impl App {
                 );
             }
         }
+    }
+
+    /// **The loop producers of `Car_postImpact` 0x410280** (Sc32 priority 0x32, so the **even** tick, after the collision pass):
+    /// every car's `Car_bodyScrapeSfx` 0x40FFF0 → `Car_squealSfx` 0x40FBC0, in slot order — the player, the opponents, the
+    /// cops, the traffic. 0x40FFF0's one caller is 0x410280, so its roof-scrape draw (0x4100F8) falls in the even tick; the
+    /// odd tick's audio update 0x4A8120 only drains the queues. *(Until 2026-12-08 the port produced them inside the audio
+    /// update: a car on its roof drew one tick late, live in PHYS-SCEN2 `roll`, `RE/notes/REFERENCE-2026-12-08-PHYS-SCEN2.md`;
+    /// and the player's own producer ran only with a sound device.)* Not modelled: the interleave with each car's other
+    /// post-impact work (the traffic's crash countdown and reset), which only an order of draws in one tick could show.
+    pub(super) fn tick_loop_producers(&mut self, exch_humans_now: Vec<HumanCar>) {
+        let Some(v) = self.vehicle.as_ref() else { return };
+        let Some(w) = self.world.as_ref() else { return };
+        // 0x40FBC8…0x40FC0D: `[0x606AE0]` (the track is `autobahn`, 0x414DFF…0x414E11) and
+        // nothing overhead (0x473330 at `car+0x330`, the lowest patch more than 3.5 m up)
+        let autobahn = self.track.name.eq_ignore_ascii_case(TrackId::Autobahn.name());
+        let wet = |p: Vec3| autobahn && w.overhead_flags(p) == 0;
+        // the player's own, with its `.sim` class (`carInfo+0x1C0`)
+        let player_class = self.specs.class.min(2);
+        // the player's loop producers **0x40FFF0 → 0x40FBC0** (`Car_postImpact` 0x410280), the
+        // opponents' own ([`SfxQueue::produce_loops`]): upright (`car+0x3A0 > 0.2`) the squeal
+        // pair on the front / rear channels, gated on `car+0x424 < 0.1` and `car+0x3A0 > 0.5`;
+        // on its side or roof the CarBody × surface scrape on the **rear** channel only, or its
+        // stop — the front channel gets no entry, so a front squeal left playing is not
+        // stopped there. The entries are walked last-first (0x4A7AF8…0x4A7C97) into 0x4A93C0
+        // on voices 0x12 / 0x14. *(Until 2026-09-27 the port hard-stopped the front loop at
+        // every scrape tick and released both channels whenever the car was not upright.)*
+        // (an exchange race, or its `--resim`, produces it below, in registration order)
+        if !self.net.session.as_ref().is_some_and(|n| n.exchanging()) && self.resim.is_none() {
+            self.snd.player_loops.produce_loops(&racer_loop_input(v, player_class, wet(v.position), true), nfs_game::rng::rand16);
+        }
+        // Every non-player car's loop producer `Car_bodyScrapeSfx` 0x40FFF0 → `Car_squealSfx`
+        // 0x40FBC0 (from `Car_postImpact` 0x410280, every full car), then the drain 0x4A73DE of
+        // each slot car's queue inside 0x4A7080 (`CollisionSfx::drain_ai`), then 0x498220's clear of
+        // every car's count. The squeal needs the wheel slips only `Car_simulate` 0x49FD30 writes —
+        // an opponent's; a traffic car or a cop runs 0x408360 instead (`traffic.md` §21.5), so its
+        // are 0 and it only ever produces the roof scrape, whose draw is the game's LCG
+        // `[0x5D1028] · [0x5D102C]` (0x4100F8…0x41011E) — `nfs_game::rng::rand16`, the stream the
+        // AI draws from, as the player's. *(Until 2026-09-26 both took the collision bank's own
+        // generator, an approximation.)*
+        // not gated on the sound device: the draws belong to the game stream
+        let q = &mut self.snd.ai_sfx;
+        // **Input exchange:** every human car's producer runs in registration order — the local car
+        // among the seats, where the port runs it after them (below) — so that the draws on the shared
+        // stream fall to the same car on every machine (`Car_postImpact` 0x410280 walks the cars in
+        // slot order, `network.md` §11.18)
+        let racer_order: Vec<HumanCar> = if exch_humans_now.is_empty() { (0..self.road.opponents.len()).map(HumanCar::Seat).collect() } else { exch_humans_now };
+        for h in racer_order {
+            let HumanCar::Seat(i) = h else {
+                self.snd.player_loops.produce_loops(&racer_loop_input(v, player_class, wet(v.position), true), nfs_game::rng::rand16);
+                continue;
+            };
+            let o = &self.road.opponents[i];
+            let input = racer_loop_input(&o.vehicle, o.specs.class.min(2), wet(o.vehicle.position), false);
+            q.entry(AudioCar::Opponent(i)).or_default().produce_loops(&input, nfs_game::rng::rand16);
+        }
+        if let Some(pol) = &self.road.police {
+            for (i, c) in pol.cars.iter().enumerate().filter(|(_, c)| c.active) {
+                let input = ai_loop_input(&c.body, c.speed_estimate(), c.racer_distance, wet(c.body.position));
+                q.entry(AudioCar::Police(i)).or_default().produce_loops(&input, nfs_game::rng::rand16);
+            }
+        }
+        if let Some(tr) = &self.road.traffic {
+            for (i, (c, b)) in tr.cars.iter().zip(tr.bodies.iter()).enumerate().filter(|(_, (c, _))| c.active) {
+                let input = ai_loop_input(b, c.speed_estimate(), c.racer_distance, wet(b.position));
+                q.entry(AudioCar::Traffic(i)).or_default().produce_loops(&input, nfs_game::rng::rand16);
+            }
+        }
+    }
+}
+
+/// `Car_squealSfx` 0x40FBC0's inputs for a racer driven by `Car_simulate` 0x49FD30 (the player or an opponent): `car+0x3A0`,
+/// `car+0x424`, `car+0x35C` as `Car_ground` stored it (0x4100AF reads the field, 0x49BEA9…0x49BF02 wrote it), the wheel slips,
+/// `car+0x78 = 0` (0x417190 for a racer, `car+0x52C & 1`, 0x4171A5) and `car+0x464` (0x40FC1B, 0x4100BB), the body's surface
+/// nibble. `wet` is `[0x606AE0]` && 0x473330 == 0 (0x40FBC8…0x40FC0D).
+fn racer_loop_input(b: &Vehicle, tyre_class: usize, wet: bool, human: bool) -> nfs_audio::sfx::LoopInput {
+    nfs_audio::sfx::LoopInput {
+        cos_tilt: b.cos_tilt,
+        body_height: b.body_height,
+        speed_est: b.speed_est,
+        front_slip: b.wheels[0].slip + b.wheels[1].slip,
+        rear_slip: b.wheels[2].slip + b.wheels[3].slip,
+        racer_distance: 0.0,
+        tyre_class,
+        surface_nibble: b.surface_nibble(),
+        wet,
+        human,
+    }
+}
+
+/// The same for a cop or a traffic car, driven by 0x408360 (`traffic.md` §21.5): no wheel slips, tyre class 0, its own speed
+/// estimate and `car+0x78`, the distance 0x417190 measured to the nearest racer.
+fn ai_loop_input(b: &Vehicle, speed_est: f32, racer_distance: f32, wet: bool) -> nfs_audio::sfx::LoopInput {
+    nfs_audio::sfx::LoopInput {
+        cos_tilt: b.cos_tilt,
+        body_height: b.body_height,
+        speed_est,
+        front_slip: 0.0,
+        rear_slip: 0.0,
+        racer_distance,
+        tyre_class: 0,
+        surface_nibble: b.surface_nibble(),
+        wet,
+        human: false,
     }
 }

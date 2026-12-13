@@ -78,10 +78,30 @@ impl Gamepads {
         }
     }
 
-    /// A one-shot pulse of both motors.
-    pub fn rumble_pulse(&mut self, level: f32, ms: u32) {
+    /// A one-shot pulse of both motors, `strong` / `weak` 0…1 each.
+    pub fn rumble_pulse(&mut self, strong: f32, weak: f32, ms: u32) {
         if let Some(d) = self.devices.as_mut() {
-            self.rumbler.pulse(d, level, ms);
+            self.rumbler.pulse(d, strong, weak, ms);
+        }
+    }
+
+    /// ENHANCEMENT E54: whether the impulse triggers are driven (set each tick from the switch; off stops them).
+    pub fn set_trigger_rumble(&mut self, on: bool) {
+        self.trigger_rumble = on;
+        if let Some(d) = self.devices.as_mut() {
+            self.rumbler.set_triggers_enabled(d, on);
+        }
+    }
+
+    /// ENHANCEMENT E54: whether the trigger rumble switch is on.
+    pub fn trigger_rumble_enabled(&self) -> bool {
+        self.trigger_rumble
+    }
+
+    /// ENHANCEMENT E54: both impulse triggers' sustained level, 0…1; nothing while the switch is off or the pad has none.
+    pub fn rumble_triggers(&mut self, level: f32) {
+        if let Some(d) = self.devices.as_mut() {
+            self.rumbler.sustain_triggers(d, level);
         }
     }
 
@@ -142,7 +162,7 @@ impl Gamepads {
     /// One line for the log: the haptic device and the effects it supports.
     pub fn haptic_describe(&mut self) -> String {
         match self.devices.as_mut().and_then(Devices::haptic_device) {
-            Some((n, h)) => format!("SDL haptic effects (constant / square / sine / spring, features {:#x}), device \"{n}\"{}", h.features, if h.wheel { ", a wheel" } else { "" }),
+            Some((n, h)) => format!("SDL haptic effects (constant / square / sine / spring, features {:#x}, {} axes), device \"{n}\"{}", h.features, h.axes, if h.wheel { ", a wheel" } else { "" }),
             None => "SDL haptic effects, no device".to_string(),
         }
     }
@@ -165,7 +185,7 @@ impl Gamepads {
             }
             TestAction::Pulse => {
                 if log {
-                    self.rumble_pulse(1.0, 300);
+                    self.rumble_pulse(1.0, 1.0, 300);
                 }
             }
             TestAction::Silence => self.rumble_stop_all(),

@@ -3,8 +3,23 @@
 use crate::*;
 use nfs_game::world::CarUpload;
 
+/// The racer slot array's nine `.PERSONALITY` words (registry id 0x23E, `0x6581D8 + 0x580·k`, record 565 of the option table
+/// 0x5D1E40, stored by 0x4B4878…0x4B488C) as a race finds them: `0x407EF0` gives every registered car `i` the
+/// `prsonal.bin` row `slot[i].PERSONALITY % 5` (0x407F07, 0x4080A4). The only writers are the launch stream's `fe.txt` half
+/// (0x4B6660 → 0x4B5EE0 → 0x4B5470, every launch, `car[k].personality`; the shipped file has `k` for slots 0…7) and the
+/// front end's id-0x23E records, which exist only for tournament opponents (0x4EBDA0, 0x4EC010) and mission opponents
+/// (0x4EC1A0, 0x4EC4AD) and store the slot's own index into an opponent slot (`push esi; push esi`). A quick race's
+/// opponents get no 0x23E record: 0x4EBBA0's `nfs5.per` block starts at id 0x23F (`.SKILLSLOW`, 0x4EBCDC). The cops and the
+/// traffic register after the players and the opponents and `NUMCARS ≤ 9` (0x4ED382…0x4ED399), so their index is at most
+/// 8 and never an opponent slot: their word is `fe.txt`'s, and slot 8 (no key in the shipped file, `.bss`) is 0. The
+/// racers never read the row (`AIState_Racing` has no reader of `car+0xE34` / `+0xE38`).
+pub(crate) fn launch_slot_personalities(root: &std::path::Path) -> Vec<i32> {
+    let reg = nfs_formats::fetxt::Registry::load(root);
+    (0..9).map(|k| reg.u32(&format!("car[{k}].personality"), 0) as i32).collect()
+}
+
 /// What the grid stage hands to its later steps (the traffic and the police): the slice table, the start slice, the grid rule, the number of
-/// cars, the car catalogue, the `NFS_PA_FE0` flag and the opponents' personalities.
+/// cars, the car catalogue, the `NFS_PA_FE0` flag.
 #[derive(Clone, Copy)]
 struct GridCtx<'a> {
     t: &'a SliceTable,
@@ -13,7 +28,6 @@ struct GridCtx<'a> {
     n_cars: u32,
     catalog: &'a [nfs_formats::fedata::CarCatalogEntry],
     fe0: bool,
-    plan_pers: &'a [i16],
     car_env: nfs_game::world::CarEnv,
     factory_driver: bool,
 }
@@ -153,7 +167,7 @@ impl App {
                 if let Some(m) = self.snd.music.as_mut() {
                     m.set_shuffle(shuffle);
                     m.set_front_end(false);
-                    m.stop_fade(a, 1500);
+                    m.stop_fade(a, super::audio::MUSIC_STOP_FADE_MS);
                     if !playing {
                         // the pick's `0x538040() + GetTickCount()` (0x4AE739…0x4AE746): the shared
                         // generator `fe_rng`, which the session's load reseeded from `time(0)`
@@ -273,11 +287,7 @@ impl App {
                 // `specs.rs:49`: an opponent's installed-part list is its stock parts (0x4EE9A0,
                 // `FECar::init`, unconditional) unless a career opponent brings its own
                 let parts_table = self.fe_parts_table();
-                let catalog = nfs_formats::fedata::parse_car_catalog(
-                    &std::fs::read(self.paths.fe_data().join("Data").join("nfs5.car"))
-                        .unwrap_or_default(),
-                )
-                .unwrap_or_default();
+                let catalog = super::race_end::car_catalog(&self.paths);
                 // (catalogue entry, paint, name, bend-speed factor, grid slot, `.RACENUMBER` decal)
                 // per grid slot — the decal is 0x4F4FA0's (`car-model.md` §5.3, `CareerOpponent::decal`)
                 // **A playback's opponents** (`Replay_begin` 0x413CF0 copies the recorded block, the car-info records
@@ -349,8 +359,12 @@ impl App {
                     // list is every racing-car record with a model on disk (0x4F3E40), the choice is
                     // the menu's `OpponentCar.Car`, and each opponent draws its own paint set.
                     (None, None) => {
+                        // TEST GLUE: a `<track> <car>` run with `NFS_CAR_ID=<catalogue id>` takes that record as the player's (the
+                        // opponents' SAME CAR draw)
+                        let glue_id = nfs_game::config::cfg().nfs_car_id.as_str().and_then(|v| v.trim().parse::<u16>().ok());
                         let selected = self
                             .player_car_id
+                            .or(glue_id)
                             .and_then(|id| catalog.iter().position(|c| c.id == id))
                             .or_else(|| {
                                 catalog.iter().position(|c| {
@@ -475,7 +489,7 @@ impl App {
                     );
                 }
                 let start = nfs_game::race::start_slice(t, start_scene, grid_rule.linear);
-                self.race_stage_opponents(renderer, driver_rand, GridCtx { t, start, grid_rule, n_cars, catalog: &catalog, fe0, plan_pers: &plan_pers, car_env, factory_driver }, OpponentPlan { plan: &plan, plan_liv: &plan_liv, seat_recs: &seat_recs, rec_parts: rec_parts.as_deref(), rec_plan_none: rec_plan.is_none(), parts_table: &parts_table }, &mut opp_places);
+                self.race_stage_opponents(renderer, driver_rand, GridCtx { t, start, grid_rule, n_cars, catalog: &catalog, fe0, car_env, factory_driver }, OpponentPlan { plan: &plan, plan_liv: &plan_liv, seat_recs: &seat_recs, rec_parts: rec_parts.as_deref(), rec_plan_none: rec_plan.is_none(), parts_table: &parts_table }, &mut opp_places);
                 // network play: every opponent seat belongs to a remote player. Their cars sit on
                 // the grid until the first 0xBE arrives and are driven by it afterwards, so their
                 // controllers never run.
@@ -506,8 +520,8 @@ impl App {
                     }
                     tracing::info!(seats = self.road.opponents.len(), "network replay: the seats' cars are fed from the stream");
                 }
-                self.race_stage_traffic(renderer, GridCtx { t, start, grid_rule, n_cars, catalog: &catalog, fe0, plan_pers: &plan_pers, car_env, factory_driver });
-                self.race_stage_police(renderer, driver_rand, GridCtx { t, start, grid_rule, n_cars, catalog: &catalog, fe0, plan_pers: &plan_pers, car_env, factory_driver });
+                self.race_stage_traffic(renderer, GridCtx { t, start, grid_rule, n_cars, catalog: &catalog, fe0, car_env, factory_driver });
+                self.race_stage_police(renderer, driver_rand, GridCtx { t, start, grid_rule, n_cars, catalog: &catalog, fe0, car_env, factory_driver });
                 self.racing_line = self.track.racing_line(&self.paths, self.backwards);
                 tracing::info!(
                     opponents = self.road.opponents.len(),
@@ -600,7 +614,7 @@ impl App {
             };
             let mut specs = CarSpecs::from_sim(
                 &sim,
-                entry.sim.to_lowercase().starts_with("gt") || entry.sim.starts_with("935"),
+                super::race_start::race_class(&entry.sim),
             );
             if car_tiny {
                 specs.apply_tinycar();
@@ -619,6 +633,9 @@ impl App {
             let fold_list: Vec<&nfs_formats::career::Part> = match (&seat_parts, parts.is_empty()) {
                 (Some(o), _) => o.clone(),
                 (None, false) => parts.iter().collect(),
+                // (TEST GLUE `NFS_PA_FE0`: an `fe = 0` race builds no `FECar`, so no `.PARTINDEX` — every record of
+                // `car+0x768` has kind 0, dumped live, `RE/notes/REFERENCE-2026-12-08-PHYS-SCEN.md`)
+                (None, true) if fe0 => Vec::new(),
                 (None, true) => entry.stock_parts.iter().filter_map(|id| parts_table.iter().find(|p| p.id == *id)).collect(),
             };
             let block_before = (specs.grip, specs.transfer_div, specs.roll_gain, specs.top_speed);
@@ -628,6 +645,7 @@ impl App {
             specs.parts = match (&seat_parts, parts.is_empty()) {
                 (Some(o), _) => nfs_game::career::installed_parts(o, None),
                 (None, false) => nfs_game::career::installed_parts(&parts.iter().collect::<Vec<_>>(), None),
+                (None, true) if fe0 => Vec::new(),
                 (None, true) => nfs_physics::specs::stock_parts(&entry.stock_parts, parts_table),
             };
             // then the seventeen car-setup sliders (0x49CB50 folds them in after the parts,
@@ -680,7 +698,7 @@ impl App {
                 );
             }
             // the body `RCar::load` builds: 0x445090's model box, `BndP` less `car+0x3AC`
-            let (pts, half) = nfs_game::world::car_body(&assets, car_tiny);
+            let (pts, half) = nfs_game::world::car_body(&assets, car_tiny, seat_rec.and_then(|r| r.num(nfs_net::launchcar::id::CABRIODOWN)).unwrap_or(0));
             vehicle.set_car_body(pts, half);
             // `Car_raceInit` 0x410730: `Grid_slot` 0x410580's slice and offset into
             // `Car_placeAtSlice` 0x49B090 (0x41095C) — run in `start_race`, after the human's:
@@ -747,7 +765,7 @@ impl App {
     /// Stage "cars", the traffic: the track's traffic models, their specs and the `TrafficSet` (`traffic.md` §1, §8, §9) — the block of
     /// `race_stage_grid` between the opponents and the police, moved out whole.
     fn race_stage_traffic(&mut self, renderer: &mut Renderer, g: GridCtx<'_>) {
-        let GridCtx { t, start, grid_rule, n_cars, catalog, fe0, plan_pers, car_env, factory_driver } = g;
+        let GridCtx { t, start, grid_rule, n_cars, catalog, fe0, car_env, factory_driver } = g;
         // traffic (`traffic.md` §1, §8, §9): the track's seven traffic car ids are
         // `nfs5.trk +0x7C`; their `nfs5.car` records carry only a display name, a model and a
         // sound set (`Sbus`/`Tbus` mark the buses, which respawn five times less often).
@@ -775,6 +793,8 @@ impl App {
                 .unwrap_or_default();
             let ids: Vec<u16> = match &self.road.traffic_ids {
                 Some(v) => v.clone(),
+                // (TEST GLUE `NFS_PA_FE0`: `fe.txt`'s traffic records' models)
+                None if fe0 && let Some(v) = super::glue::pa_trace::fe0_traffic_ids(&self.paths.root, catalog) => v,
                 None => trk
                     .iter()
                     .find(|r| r.file.eq_ignore_ascii_case(&self.track.name))
@@ -883,7 +903,9 @@ impl App {
                     // + this car's index, the slot `TrafficSet::slot_base` gives it)
                     let fe0_slot = 1 + self.num_opponents as usize + traffic_car_specs.len();
                     let setup = if fe0 { super::glue::pa_trace::fe0_setup(&self.paths.root, fe0_slot) } else { nfs_game::career::CAR_SETUP_DEFAULT };
-                    nfs_game::career::fold_fresh_car_with(&mut cs, &entry.stock_parts, &traffic_parts_table, &entry.sim_family, &setup, traffic_automatic);
+                    // (and no parts: no `FECar`, so `car+0x768` is twenty records of kind 0, dumped live)
+                    let stock: &[i16] = if fe0 { &[] } else { &entry.stock_parts };
+                    nfs_game::career::fold_fresh_car_with(&mut cs, stock, &traffic_parts_table, &entry.sim_family, &setup, traffic_automatic);
                     traffic_car_specs.push(cs);
                 }
             }
@@ -912,13 +934,8 @@ impl App {
                     b.automatic = traffic_automatic; // its own `carinfo+0xC` (0x4ED460 / 0x4ED56E pass 0)
                 }
                 set.cops_race = self.road.cops_race;
-                // the racer slots' `.PERSONALITY` (0x65808C + 0x580·i + 0x14C): slot 0 the human, then
-                // the opponents' — a traffic car's registration index lies past them, where the
-                // original reads what the array last held (`TrafficSet::slot_personalities`)
-                set.slot_personalities = std::iter::once(0).chain(plan_pers.iter().map(|&p| i32::from(p))).collect();
-                if fe0 {
-                    set.slot_personalities = super::glue::pa_trace::fe0_slot_personalities(&self.paths.root);
-                }
+                // the racer slots' `.PERSONALITY` as the launch stream leaves them (`launch_slot_personalities`)
+                set.slot_personalities = launch_slot_personalities(&self.paths.root);
                 // `TRACK_NAME` for the spawn gate's canyon / industrial windows (0x40E0AD)
                 set.set_track(&self.track.name);
                 // `[0x5E8BF8]` for the §5.2 rule 3 early-race boost
@@ -969,7 +986,7 @@ impl App {
     /// Stage "cars", the police: the cops' models, specs and the `Police` set (`traffic.md` §17.1, §25) — the block of `race_stage_grid`
     /// after the traffic, moved out whole. Draws the cops' drivers from `driver_rand` in the order the original does.
     fn race_stage_police(&mut self, renderer: &mut Renderer, driver_rand: &mut nfs_game::movie_overlay::CRand, g: GridCtx<'_>) {
-        let GridCtx { t, start, grid_rule, n_cars, catalog, fe0, plan_pers, car_env, factory_driver } = g;
+        let GridCtx { t, start, grid_rule, n_cars, catalog, fe0, car_env, factory_driver } = g;
         // police (`traffic.md` §17.1, §25): the track's five cop car ids are `nfs5.trk +0x8A`
         // and the spawn points `GameData/Track/Cops/<track>.cop`; a single race gets four cars.
         self.road.police = None;
@@ -978,6 +995,7 @@ impl App {
         self.road.police_specs.clear();
         self.road.police_prev.clear();
         self.road.human_ed = Default::default();
+        self.road.opp_ed.clear();
         // TEST GLUE `NFS_PA_FE0` (`pa_trace.rs`): an `fe = 0` race's cops are the racer slots whose
         // `car[k].class` is `cop`; the `cops` key sets `COPS` [0x657414]
         let fe0_cops: Vec<(usize, String)> = if fe0 { super::glue::pa_trace::fe0_cops(&self.paths.root) } else { Vec::new() };
@@ -1071,7 +1089,7 @@ impl App {
                             // 0x445090: a cop (`car+0x52C` 0x22 / 0x62, bit 0x10 clear at
                             // 0x4450D2) takes `[this+0xB0][4]`, LOD 5, as a racer does;
                             // `× 0.4` for `.TINYCAR` (0x445140)
-                            let (points, half) = nfs_game::world::car_body(&assets, self.cheat_bits & CHEAT_TINY != 0);
+                            let (points, half) = nfs_game::world::car_body(&assets, self.cheat_bits & CHEAT_TINY != 0, 0);
                             boxes.push(half);
                             // the body points, the first four being `Susp_update`'s
                             // wheel probes (0x499AD4, `CopCar::probes`)
@@ -1150,11 +1168,7 @@ impl App {
                     pol.grid_init = Some(nfs_game::race::GridInit { start, n: n_cars, rule: grid_rule, startingpos });
                     pol.linear = grid_rule.linear;
                     pol.slot_base = 1 + self.num_opponents as usize;
-                    pol.slot_personalities = if fe0 {
-                        super::glue::pa_trace::fe0_slot_personalities(&self.paths.root)
-                    } else {
-                        std::iter::once(0).chain(plan_pers.iter().map(|&p| i32::from(p))).collect()
-                    };
+                    pol.slot_personalities = launch_slot_personalities(&self.paths.root);
                     pol.traffic_count = self.road.traffic.as_ref().map_or(0, |s| s.cars.len());
                     self.road.police = Some(pol);
                 }
@@ -1246,7 +1260,7 @@ impl App {
         self.draws.skid_pool = (0..160).map(|_| renderer.upload_dynamic_mesh(&skid)).collect();
         // the track flares' definitions and their textures, out of `common.fsh` by the exact
         // name the loader swapped into place (the pack has both `spik` and `SPIK`)
-        self.ambient.flare_defs = std::fs::read(self.paths.render_dir().join("flare.dat")).map(|d| nfs_formats::flare::parse(&d)).unwrap_or_default();
+        self.ambient.flare_defs = std::fs::read(self.paths.render_dir().join("flare.dat")).map(|d| nfs_formats::flare::FlareTable::new(nfs_formats::flare::parse(&d))).unwrap_or_default();
         self.draws.flare_sprites.clear();
         self.ambient.street_lamps = None;
         self.ambient.cover = None;

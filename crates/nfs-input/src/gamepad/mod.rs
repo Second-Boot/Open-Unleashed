@@ -93,6 +93,8 @@ pub struct Gamepads {
     menu_hold: crate::MenuHold,
     rumbler: crate::ff::Rumbler,
     rumble_test: Option<RumbleTest>,
+    /// ENHANCEMENT E54: the impulse-trigger rumble switch as last set (kept without devices too, for the test log)
+    trigger_rumble: bool,
     /// the pads' records of the frame, reused (`poll` runs every frame)
     records_buf: Vec<PadRecord>,
     /// set by [`Gamepads::haptic_arm`]: the race's force feedback goes to the haptic device
@@ -273,6 +275,16 @@ impl Devices {
         }
     }
 
+    /// `SDL_RumbleGamepadTriggers` on the first pad that can rumble and has impulse triggers
+    /// (`SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN`); false (quietly) when there is none or SDL refuses.
+    pub(crate) fn rumble_triggers(&mut self, left: u16, right: u16, ms: u32) -> bool {
+        match self.list.iter().find(|d| d.can_rumble() && d.can_rumble_triggers()) {
+            // SAFETY: the handle is open for as long as the device is in the list
+            Some(d) => unsafe { SDL_RumbleGamepadTriggers(d.pad, left, right, ms) },
+            None => false,
+        }
+    }
+
     /// The first device with an SDL haptic device (a wheel, …).
     fn haptic_device(&mut self) -> Option<(&str, &mut crate::ff::HapticWheel)> {
         self.list.iter_mut().find_map(|d| d.haptic.as_mut().map(|h| (d.name.as_str(), h)))
@@ -293,6 +305,15 @@ impl Drop for Devices {
 }
 
 impl Device {
+    /// `SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN` (Xbox One / Series impulse triggers); false for a raw joystick.
+    fn can_rumble_triggers(&self) -> bool {
+        if self.pad.is_null() {
+            return false;
+        }
+        // SAFETY: the gamepad is open; the property name is SDL's own constant
+        unsafe { sdl3_sys::properties::SDL_GetBooleanProperty(SDL_GetGamepadProperties(self.pad), SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN, false) }
+    }
+
     /// `SDL_PROP_JOYSTICK_CAP_RUMBLE_BOOLEAN` (SDL2's `SDL_JoystickHasRumble`).
     fn can_rumble(&self) -> bool {
         // SAFETY: the joystick is open; the property name is SDL's own constant
@@ -376,13 +397,18 @@ impl Gamepads {
                 None
             }
         };
-        Self { devices, stick_latch: [false; 5], menu_hold: Default::default(), rumbler: Default::default(), rumble_test: None, records_buf: Vec::new(), haptic_armed: false, ff_hotplug: false, pad_hotplug: false, last_pad: None }
+        Self::with_devices(devices)
+    }
+
+    /// The pads' state over `devices` (`None`: no device layer), nothing latched, armed or queued yet.
+    fn with_devices(devices: Option<Devices>) -> Self {
+        Self { devices, stick_latch: [false; 5], menu_hold: Default::default(), rumbler: Default::default(), rumble_test: None, trigger_rumble: false, records_buf: Vec::new(), haptic_armed: false, ff_hotplug: false, pad_hotplug: false, last_pad: None }
     }
 
     /// TOOLING (the server's headless re-simulation): no device layer at all, as on a machine where SDL's joystick support is
     /// unavailable ([`Self::new`] after a failure) - nothing is opened, no thread started.
     pub fn none() -> Self {
-        Self { devices: None, last_pad: None, stick_latch: [false; 5], menu_hold: Default::default(), rumbler: Default::default(), rumble_test: None, records_buf: Vec::new(), haptic_armed: false, ff_hotplug: false, pad_hotplug: false }
+        Self::with_devices(None)
     }
 
     /// PLATFORM GLUE: the application's event loop pumps SDL and hands the pads' events over ([`Self::feed`]) from now

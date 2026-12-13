@@ -16,11 +16,11 @@
 //!   clock, so a replay (which re-simulates the same state) shakes the same way every time.
 
 use crate::*;
-use glam::Vec2;
 use nfs_renderer::MotionPrev;
 
-/// The exposure time the blur's streak covers, by level (light / medium), seconds.
-const BLUR_EXPOSURE: [f32; 3] = [0.0, 1.0 / 160.0, 1.0 / 80.0];
+/// The exposure time the blur's streak covers, seconds: one strength for the mask and per-pixel styles (E27-KEEP 2026-12-12: the
+/// former «medium»; the former «light» was 1 / 160 s). The radial style takes the camera's speed instead (`vel`).
+const BLUR_EXPOSURE: f32 = 1.0 / 80.0;
 /// The shake at amplitude 1 (the render camera's own delta, in its local axes): the angles are the old
 /// image-space shake's offset (0.35 % of the screen height) times the field of view, the roll in radians,
 /// the position offsets in metres (right, up).
@@ -142,9 +142,8 @@ fn fbm(t: f64, freq: f64, seed: u32) -> f32 {
 
 impl App {
     /// A frame's camera effects, after the camera slot has built `self.camera` (the unshaken camera the
-    /// game reads). `car_pos` / `car_rot` are the viewed car's drawn pose, `alpha` this frame's
-    /// interpolation fraction, `view` the camera slot's view.
-    pub(crate) fn camfx_frame(&mut self, car_pos: Vec3, car_rot: Quat, alpha: f32, view: u16, aspect: f32) {
+    /// game reads). `alpha` is this frame's interpolation fraction, `view` the camera slot's view.
+    pub(crate) fn camfx_frame(&mut self, alpha: f32, view: u16) {
         self.scene.motion = None;
         self.camfx.view = None;
         if self.vehicle.is_none() {
@@ -197,10 +196,11 @@ impl App {
                 let turned = fwd(&cam).dot(fwd(&pc)).clamp(-1.0, 1.0).acos();
                 // a cut (a view change, a reset): further than any car goes in the span, or turned by 25 degrees
                 if span > 1e-4 && span < 0.2 && moved < 1.0 + 150.0 * span && turned < 0.44 {
-                    let shutter = (BLUR_EXPOSURE[blur.min(2) as usize] as f64 / span).min(1.0) as f32;
-                    let keep = self.camfx_car_keep(&cam, car_pos, car_rot, view, aspect);
+                    let shutter = (BLUR_EXPOSURE as f64 / span).min(1.0) as f32;
+                    let vel = (cam.position - pc.position) / span as f32;
                     tracing::debug!(target: "camfx", moved, span, shutter, speed = moved / span, "motion blur frame");
-                    self.scene.motion = Some(MotionPrev { camera: pc, shutter, keep });
+                    // (the per-pixel style takes the moving objects' own motion over the same span, `ct - pt`)
+                    self.scene.motion = Some(MotionPrev { camera: pc, shutter, vel, time: ct, prev_time: pt });
                 }
             }
         } else {
@@ -217,36 +217,6 @@ impl App {
     /// sound, the AI, the LOD pick and the camera slot read - is never the shaken one.**
     pub(crate) fn render_camera(&self) -> Camera {
         self.camfx.view.filter(|_| self.vehicle.is_some()).map_or(self.camera, |v| v.cam)
-    }
-
-    /// The player's car on the screen as an ellipse `[cx, cy, rx, ry]` in uv units (chase views only: the
-    /// bumper and driver views have no car in the picture; the near-depth fade covers the hood and cabin).
-    fn camfx_car_keep(&self, cam: &Camera, car_pos: Vec3, car_rot: Quat, view: u16, aspect: f32) -> [f32; 4] {
-        if view <= 1 {
-            return [0.0; 4];
-        }
-        let Some(h) = self.vehicle.as_ref().map(|v| v.half_extents) else { return [0.0; 4] };
-        let vp = cam.view_projection_mirrored(aspect, self.scene.mirror);
-        let (mut lo, mut hi, mut n) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN), 0);
-        for sx in [-1.0f32, 1.0] {
-            for sy in [-1.0f32, 1.0] {
-                for sz in [-1.0f32, 1.0] {
-                    let p = car_pos + car_rot * Vec3::new(sx * h.x, sy * h.y, sz * h.z);
-                    let c = vp * p.extend(1.0);
-                    if c.w > 0.05 {
-                        let uv = Vec2::new(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
-                        lo = lo.min(uv);
-                        hi = hi.max(uv);
-                        n += 1;
-                    }
-                }
-            }
-        }
-        if n < 4 {
-            return [0.0; 4];
-        }
-        let (c, r) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
-        [c.x, c.y, (r.x * 1.25 + 0.01).max(0.02), (r.y * 1.25 + 0.01).max(0.02)]
     }
 
     /// The shake of this frame from the viewed car's own state, `dt` seconds of sim clock after the last.

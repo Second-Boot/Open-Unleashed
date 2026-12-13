@@ -207,7 +207,7 @@ pub fn resolve(pkg: &Package, catalog: &[CarCatalogEntry]) -> Result<Resim, Stri
     let camera0 = got.cars.get(&0).and_then(|c| c.array(cid::CAMERA));
     let fe_txt: Vec<(String, u32)> = [("weather", oid::WEATHER), ("time", oid::TIME), ("fog", oid::FOG)].into_iter().filter_map(|(k, id)| got.number(id).map(|v| (k.to_string(), v))).collect();
     let driver = text(lrec, cid::DRIVERNAME).unwrap_or_default();
-    let paint = lrec.num(cid::COLOUR).map_or([0xD4, 0x10, 0x10], rgb);
+    let paint = lrec.num(cid::COLOUR).map_or(nfs_assets::car::FALLBACK_PAINT, rgb);
     let parts: Vec<i16> = lrec.parts().into_iter().map(|p| p as i16).collect();
     let player = CarRecord {
         car_id: lentry.id,
@@ -249,6 +249,11 @@ pub fn resolve(pkg: &Package, catalog: &[CarCatalogEntry]) -> Result<Resim, Stri
         transmission: Some(automatic),
         opponent_transmission: Some(true),
         mission: None,
+        car_record: None,
+        // the exchange carries no `SPEEDUNITS`: the session's
+        speed_units: None,
+        // nor the Display globals
+        display: None,
     };
     // the lanes: the exchange's receiver (`Client::receive`) pushes, per frame, two entries per car -- the block of the car's player
     // id, decoded with and then without the command bits

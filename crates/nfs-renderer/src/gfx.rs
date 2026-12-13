@@ -223,20 +223,30 @@ pub(crate) struct RtImage {
     pub size: (u32, u32),
 }
 
+/// What an [`RtImage`] is made of: its label, the sprite layout and sampler of its bind group, its size, format and usage.
+#[derive(Clone, Copy)]
+pub(crate) struct RtSpec<'a> {
+    pub label: &'a str,
+    pub layout: &'a wgpu::BindGroupLayout,
+    pub sampler: &'a wgpu::Sampler,
+    pub size: (u32, u32),
+    pub format: wgpu::TextureFormat,
+    pub usage: wgpu::TextureUsages,
+}
+
 impl RtImage {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(device: &wgpu::Device, label: &str, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, width: u32, height: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> Self {
-        let tex = texture_2d(device, label, width, height, format, usage);
+    pub fn new(device: &wgpu::Device, spec: RtSpec) -> Self {
+        let RtSpec { label, layout, sampler, size, format, usage } = spec;
+        let tex = texture_2d(device, label, size.0, size.1, format, usage);
         let view = tex.create_view(&Default::default());
         let bg = tex_sampler_bg(device, label, layout, &view, sampler);
-        Self { tex, view, bg, size: (width, height) }
+        Self { tex, view, bg, size }
     }
 
     /// `slot`'s image, (re)made when it is missing or of another size.
-    #[allow(clippy::too_many_arguments)]
-    pub fn ensure<'s>(slot: &'s mut Option<RtImage>, device: &wgpu::Device, label: &str, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, width: u32, height: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> &'s RtImage {
-        if slot.as_ref().is_none_or(|i| i.size != (width, height)) {
-            *slot = Some(Self::new(device, label, layout, sampler, width, height, format, usage));
+    pub fn ensure<'s>(slot: &'s mut Option<RtImage>, device: &wgpu::Device, spec: RtSpec) -> &'s RtImage {
+        if slot.as_ref().is_none_or(|i| i.size != spec.size) {
+            *slot = Some(Self::new(device, spec));
         }
         slot.as_ref().expect("render target")
     }

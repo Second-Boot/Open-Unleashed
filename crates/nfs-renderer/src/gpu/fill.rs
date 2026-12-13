@@ -145,11 +145,11 @@ pub(super) fn globals_uniform(f: &GlobalsFrame) -> GlobalsUniform {
         // ENHANCEMENT E49: only with the switch on and the twelve-layer cube drawn; 0 is master's value
         // (.x 1 the original's sky in the overlay, 2 NEAR-REFL3's live sky (a night track), 3 NEAR-REFL4's live hue (a day / dusk
         // track); .w TEST GLUE `NFS_NEAR_DEBUG`: the paint shows the reflection alone)
-        near: near.map_or([0.0; 4], |n| [match n.sky { crate::NearSky::Original => classes::NEAR_SKY_ORIGINAL, crate::NearSky::Night => classes::NEAR_SKY_NIGHT, crate::NearSky::Hue => classes::NEAR_SKY_HUE }, n.own as u32 as f32, n.proxy.map_or(0.0, |p| p.1), n.debug as f32]),
-        near_box: near.and_then(|n| n.proxy).map_or([[0.0; 4]; 4], |(b, _)| {
+        near: near.filter(|n| n.lookup).map_or([0.0; 4], |n| [match n.sky { crate::NearSky::Original => classes::NEAR_SKY_ORIGINAL, crate::NearSky::Night => classes::NEAR_SKY_NIGHT, crate::NearSky::Hue => classes::NEAR_SKY_HUE }, n.own as u32 as f32, n.proxy.map_or(0.0, |p| p.1), n.debug as f32]),
+        near_box: near.filter(|n| n.lookup).and_then(|n| n.proxy).map_or([[0.0; 4]; 4], |(b, _)| {
             [b.centre.extend(b.half_len).to_array(), b.forward.extend(b.half_wid).to_array(), b.lateral.extend(NEAR_BOX_FLOOR).to_array(), b.up.extend(b.ceil).to_array()]
         }),
-        near_eye: near.map_or([[0.0; 4]; 7], |n| std::array::from_fn(|k| n.eyes.get(k).copied().unwrap_or(n.eye).extend(if k < 6 && n.dist { NEAR_EYE_DIST } else { 1.0 }).to_array())),
+        near_eye: near.map_or([[0.0; 4]; 7], |n| std::array::from_fn(|k| n.eyes.get(k).copied().unwrap_or(n.eye).extend(if k < 6 && n.dist { if n.packed { NEAR_EYE_DIST_PACKED } else { NEAR_EYE_DIST } } else { 1.0 }).to_array())),
     }
 }
 
@@ -222,11 +222,19 @@ pub(super) struct NearFrame {
     /// ENHANCEMENT E49 (REFL-DEPTH): the player's faces' distance layers are in; the faces' eyes carry
     /// [`NEAR_EYE_DIST`] in `.w` (`globals.near_eye[0..6].w`, else 1)
     pub dist: bool,
+    /// ENHANCEMENT E8 (REFL-SLOWCUBE): the distances are packed into an 8-bit cube's two bytes ([`NEAR_EYE_DIST_PACKED`] in `.w`)
+    pub packed: bool,
+    /// E49's own lookup (the near globals, the box, the player's layers); false = E8's cube alone with its distances for the player's
+    /// coat (REFL-SLOWCUBE, E49 off): only `globals.near_eye` and `refl.w` are filled
+    pub lookup: bool,
 }
 
 /// ENHANCEMENT E49 (REFL-DEPTH): `globals.near_eye[0..6].w` when the player's coat reads its reflected hit from the faces' distances
 /// (`shader.wgsl` `near_hit`); 1 otherwise
 const NEAR_EYE_DIST: f32 = 2.0;
+/// ENHANCEMENT E8 (REFL-SLOWCUBE): `globals.near_eye[0..6].w` when those distances are packed into an 8-bit cube (`shader.wgsl`
+/// `near_dist`)
+const NEAR_EYE_DIST_PACKED: f32 = 3.0;
 
 /// The per-item receivers the fill asks only when their effect is on this frame (`Core::csm_receive`: E9's role, which E15 / E23
 /// take too, asked at most once an item; `contact_receive`).
@@ -702,5 +710,27 @@ mod tests {
         assert_eq!(lit_receiver(&item(crate::CSM_RECEIVE), Some(&keeps), role), classes::RECV_TRACK + classes::RECV_GROUND_MARK);
         assert_eq!(lit_receiver(&item(crate::CSM_RECEIVE | crate::CSM_CAST), Some(&keeps), role), classes::RECV_TRACK);
         assert_eq!(lit_receiver(&item(crate::CSM_RECEIVE), None, role), classes::RECV_NONE);
+    }
+
+    /// ENHANCEMENT E8 (REFL-SLOWCUBE): the shader's flag and scale of the packed distances are the Rust side's, and the two bytes
+    /// the distance pass writes give the distance back within a centimetre at 100 m (the shader's decode, here in `f32`).
+    #[test]
+    fn the_packed_distances_round_trip() {
+        let src = include_str!("../shader.wgsl");
+        assert!(src.contains(&format!("const NEAR_EYE_DIST_PACKED: f32 = {NEAR_EYE_DIST_PACKED:?};")));
+        assert!(src.contains(&format!("const NEAR_EYE_DIST: f32 = {NEAR_EYE_DIST:?};")));
+        assert!(src.contains(&format!("const DIST_PACK_K: f32 = {:?};", crate::gpu::refl::DIST_PACK_K)));
+        let k = crate::gpu::refl::DIST_PACK_K;
+        for z in [0.3f32, 1.0, 4.0, 17.5, 100.0, 999.0] {
+            // `refl_dist_source`'s packed `out_dist`, then the bytes as an 8-bit target stores them
+            let q = (z / (z + k) * 65535.0).round().min(65534.0);
+            let hi = (q / 256.0).floor();
+            let (r, g) = (((hi / 255.0) * 255.0).round(), (((q - hi * 256.0) / 255.0) * 255.0).round());
+            // `near_dist`'s decode
+            let u = (r * 256.0 + g) / 65535.0;
+            let back = k * u / (1.0 - u).max(0.0001);
+            assert!((back - z).abs() <= (z + k) * (z + k) / k / 65535.0, "{z} m came back as {back}");
+            assert!(z < 1.0 || (back - z).abs() / z < 0.002, "{z} m came back as {back}");
+        }
     }
 }

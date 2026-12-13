@@ -485,8 +485,9 @@ pub struct ReplaySetup {
     /// slot, §16.2); the port resolves the model and sim from it when it reads an original `.rpl`.
     pub car_id: u16,
     /// An original `.rpl`'s slot-0 `.FILENAME` (+0x228) and `.SPECNAME` (+0x268): the model and sim names
-    /// the original's own loader takes (a race launched by `fe = 0` carries `.TYPE` 0xB, no catalogue id).
-    /// Only the fallback when `car_id` names no catalogue car.
+    /// the original's own loader takes (a race launched by `fe = 0` carries `.TYPE` 0xB, no catalogue id). The
+    /// original's race builds the car from these names, never from a record of `.TYPE`, so they win over the
+    /// catalogue's of `car_id` (an add-on car under a donor's id plays as itself).
     pub file_car: Option<(String, String)>,
     /// Body colour.
     pub paint: [u8; 3],
@@ -554,7 +555,55 @@ pub struct ReplaySetup {
     /// read in the playback — **from the block** `Replay_begin` restores, not from the profile's current mission
     /// 0x51AE80 (which no race code calls, `replay.md` §18.18). `None` = not a mission (or a file from before it).
     pub mission: Option<[i32; 12]>,
+    /// The player's own `nfs5.car` record (1648 bytes) when it is not the catalogue's of `car_id` — a
+    /// profile's add-on car under a donor's id or an id of its own (`savegame.md` §4.7b). The launch's
+    /// 0x4EEDA0 wrote the block's `.SOUNDNAME` 0x140, `.BODYSTYLE` 0x24A, needles 0x251…0x254 and the
+    /// rest from **that object's** record, and `Replay_begin` 0x413CF0 restores the whole block, so a
+    /// playback of a mod car sounds, looks and reads as the recorded car, not as the donor. `None`
+    /// (every catalogue car, and every file written before the field) = the catalogue's record of
+    /// `car_id`. A fourth trailing section (tag 3), after the car records' one.
+    pub car_record: Option<Vec<u8>>,
+    /// `SPEEDUNITS` 0x5D (`[0x657DC0]`, block +0x9D8): 0 km/h, 1 mph — the launch's accessor dump (0x4ED653,
+    /// `Display.SpeedUnits` registered with id 0x5D at 0x4E4FFA) wrote it, and `Replay_begin` 0x413CF0's bulk copy
+    /// (0x413DB6…0x413DCF) brings the recording's back: it is not among the words the function saves aside and
+    /// puts back (0x413D17…0x413D9D, 0x413DD1…0x413E61). The HUD reads the global directly (HSpeed 0x42E593,
+    /// HSpeedometer 0x42E741 / 0x42E7D6 / 0x42E857), so a playback shows the recording's units; the next launch's
+    /// 0x4B4DA0 clears the block and the dump writes the session's again. `None` = a file that does not carry
+    /// it (a `.prpl` from before the field, an `.rpl` the port wrote before its slot fields): the session's.
+    /// A fifth trailing section (tag 4), after the record's.
+    pub speed_units: Option<u32>,
+    /// The fifteen Display globals `0x657DB8…0x657DF0` (ids 0x5B…0x69, [`DISPLAY_WORDS`], in id order:
+    /// `SCREENLAYOUT`, `SPEEDOMETER`, `SPEEDUNITS`, `HUDTACHOMETER`, `DAMAGEDISPLAY`, `MAP`, `MAPSCALE`,
+    /// `OPPONENTLIST`, `SPLITTIMES`, `DISPLAYCOLORS`, `DRIVERSNAPSHOT`, `TRANSLUCENCY`, `REARVIEWMIRRROR`,
+    /// `RECORDTIME`, `GEAR`) as the launch left them in the block: the accessor dump (0x4ED653) writes the
+    /// fourteen with an accessor, `DRIVERSNAPSHOT` has none and keeps the option file's. `Replay_begin`
+    /// 0x413CF0's bulk copy (0x413DB6…0x413DCF) restores them all and puts none back (its saved-aside words end
+    /// at `0x657DB4`). Two have a reader in a playback, both in the HUD's setup 0x424460, which the session
+    /// 0x4B67B0 runs after `Replay_begin` (0x4B67CC, 0x4B6878): `SCREENLAYOUT` (0x424478 → `HUD_init` 0x41E170
+    /// → 0x41F7A0: the "Config <n+1>" record whose positions and cfg2 options the race HUD uses) and
+    /// `TRANSLUCENCY` (0x425298: the trays' box, 0x41E540 / 0x41E590 — the replay bar's box and gloss).
+    /// `[2]` is `SPEEDUNITS`, which [`Self::speed_units`] carries too (the writer takes that one). `None` = a
+    /// file that does not carry them: the session's. A sixth trailing section (tag 5), after `SPEEDUNITS`'.
+    pub display: Option<[u32; DISPLAY_COUNT]>,
 }
+
+/// The tags of the trailing sections after the car records' (tag 2): the player's own record, the block's `SPEEDUNITS`,
+/// the block's Display globals, in that order.
+const TAG_CAR_RECORD: u8 = 3;
+const TAG_SPEED_UNITS: u8 = 4;
+const TAG_DISPLAY: u8 = 5;
+
+/// The block offset of the Display globals `0x657DB8…0x657DF0` (ids 0x5B…0x69, `ReplaySetup::display`), less the
+/// block base `0x6573E8`.
+pub const DISPLAY_WORDS: usize = 0x9D0;
+/// How many Display globals the block holds from [`DISPLAY_WORDS`] on (0x5B…0x69).
+pub const DISPLAY_COUNT: usize = 15;
+/// `SCREENLAYOUT`'s index in `ReplaySetup::display` (id 0x5B, `0x657DB8`).
+pub const DISPLAY_SCREENLAYOUT: usize = 0;
+/// `SPEEDUNITS`' index in `ReplaySetup::display` (id 0x5D, `0x657DC0`).
+pub const DISPLAY_SPEEDUNITS: usize = 2;
+/// `TRANSLUCENCY`'s index in `ReplaySetup::display` (id 0x66, `0x657DE4`).
+pub const DISPLAY_TRANSLUCENCY: usize = 11;
 
 /// The block offsets of the twelve mission words, in [`mission_words`]'s order: `0x65780C…0x657820` (the pass and
 /// fail text ids), `0x657824` time limit, `0x657828` damage limit, `0x65782C` cone limit, `0x657830` cone
@@ -980,7 +1029,7 @@ impl ReplayFile {
             }
         }
         // the car-info records and the rest of the block: a second trailing section, marker 2
-        if s.player.is_some() || s.opponent_cars.is_some() || s.scene.is_some() || s.derby.is_some() || s.nocollision.is_some() || s.transmission.is_some() || s.opponent_transmission.is_some() || s.mission.is_some() {
+        if s.player.is_some() || s.opponent_cars.is_some() || s.scene.is_some() || s.derby.is_some() || s.nocollision.is_some() || s.transmission.is_some() || s.opponent_transmission.is_some() || s.mission.is_some() || s.car_record.is_some() || s.speed_units.is_some() || s.display.is_some() {
             if s.race_type.is_none() && s.fegame_type.is_none() && s.camera.is_none() {
                 // the first trailing section is the reader's way in: an empty one (all three absent)
                 o.extend_from_slice(&[1, 0xFF, 0xFF, 0]);
@@ -1027,6 +1076,23 @@ impl ReplayFile {
             }
             // GB: the opponents' gearbox word, after the mission's words
             o.push(tri(s.opponent_transmission));
+            // the player's own record (tag 3), only for a car the catalogue does not hold as it is
+            if let Some(r) = s.car_record.as_ref().filter(|r| r.len() == nfs_formats::fedata::CAR_RECORD_SIZE) {
+                o.push(TAG_CAR_RECORD);
+                o.extend_from_slice(r);
+            }
+            // the block's `SPEEDUNITS` (tag 4)
+            if let Some(u) = s.speed_units {
+                o.push(TAG_SPEED_UNITS);
+                o.extend_from_slice(&u.to_le_bytes());
+            }
+            // the block's fifteen Display globals (tag 5)
+            if let Some(w) = &s.display {
+                o.push(TAG_DISPLAY);
+                for v in w {
+                    o.extend_from_slice(&v.to_le_bytes());
+                }
+            }
         }
         o
     }
@@ -1112,7 +1178,34 @@ impl ReplayFile {
             // the byte after the mission's words (a file from before GB ends there: `None`)
             opponent_transmission = c.u8().ok().and_then(tri);
         }
-        Some(Self { setup: ReplaySetup { track, car, sim, car_id, paint, laps, opponents, traffic, cops, damage, backwards, mirror, seed, skill, driver_name, net, race_type, fegame_type, camera, player, opponent_cars, scene, derby, nocollision, transmission, opponent_transmission, mission, ..Default::default() }, final_tick, stream })
+        // the tagged sections, each optional and in order; every file written before one ends above it
+        let tagged = |c: &mut Cursor, tag: u8| -> Option<bool> {
+            if bytes::get_u8(d, c.pos()) != Some(tag) {
+                return Some(false);
+            }
+            c.skip(1).ok()?;
+            Some(true)
+        };
+        // the player's own record
+        let mut car_record = None;
+        if tagged(c, TAG_CAR_RECORD)? {
+            car_record = Some(c.take(nfs_formats::fedata::CAR_RECORD_SIZE).ok()?.to_vec());
+        }
+        // the block's `SPEEDUNITS`
+        let mut speed_units = None;
+        if tagged(c, TAG_SPEED_UNITS)? {
+            speed_units = Some(c.u32().ok()?);
+        }
+        // the block's Display globals
+        let mut display = None;
+        if tagged(c, TAG_DISPLAY)? {
+            let mut w = [0u32; DISPLAY_COUNT];
+            for v in w.iter_mut() {
+                *v = c.u32().ok()?;
+            }
+            display = Some(w);
+        }
+        Some(Self { setup: ReplaySetup { track, car, sim, car_id, paint, laps, opponents, traffic, cops, damage, backwards, mirror, seed, skill, driver_name, net, race_type, fegame_type, camera, player, opponent_cars, scene, derby, nocollision, transmission, opponent_transmission, mission, car_record, speed_units, display, ..Default::default() }, final_tick, stream })
     }
 }
 
@@ -1342,6 +1435,153 @@ fn put_car_names(out: &mut [u8], slot: usize, names: Option<(String, String)>) {
     }
 }
 
+/// The block offset of the dial words: the eleven options 0x6A…0x74 at `0x657DF4…0x657E1C`, in id order
+/// (`SPEEDOSTYLEKMH`, `SPEEDOSTYLEMPH`, `NEEDLESTYLE`, `NEEDLEPIVOT`, `TACHSTYLE`, `TACHSTARTANGLE`,
+/// `TACHDEGREESPERUNIT`, `TACHTOTALUNITS`, `SPEEDOSTARTANGLE`, `SPEEDODEGREESPERUNIT`, `SPEEDOTOTALUNITS`), less the
+/// block base `0x6573E8`. None of them is among the option words `Replay_begin` 0x413CF0 puts back after its bulk
+/// restore (`0x657C84…0x657D5C`, `0x657A48…0x657A50`, `0x657D5C…0x657D9C`, `0x657DB4`), so a playback has the
+/// recording's.
+pub const DIAL_WORDS: usize = 0xA0C;
+/// `SPEEDUNITS` 0x5D (`[0x657DC0]`): 0 km/h, 1 mph — which speedometer group 0x4EB710 copied into the dial words
+/// (0x4EBA8C) and which face the HUD draws; restored by the bulk copy like them.
+pub const SPEEDUNITS: usize = DISPLAY_WORDS + 4 * DISPLAY_SPEEDUNITS;
+
+/// The race car's own identity in an original `.rpl`: what the launch wrote into the player's car-info slot from
+/// the car object's record (0x4EEDA0: `.FILENAME` 0x13D `car+0x83`, `.SPECNAME` 0x13E `car+0xB5`, `.AISPECNAME`
+/// 0x13F `car+0x119`, `.SOUNDNAME` 0x140 `car+0x17D`, `.BODYSTYLE` 0x24A `movsx word [car+0x1C4]`, the needles
+/// 0x251…0x254 `car+0x2F4…`; the FE car object keeps its 4-byte head before the record) and the dial words 0x4EB710
+/// copied from the same record (`0x529FD0(car) + 0x300…0x322`, 0x4EBA82…0x4EBB6B). `Replay_begin` 0x413CF0 copies
+/// the whole recorded block back over `0x6573E8`, and the race builds the car from these fields alone: no race-side
+/// code reads `nfs5.car` (`[0x6919E8]` is read only by 0x4F3A40…0x4F4360 and 0x4FD4F0) or a car object's record
+/// (every caller of 0x529FD0 lies in the front end), so a playback runs the recorded car — an add-on car as itself.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RplCar {
+    /// `.FILENAME` (+0x228) and `.SPECNAME` (+0x268): the model and the sim.
+    pub model: String,
+    pub sim: String,
+    /// `.AISPECNAME` (+0x2A8): the record's family key (`+0x115`).
+    pub ai_spec: String,
+    /// `.SOUNDNAME` (+0x2E8): the engine sound set (`+0x179`).
+    pub sound: String,
+    /// `.BODYSTYLE` (+0x328): the record's variant (`+0x1C0`).
+    pub body_style: i16,
+    /// `.TACH0RPM … .SPEEDO100KM` (+0x524…+0x530): the needles' raw float dwords (`+0x2F0…`).
+    pub dash: [u32; 4],
+    /// `SPEEDUNITS` and the eleven dial words at [`DIAL_WORDS`].
+    pub speed_units: u32,
+    pub dials: [i32; 11],
+}
+
+impl RplCar {
+    /// What the launch writes for `rec` (0x4EEDA0's names and needles, 0x4EB710's dial words for the
+    /// `Display.SpeedUnits` group `mph`). 0x4EB710 writes the style word of one group only (0x6A for km/h,
+    /// 0x6B for mph); the other keeps what the session had, here 0.
+    pub fn from_record(rec: &nfs_formats::fedata::CarCatalogEntry, mph: bool) -> Self {
+        let speedo = if mph { rec.dial_mph } else { rec.dial_kmh };
+        let t = rec.dial_tach;
+        let mut dials = [0i32; 11];
+        dials[usize::from(mph)] = i32::from(speedo.style);
+        // 0x6C / 0x6D from the tach group's +0x31C / +0x322 (0x4EBB4B, 0x4EBB5B); 0x6E…0x71 its style +0x318,
+        // start +0x31E, degrees +0x320, units +0x31A; 0x72…0x74 the speedo group's start, degrees, units
+        dials[2] = i32::from(t.needle_style);
+        dials[3] = i32::from(t.needle_pivot);
+        dials[4] = i32::from(t.style);
+        dials[5] = i32::from(t.start_deg);
+        dials[6] = i32::from(t.deg_per_unit_x1000);
+        dials[7] = i32::from(t.total_units);
+        dials[8] = i32::from(speedo.start_deg);
+        dials[9] = i32::from(speedo.deg_per_unit_x1000);
+        dials[10] = i32::from(speedo.total_units);
+        Self {
+            model: rec.model.clone(),
+            sim: rec.sim.clone(),
+            ai_spec: rec.sim_family.clone(),
+            sound: rec.sound_set.clone(),
+            body_style: rec.variant,
+            dash: rec.dash.map(f32::to_bits),
+            speed_units: u32::from(mph),
+            dials,
+        }
+    }
+
+    /// The race car `rec` stands for once these fields replace its own: model, sim, family, sound set, body style,
+    /// needles, and the dial group of the recorded `SPEEDUNITS` plus the tach (the HUD's needle is the tach's
+    /// `NEEDLESTYLE` / `NEEDLEPIVOT`, `hud.md` §3.1). An empty name keeps `rec`'s.
+    pub fn apply(&self, rec: &mut nfs_formats::fedata::CarCatalogEntry) {
+        for (dst, src) in [(&mut rec.model, &self.model), (&mut rec.sim, &self.sim), (&mut rec.sim_family, &self.ai_spec), (&mut rec.sound_set, &self.sound)] {
+            if !src.is_empty() {
+                dst.clone_from(src);
+            }
+        }
+        rec.variant = self.body_style;
+        rec.dash = self.dash.map(f32::from_bits);
+        let d = self.dials;
+        let w = |k: usize| d[k] as i16;
+        let mph = self.speed_units != 0;
+        let speedo = if mph { &mut rec.dial_mph } else { &mut rec.dial_kmh };
+        speedo.style = w(usize::from(mph));
+        speedo.start_deg = w(8);
+        speedo.deg_per_unit_x1000 = w(9);
+        speedo.total_units = w(10);
+        rec.dial_tach = nfs_formats::fedata::DialSpec { style: w(4), total_units: w(7), needle_style: w(2), start_deg: w(5), deg_per_unit_x1000: w(6), needle_pivot: w(3) };
+    }
+}
+
+/// `rc` into car slot `slot` and the block's dial words (what 0x4EEDA0 and 0x4EB710 write for the player's car).
+fn put_rpl_car(out: &mut [u8], slot: usize, rc: &RplCar) {
+    use snapshot as f;
+    if slot >= 9 {
+        return;
+    }
+    let base = f::CARS + slot * f::CAR_STRIDE;
+    for (at, text) in [(0x228usize, &rc.model), (0x268, &rc.sim), (0x2A8, &rc.ai_spec), (0x2E8, &rc.sound)] {
+        let n = text.len().min(0x3F);
+        out[base + at..base + at + 0x40].fill(0);
+        out[base + at..base + at + n].copy_from_slice(&text.as_bytes()[..n]);
+    }
+    let put = |o: &mut [u8], at: usize, v: u32| o[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    put(out, base + 0x328, rc.body_style as i32 as u32);
+    for (k, v) in rc.dash.iter().enumerate() {
+        put(out, base + 0x524 + 4 * k, *v);
+    }
+    put(out, SPEEDUNITS, rc.speed_units);
+    for (k, v) in rc.dials.iter().enumerate() {
+        put(out, DIAL_WORDS + 4 * k, *v as u32);
+    }
+}
+
+/// The recorded race car of an original-format `.rpl` (see [`RplCar`]): the player's slot (`LOCAL_CAR`, slot 0 for a
+/// race on one machine). `None` when the slot carries no `.SOUNDNAME` — 0x4EEDA0 writes one for every launch, so
+/// such a file was written by the port before it wrote these fields, and only its `.FILENAME` / `.SPECNAME` stand
+/// (`ReplaySetup::file_car`).
+pub fn rpl_car(data: &[u8]) -> Option<RplCar> {
+    use snapshot as f;
+    if data.len() < SNAPSHOT_LEN {
+        return None;
+    }
+    let slot = (bytes::read_u32(data, f::LOCAL_CAR) as usize).min(8);
+    let base = f::CARS + slot * f::CAR_STRIDE;
+    let text = |at: usize| {
+        let b = &data[base + at..base + at + 0x40];
+        b[..b.iter().position(|x| *x == 0).unwrap_or(0x40)].iter().map(|&c| c as char).collect::<String>()
+    };
+    let sound = text(0x2E8);
+    if sound.is_empty() {
+        return None;
+    }
+    let u = |at: usize| bytes::read_u32(data, at);
+    Some(RplCar {
+        model: text(0x228),
+        sim: text(0x268),
+        ai_spec: text(0x2A8),
+        sound,
+        body_style: u(base + 0x328) as i32 as i16,
+        dash: std::array::from_fn(|k| u(base + 0x524 + 4 * k)),
+        speed_units: u(SPEEDUNITS),
+        dials: std::array::from_fn(|k| u(DIAL_WORDS + 4 * k) as i32),
+    })
+}
+
 /// The inverse of [`put_car_record`] for slot `slot` of a snapshot; `None` when the slot holds no car (`.TYPE` 0).
 fn get_car_record(data: &[u8], slot: usize) -> Option<CarRecord> {
     use snapshot as f;
@@ -1417,6 +1657,21 @@ pub fn original_rpl(setup: &ReplaySetup, final_tick: u64, stream: &[u8], ramp: R
 /// [`original_rpl`] with the catalogue's `(model, sim)` of a car id, for the `.FILENAME` / `.SPECNAME` the original's
 /// loader builds each racer from (`names` of the player's `car_id` is not asked: the setup carries it).
 pub fn original_rpl_named(setup: &ReplaySetup, final_tick: u64, stream: &[u8], ramp: Ramp, num_cars: u32, names: &dyn Fn(u16) -> Option<(String, String)>) -> Vec<u8> {
+    original_rpl_car(setup, final_tick, stream, ramp, num_cars, names, None)
+}
+
+/// [`original_rpl_named`] with the race car's own fields `car` (its record's names, needles and dial words, what
+/// 0x4EEDA0 / 0x4EB710 wrote for it) in the player's slot of a race on one machine (a network race's slot holds its
+/// own launch records).
+pub fn original_rpl_car(
+    setup: &ReplaySetup,
+    final_tick: u64,
+    stream: &[u8],
+    ramp: Ramp,
+    num_cars: u32,
+    names: &dyn Fn(u16) -> Option<(String, String)>,
+    car: Option<&RplCar>,
+) -> Vec<u8> {
     use snapshot as f;
     let mut out = vec![0u8; RPL_LEN];
     let put = |o: &mut Vec<u8>, at: usize, v: u32| o[at..at + 4].copy_from_slice(&v.to_le_bytes());
@@ -1458,6 +1713,13 @@ pub fn original_rpl_named(setup: &ReplaySetup, final_tick: u64, stream: &[u8], r
     put(&mut out, f::DERBY, u32::from(setup.derby.unwrap_or(false)));
     put(&mut out, f::NOCOLLISION, u32::from(setup.nocollision.unwrap_or(false)));
     put(&mut out, f::SCENENUMBER, setup.scene.unwrap_or(0) as i32 as u32);
+    // the Display globals the launch's accessor dump (0x4ED653) left in the block; `SPEEDUNITS` among them is
+    // written again from the car's fields below when the setup has them
+    if let Some(w) = &setup.display {
+        for (k, v) in w.iter().enumerate() {
+            put(&mut out, DISPLAY_WORDS + 4 * k, *v);
+        }
+    }
     if setup.net.is_none() {
         // `.TRANSMISSION` +0xC of every racer slot (the launch sends the one gearbox option to each car, 0x4EEDA0)
         // (GB: slot 0 the player's word, slots 1... the opponents' — they differ in mission 0x1D)
@@ -1480,6 +1742,9 @@ pub fn original_rpl_named(setup: &ReplaySetup, final_tick: u64, stream: &[u8], r
         for (k, c) in setup.opponent_cars.iter().flatten().enumerate() {
             put_car_record(&mut out, k + 1, c, num_cars);
             put_car_names(&mut out, k + 1, names(c.car_id));
+        }
+        if let Some(rc) = car {
+            put_rpl_car(&mut out, 0, rc);
         }
     }
     if let Some(net) = &setup.net {
@@ -1544,6 +1809,8 @@ pub fn parse_original_rpl(data: &[u8]) -> Option<(ReplaySetup, u64, Vec<u8>)> {
     }
     // every read below lies inside the snapshot and the final tick after it (the asserts at `SNAPSHOT_LEN`)
     let u32at = |at: usize| bytes::read_u32(data, at);
+    // the launch's own fields of the player's slot ([`rpl_car`]): `SPEEDUNITS` and the Display words are read only with them
+    let recorded_car = rpl_car(data);
     let end = data[f::TRACK_NAME..f::FE_PLAYER_FILENAME].iter().position(|b| *b == 0).unwrap_or(0);
     let track: String = data[f::TRACK_NAME..f::TRACK_NAME + end].iter().map(|&b| b as char).collect();
     // `.DRIVERNAME` (+0x17C, §16.2), restored by `Replay_begin`'s bulk `memcpy` on playback —
@@ -1597,6 +1864,17 @@ pub fn parse_original_rpl(data: &[u8]) -> Option<(ReplaySetup, u64, Vec<u8>)> {
         transmission: get_car_record(data, 0).filter(|c| c.parts.is_some()).map(|_| u32at(f::CARS + f::CAR_TRANSMISSION) == 1),
         // slot 1's word, when the file has an opponent's record
         opponent_transmission: get_car_record(data, 1).filter(|c| c.parts.is_some()).map(|_| u32at(f::CARS + f::CAR_STRIDE + f::CAR_TRANSMISSION) == 1),
+        // the original's block holds the record's fields, not the record: [`rpl_car`] reads them (`.FILENAME`,
+        // `.SPECNAME`, `.AISPECNAME`, `.SOUNDNAME`, `.BODYSTYLE`, the needles, the dial words), which is all the
+        // original's playback builds the car from
+        car_record: None,
+        // `SPEEDUNITS`, restored with the block: read when the slot carries the launch's fields (an `.rpl` the port
+        // wrote before them holds 0 there, not a recorded value)
+        speed_units: recorded_car.as_ref().map(|rc| rc.speed_units),
+        // the fifteen Display globals, restored with the block (0x413DB6…0x413DCF): read under the same test (a
+        // launch's file always has the slot's fields; an `.rpl` the port wrote before them holds zeros, and one it
+        // wrote before the Display words, 2026-12-05, reads as layout 1 with the box: what zeros stand for)
+        display: recorded_car.as_ref().map(|_| std::array::from_fn(|k| u32at(DISPLAY_WORDS + 4 * k))),
     };
     let final_tick = u32at(SNAPSHOT_LEN) as u64;
     let stream = data[SNAPSHOT_LEN + 4..].to_vec();
@@ -2228,6 +2506,41 @@ mod tests {
         assert_eq!(ReplayFile::parse(b"not a replay file at all"), None);
     }
 
+    /// A mod car's own record (tag 3) comes back whole, alone or after the other sections; a file
+    /// without it — every file written before the field — still reads, with none.
+    #[test]
+    fn the_player_record_section_round_trips() {
+        let rec: Vec<u8> = (0..nfs_formats::fedata::CAR_RECORD_SIZE).map(|i| (i % 253) as u8).collect();
+        let plain = ReplaySetup { track: "alps".into(), car: "914-6GT".into(), sim: "914-6GT".into(), car_id: 128, ..Default::default() };
+        let fuller = ReplaySetup { race_type: Some(0), fegame_type: Some(0), camera: Some(vec![1, 2]), transmission: Some(true), mission: Some([1; 12]), ..plain.clone() };
+        for s in [plain.clone(), fuller] {
+            let without = ReplayFile { setup: s.clone(), final_tick: 9, stream: vec![3, 4] };
+            assert_eq!(ReplayFile::parse(&without.write()), Some(without.clone()));
+            let with = ReplayFile { setup: ReplaySetup { car_record: Some(rec.clone()), ..s }, final_tick: 9, stream: vec![3, 4] };
+            let d = with.write();
+            assert_eq!(ReplayFile::parse(&d), Some(with));
+            assert_eq!(ReplayFile::parse(&d[..d.len() - 1]), None, "a cut record is not a replay");
+        }
+        // the block's `SPEEDUNITS` (tag 4), alone and after the record
+        for s in [ReplaySetup { speed_units: Some(1), ..plain.clone() }, ReplaySetup { speed_units: Some(0), car_record: Some(rec.clone()), ..plain.clone() }] {
+            let f = ReplayFile { setup: s, final_tick: 9, stream: vec![3, 4] };
+            let d = f.write();
+            assert_eq!(ReplayFile::parse(&d), Some(f));
+            assert_eq!(ReplayFile::parse(&d[..d.len() - 1]), None, "a cut word is not a replay");
+        }
+        // the block's Display globals (tag 5), alone and after `SPEEDUNITS`
+        let disp: [u32; DISPLAY_COUNT] = std::array::from_fn(|k| k as u32 * 3 + 1);
+        for s in [ReplaySetup { display: Some(disp), ..plain.clone() }, ReplaySetup { speed_units: Some(1), display: Some(disp), ..plain.clone() }] {
+            let f = ReplayFile { setup: s, final_tick: 9, stream: vec![3, 4] };
+            let d = f.write();
+            assert_eq!(ReplayFile::parse(&d), Some(f));
+            assert_eq!(ReplayFile::parse(&d[..d.len() - 1]), None, "a cut word is not a replay");
+        }
+        // the plain setup without a record writes no trailing section at all, as before the field
+        let f = ReplayFile { setup: plain, final_tick: 9, stream: vec![3, 4] };
+        assert_eq!(*f.write().last().unwrap(), 0, "ends with the network flag");
+    }
+
     #[test]
     fn the_launch_block_words_round_trip_and_an_old_file_reads_none() {
         let mut setup = ReplaySetup { track: "coastal".into(), car: "993".into(), sim: "993".into(), car_id: 154, paint: [1, 2, 3], laps: 3, opponents: 5, traffic: 2, ..Default::default() };
@@ -2575,5 +2888,53 @@ mod tests {
         assert_eq!((text(1, 0x228), text(1, 0x268)), (b"911".to_vec(), b"911sim".to_vec()));
         // an original `.rpl` names the car for the loader when its `.TYPE` is no catalogue id
         assert_eq!(parse_original_rpl(&f).unwrap().0.file_car, Some(("993".to_string(), "993cabrio36".to_string())));
+    }
+
+    /// An add-on car under a donor's id: the `.rpl` carries the car's own slot fields (0x4EEDA0) and dial words
+    /// (0x4EB710), and reading them back over the donor's record gives the recorded car, as the original's playback
+    /// builds it from the restored block alone.
+    #[test]
+    fn an_rpl_carries_the_race_cars_own_fields_over_its_donors_id() {
+        use nfs_formats::fedata::{parse_car_catalog, DialSpec, CAR_RECORD_SIZE};
+        let blank = || parse_car_catalog(&[0u8; CAR_RECORD_SIZE]).unwrap().pop().unwrap();
+        let dial = |s: i16| DialSpec { style: s, total_units: 10 * s, needle_style: s + 1, start_deg: -s, deg_per_unit_x1000: 100 * s, needle_pivot: s + 2 };
+        let mut modcar = blank();
+        modcar.id = 128;
+        (modcar.model, modcar.sim, modcar.sim_family, modcar.sound_set) = ("914-6GT".into(), "914-6GT".into(), "914GT".into(), "sd914".into());
+        modcar.variant = 3;
+        modcar.dash = [-0.37, 0.09, -0.34, 0.08];
+        (modcar.dial_kmh, modcar.dial_mph, modcar.dial_tach) = (dial(4), dial(5), dial(6));
+        let setup = ReplaySetup { track: "alps".into(), car: "914-6GT".into(), sim: "914-6GT".into(), car_id: 128, ..Default::default() };
+        let mut donor = blank();
+        donor.id = 128;
+        (donor.model, donor.sim, donor.sim_family, donor.sound_set) = ("914_6".into(), "914-6".into(), "914".into(), "sd3a".into());
+        (donor.dial_kmh, donor.dial_mph, donor.dial_tach) = (dial(1), dial(2), dial(3));
+        for mph in [false, true] {
+            let rc = RplCar::from_record(&modcar, mph);
+            let f = original_rpl_car(&setup, 9, &[1], Ramp::default(), 1, &|_| None, Some(&rc));
+            let back = rpl_car(&f).expect("the slot's fields read back");
+            assert_eq!(back, rc);
+            let mut got = donor.clone();
+            back.apply(&mut got);
+            assert_eq!((got.model.as_str(), got.sim.as_str(), got.sim_family.as_str(), got.sound_set.as_str()), ("914-6GT", "914-6GT", "914GT", "sd914"));
+            assert_eq!((got.variant, got.dash), (3, modcar.dash));
+            assert_eq!(got.dial_tach, modcar.dial_tach, "the tach group, its needle style and pivot included");
+            let (g, m) = if mph { (got.dial_mph, modcar.dial_mph) } else { (got.dial_kmh, modcar.dial_kmh) };
+            assert_eq!((g.style, g.total_units, g.start_deg, g.deg_per_unit_x1000), (m.style, m.total_units, m.start_deg, m.deg_per_unit_x1000));
+            // `SPEEDUNITS` comes back with the block (0x413DB6…0x413DCF): the playback's HUD units are the recording's
+            assert_eq!(parse_original_rpl(&f).map(|(s, _, _)| s.speed_units), Some(Some(u32::from(mph))));
+            // the Display globals come back with it (0x657DB8…0x657DF0): layout 3, the box off; `SPEEDUNITS` is the car's
+            let mut disp = [0u32; DISPLAY_COUNT];
+            (disp[DISPLAY_SCREENLAYOUT], disp[DISPLAY_TRANSLUCENCY], disp[8], disp[14]) = (2, 1, 3, 1);
+            let f = original_rpl_car(&ReplaySetup { display: Some(disp), ..setup.clone() }, 9, &[1], Ramp::default(), 1, &|_| None, Some(&rc));
+            assert_eq!((bytes::read_u32(&f, 0x657DB8 - 0x6573E8), bytes::read_u32(&f, 0x657DE4 - 0x6573E8)), (2, 1), "SCREENLAYOUT / TRANSLUCENCY at their block offsets");
+            disp[DISPLAY_SPEEDUNITS] = u32::from(mph);
+            assert_eq!(parse_original_rpl(&f).map(|(s, _, _)| s.display), Some(Some(disp)));
+        }
+        // a file without the fields (the port's before them): only `.FILENAME` / `.SPECNAME` stand, and no units
+        let old = original_rpl(&setup, 9, &[1], Ramp::default(), 1);
+        assert_eq!(rpl_car(&old), None);
+        assert_eq!(parse_original_rpl(&old).map(|(s, _, _)| s.speed_units), Some(None));
+        assert_eq!(parse_original_rpl(&old).map(|(s, _, _)| s.display), Some(None), "nor Display globals");
     }
 }

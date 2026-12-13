@@ -41,14 +41,17 @@ impl App {
         }
     }
 
-    /// `accountlogin`'s tick, 0x510457: the link is in (`0xC6 0xE`) after SIGNON — `serverlist` opens.
+    /// `accountlogin`'s tick, 0x510457: the link is in (`0xC6 0xE`) after SIGNON — `serverlist` opens with
+    /// **0x4D2100("serverlist", −1, 1)** (0x510446…0x51045C): `accountlogin` is a layer over the main menu, which the open closes,
+    /// and `serverlist` comes in on the layer under it, recorded — so its back (0x50B4C0) returns to the main menu (seen live,
+    /// REFERENCE-2026-12-08-LOBBY-ORIG: the entry server's idle kick left the original on the main menu under 830).
     pub(crate) fn signon_tick(&mut self) {
         if !self.net.signon_latch || !self.fe.layout_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("accountlogin")) {
             return;
         }
         if self.net.session.as_ref().is_some_and(|n| n.is_internet() && n.established()) {
             self.net.signon_latch = false;
-            self.fe_open("serverlist", 0, true);
+            self.fe_open("serverlist", -1, true);
         }
     }
 
@@ -93,10 +96,12 @@ impl App {
         }
     }
 
-    /// The game-name dialog's answer on `udpip` (0x509A00): `0xB4` with id 0, then `creategame` opens at once.
-    pub(crate) fn lobby_create(&mut self, name: &str) {
-        let positional = u8::from(self.net.session.as_ref().is_none_or(|n| n.positional));
-        if self.net.session.as_mut().is_some_and(|n| n.create_game(name, positional)) {
+    /// The game-name dialog's answer on `udpip` (0x509A00, the name already in `Comms.GameName`): 0x509B00's descriptor, kept as the
+    /// run's copy 0x699E20 (0x509A1E, before any test of the session), then `0xB4` with id 0 (0x48DCB0) and `creategame` opens at once.
+    pub(crate) fn lobby_create(&mut self) {
+        let desc = self.own_descriptor();
+        self.net.desc_sent = Some(desc.clone());
+        if self.net.session.as_mut().is_some_and(|n| n.create_game(&desc)) {
             self.fe_open("creategame", 0, true);
         }
     }

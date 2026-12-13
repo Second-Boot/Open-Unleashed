@@ -100,7 +100,8 @@ pub struct Internet {
     pub target: Option<SocketAddr>,
     /// `net+0xC6`: a game request (CREATE / JOIN) is pending over the link, which stays up when the answer is a refusal (`lobby.md` §7)
     pub pending_game: bool,
-    /// the descriptor last sent for the game we created (what `set_descriptor` compares with)
+    /// the descriptor this link last sent for the room we are in (CREATE's, or a host's update); what decides a send is the
+    /// run's copy 0x699E20 ([`NetPlay::host_descriptor`]), not this
     pub desc: Option<GameDesc>,
     /// selected rows of the two lists
     pub sel_server: usize,
@@ -188,25 +189,17 @@ impl NetPlay {
         let Some(i) = self.inet.as_mut() else { return false };
         match m.first().copied() {
             Some(0xB2) => {
-                // 0x48F799: `net+0xDC = id`, `net+0xE5 = 0`, the games list freed
+                // 0x48F799…0x48F82A, the whole handler: the room's name to `net+0x38`, `net+0xE5 = 0`, `net+0xDC = id`, then every
+                // entry of the games list `net+0x25C` freed. Nothing else: the room's player list `net+0x260` is left alone — on a
+                // return to the lobby (`0xB2 (−2, "")`) it is already empty, because the server's 0x48BDA0 sent the room's
+                // `0xB1 (leaver)` (0x48BE05, target 0 = every record of the room's list `room+0xA8`, which `room+0x68` points at,
+                // 0x48B9CB) while the leaver was still on that list (it is unlinked only at 0x48BE37), then `0xB1` for every
+                // remaining player (0x48BE8D) and only then the `0xB2 (−2)` (0x48BEB2) — and 0x48F46F drops each named record.
                 let id = nfs_net::msg::Message::parse(m).map_or(-1, |h| h.value);
                 i.lists.apply(m);
                 self.in_race = 0;
-                if id >= 0 {
-                    self.id = id.min(255) as u8;
-                    self.room.me = id;
-                } else {
-                    // **APPROXIMATION** (direction: 0x48BDA0's `0xB1 (id)` "to the room" — whether the leaver itself hears it is
-                    // unread, `lobby.md` §7.6): the server tells the leaver `0xB1` for every *remaining* player and `0xB2 (−2)`, so the
-                    // leaver's own row of the room would stay in the list (`net+0x260`) beside the lobby members' `0xB0`s that follow;
-                    // it is dropped here, as `back_to_lobby` does for the player's own `0xBA`.
-                    let old = self.room.me;
-                    if old >= 0 {
-                        self.room.players.retain(|p| p.id != old);
-                    }
-                    self.id = u8::MAX;
-                    self.room.me = -1;
-                }
+                self.room.me = id;
+                self.id = if id >= 0 { id.min(255) as u8 } else { u8::MAX };
                 tracing::info!(target: "netplay", id, "lobby: 0xB2 (your id in the room)");
                 self.dirty = true;
                 true
@@ -249,19 +242,21 @@ impl NetPlay {
     }
 
     /// **CREATE** — `0xB4` with id 0 and the descriptor, `net+0xC6 = 1` (0x48DEFF, 0x48DF5A). Needs the link up and no id (a lobby member).
-    pub fn create_game(&mut self, name: &str, positional: u8) -> bool {
+    /// `desc` is 0x509B00's, from this machine's accessors (`App::own_descriptor`): 0x509A00 builds it, copies it to 0x699E20 (the
+    /// caller keeps that copy, `Network::desc_sent`) and hands it to 0x48DCB0 — so the CREATE already carries the mode, laps,
+    /// direction and track.
+    pub fn create_game(&mut self, desc: &GameDesc) -> bool {
         if !self.established() || self.room.me >= 0 {
             return false;
         }
-        let desc = GameDesc { name: name.to_string(), version: game_version(), positional, laps: 0, direction: 0, track: 0, limit: nfs_net::room::MAX_PLAYERS as u32 };
         let m = desc.message(0, 0);
         let Some(i) = self.inet.as_mut() else { return false };
         i.pending_game = true;
-        i.desc = Some(desc);
+        i.desc = Some(desc.clone());
         if let Err(e) = self.net.send_game(&m) {
             tracing::warn!(error = %e, "CREATE not sent");
         }
-        tracing::info!(target: "netplay", name, "lobby: CREATE (0xB4 id 0)");
+        tracing::info!(target: "netplay", name = %desc.name, "lobby: CREATE (0xB4 id 0)");
         true
     }
 
@@ -280,19 +275,37 @@ impl NetPlay {
         Ok(true)
     }
 
-    /// A descriptor change of the game we created (7.2): `0xB4` id 0 again, now with an id in the room. Sent only when it differs from the
-    /// last one sent.
-    pub(super) fn update_description(&mut self, positional: u8, laps: u8, direction: u16, track: u16) {
-        let Some(i) = self.inet.as_mut() else { return };
-        let Some(old) = i.desc.clone() else { return };
-        let new = GameDesc { positional, laps, direction, track, ..old.clone() };
-        if new == old {
-            return;
+    /// **0x509A70**, the host's descriptor check, which the front end's frame 0x4D2B80 runs on every tick (0x4D2B9B): with the link up
+    /// (`net+8`, `+0xBF == 0`, `+0xBE`), an id in a room (`+0xDC ≥ 0`, 0x509A94) and 0x48CAA0 naming this machine the room's first
+    /// record — the creator, or a player the room passed to (a host migration, `lobby.md` §14) —, 0x509B00 builds `desc` from the
+    /// machine's own accessors (`Comms.GameName`'s text, `Comms.Positional`, `Track1.Laps` / `.Direction` / `.Track`) into 0x699DE8,
+    /// 0x509C30 compares it with **0x699E20**, the copy last created or sent, and on a difference 0x48DCB0 sends it (in a room:
+    /// 0x48DE0B, `0xB4` id 0, which the server takes as the game's new descriptor whoever in the room sends it, 0x4913B1's in-game
+    /// arm) and the copy becomes it (0x509ADD…0x509AEE). Answers whether the copy changed.
+    ///
+    /// **`sent` is 0x699E20, one copy for the whole run**: a `.bss` global (zero at start) whose only writers are 0x509A00 (every
+    /// create's build, 0x509A1E) and this function (its three references are 0x509A17, 0x509AB2, 0x509AEA), never cleared when a
+    /// room or a link ends — so the caller keeps it (`Network::desc_sent`), not the session. A machine whose own descriptor equals
+    /// the one it last created or sent (an earlier room of the run under the same `Comms.GameName` and choices) sends nothing when a
+    /// room passes to it, and the server keeps listing that room under the old host's name and choices until one of them changes.
+    /// 0x509C30 compares the name (`strcmp`), the bytes `+0x20…+0x23` (mode `+0x21`, laps `+0x22`), the words `+0x24` / `+0x26`
+    /// (direction, track) and the dwords `+0x28` / `+0x2C` (zero, 0x509B00 leaves them), not the limit `+0x30`: [`GameDesc`]'s
+    /// equality is that (its `version` and `limit` are the run's constants). On a LAN host the check runs and keeps the same copy;
+    /// there 0x48DCB0's in-game arm changes the session's own description, which the port's `'d'` answers from
+    /// [`Self::set_descriptor`] directly.
+    pub fn host_descriptor(&mut self, desc: &GameDesc, sent: &mut Option<GameDesc>) -> bool {
+        if !self.established() || self.room.me < 0 || !self.has_authority() || sent.as_ref() == Some(desc) {
+            return false;
         }
-        i.desc = Some(new.clone());
-        if self.room.me >= 0 && let Err(e) = self.net.send_game(&new.message(0, 0)) {
-            tracing::debug!(error = %e, "description not sent");
+        *sent = Some(desc.clone());
+        if let Some(i) = self.inet.as_mut() {
+            i.desc = Some(desc.clone());
+            if let Err(e) = self.net.send_game(&desc.message(0, 0)) {
+                tracing::debug!(error = %e, "description not sent");
+            }
+            tracing::info!(target: "netplay", name = %desc.name, "lobby: the room's descriptor (0x509A70 -> 0x48DCB0, 0xB4 id 0)");
         }
+        true
     }
 
     /// **Back to the lobby** — `0xBA` (0x48D97B / 0x48E778) when a game is pending or joined; the link stays. The id goes back below zero

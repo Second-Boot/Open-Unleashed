@@ -14,8 +14,9 @@
 //!   Linux, IOKit `ForceFeedback.framework` on macOS. **Not tested on a device** (no wheel was
 //!   available).
 //!
-//! Trigger rumble (`SDL_RumbleGamepadTriggers`) is not driven: none of the original's four effects
-//! is a trigger effect, and no producer has anything that would map onto one.
+//! Trigger rumble (`SDL_RumbleGamepadTriggers`, the Xbox One / Series impulse triggers) is driven only for
+//! ENHANCEMENT E54 (road rumble on the triggers): none of the original's four effects is a trigger effect, so with the
+//! switch off the rumbler never calls it ([`Rumbler::set_triggers_enabled`]).
 
 use sdl3_sys::haptic::*;
 
@@ -33,12 +34,26 @@ pub enum Motor {
 pub(crate) trait RumbleSink {
     /// `low` / `high` = the strong / weak motors, 0…65535, for `ms`; false when SDL refused it.
     fn rumble(&mut self, low: u16, high: u16, ms: u32) -> bool;
+    /// `SDL_RumbleGamepadTriggers`: `left` / `right` = the impulse triggers, 0…65535, for `ms`; false when the pad has none
+    /// or SDL refused it.
+    fn rumble_triggers(&mut self, _left: u16, _right: u16, _ms: u32) -> bool {
+        false
+    }
 }
 
 impl RumbleSink for crate::gamepad::Devices {
     fn rumble(&mut self, low: u16, high: u16, ms: u32) -> bool {
         crate::gamepad::Devices::rumble(self, low, high, ms)
     }
+    fn rumble_triggers(&mut self, left: u16, right: u16, ms: u32) -> bool {
+        crate::gamepad::Devices::rumble_triggers(self, left, right, ms)
+    }
+}
+
+/// A level unchanged since the call sent at `sent` is sent again once half a sustained call has run ([`SUSTAIN_MS`]), before
+/// SDL stops the motors by itself.
+fn renew_due(now: std::time::Instant, sent: std::time::Instant) -> bool {
+    now.saturating_duration_since(sent).as_millis() >= u128::from(SUSTAIN_MS / 2)
 }
 
 /// The rumble state: both sustained levels and the pulse in flight (on both motors). SDL's rumble call sets both
@@ -59,12 +74,20 @@ impl RumbleSink for crate::gamepad::Devices {
 pub struct Rumbler {
     strong: f32,
     weak: f32,
-    /// (end, level) of a pulse in flight
-    pulse: Option<(std::time::Instant, f32)>,
+    /// (end, strong level, weak level) of a pulse in flight
+    pulse: Option<(std::time::Instant, f32, f32)>,
     /// (low, high, when) of the last call sent
     sent: Option<(u16, u16, std::time::Instant)>,
     /// when a refused call may be tried again
     retry_at: Option<std::time::Instant>,
+    /// ENHANCEMENT E54: whether the trigger motors are driven at all (off: no call, ever)
+    triggers_enabled: bool,
+    /// the sustained trigger level (both triggers), 0…1
+    trigger: f32,
+    /// (level sent, when) of the last trigger call
+    trigger_sent: Option<(u16, std::time::Instant)>,
+    /// when a refused trigger call (a pad without trigger motors) may be tried again
+    trigger_retry_at: Option<std::time::Instant>,
 }
 
 /// How long one sustained call runs before SDL stops the motors by itself (SDL caps a call at
@@ -97,22 +120,20 @@ impl Rumbler {
     /// Send the combined state if it is due. `urgent`: a pulse or a stop the caller asked for.
     fn apply_at(&mut self, pads: &mut impl RumbleSink, now: std::time::Instant, urgent: bool) {
         let mut pulse_ended = false;
-        let pulse = match self.pulse {
-            Some((end, level)) if end > now => level,
+        let (pulse_strong, pulse_weak) = match self.pulse {
+            Some((end, strong, weak)) if end > now => (strong, weak),
             Some(_) => {
                 self.pulse = None;
                 pulse_ended = true;
-                0.0
+                (0.0, 0.0)
             }
-            None => 0.0,
+            None => (0.0, 0.0),
         };
-        // a pulse drives both motors (PAD-FF, D24 A2): over the engine's buzz on the weak motor a
-        // strong-only pulse was hardly felt
-        let (low, high) = (quantise(self.strong.max(pulse)), quantise(self.weak.max(pulse)));
-        let renew = |t: std::time::Instant| now.saturating_duration_since(t).as_millis() >= u128::from(SUSTAIN_MS / 2);
+        // a pulse drives both motors (PAD-FF, D24 A2), each at its own level (ISS8-PAD2: the contact's side)
+        let (low, high) = (quantise(self.strong.max(pulse_strong)), quantise(self.weak.max(pulse_weak)));
         let due = match self.sent {
             None => low != 0 || high != 0,
-            Some((l, h, t)) if l == low && h == high => renew(t),
+            Some((l, h, t)) if l == low && h == high => renew_due(now, t),
             Some((l, h, t)) => {
                 // a motor starting or stopping, a pulse and its end, a stop: at once; a level change
                 // within the rate limit
@@ -125,7 +146,7 @@ impl Rumbler {
         }
         // a lone pulse stops by itself when it ends; with a motor sustained the call runs long
         let ms = match self.pulse {
-            Some((end, _)) if self.weak <= 0.0 && self.strong <= 0.0 => end.saturating_duration_since(now).as_millis().max(1) as u32,
+            Some((end, ..)) if self.weak <= 0.0 && self.strong <= 0.0 => end.saturating_duration_since(now).as_millis().max(1) as u32,
             _ => SUSTAIN_MS,
         };
         tracing::debug!(low, high, ms, urgent, pulse_ended, "rumble call");
@@ -148,6 +169,65 @@ impl Rumbler {
     /// on time; called once a frame (`Gamepads::poll`).
     pub(crate) fn flush(&mut self, pads: &mut impl RumbleSink) {
         self.apply(pads, false);
+        self.apply_triggers_at(pads, std::time::Instant::now(), false);
+    }
+
+    /// ENHANCEMENT E54: whether the impulse triggers are driven. Turned off, they are stopped at once and never called again.
+    pub fn set_triggers_enabled(&mut self, pads: &mut crate::gamepad::Devices, on: bool) {
+        self.set_triggers_enabled_in(pads, on);
+    }
+
+    fn set_triggers_enabled_in(&mut self, pads: &mut impl RumbleSink, on: bool) {
+        if self.triggers_enabled == on {
+            return;
+        }
+        self.triggers_enabled = on;
+        if !on {
+            self.trigger = 0.0;
+            self.apply_triggers_at(pads, std::time::Instant::now(), true);
+        }
+    }
+
+    pub fn triggers_enabled(&self) -> bool {
+        self.triggers_enabled
+    }
+
+    /// ENHANCEMENT E54: the sustained level of both impulse triggers, 0…1 (0 stops them); ignored while the switch is off.
+    pub fn sustain_triggers(&mut self, pads: &mut crate::gamepad::Devices, level: f32) {
+        self.sustain_triggers_at(pads, std::time::Instant::now(), level);
+    }
+
+    fn sustain_triggers_at(&mut self, pads: &mut impl RumbleSink, now: std::time::Instant, level: f32) {
+        if !self.triggers_enabled {
+            return;
+        }
+        self.trigger = level.clamp(0.0, 1.0);
+        self.apply_triggers_at(pads, now, false);
+    }
+
+    /// The trigger motors' own rate limit (PAD-HANG's, [`MIN_INTERVAL`] / [`LEVEL_STEPS`]): a level change goes out at most
+    /// every interval, a trigger starting or stopping at once; a pad that refuses (no trigger motors) is left alone for [`RETRY`].
+    fn apply_triggers_at(&mut self, pads: &mut impl RumbleSink, now: std::time::Instant, urgent: bool) {
+        let level = quantise(self.trigger);
+        let due = match self.trigger_sent {
+            None => level != 0,
+            Some((l, t)) if l == level => renew_due(now, t),
+            Some((l, t)) => urgent || (l == 0) != (level == 0) || now.saturating_duration_since(t) >= MIN_INTERVAL,
+        };
+        if !due || self.trigger_retry_at.is_some_and(|r| now < r && !urgent) {
+            return;
+        }
+        tracing::debug!(level, urgent, "trigger rumble call");
+        if level == 0 {
+            pads.rumble_triggers(0, 0, 0);
+            self.trigger_sent = None;
+            self.trigger_retry_at = None;
+        } else if pads.rumble_triggers(level, level, SUSTAIN_MS) {
+            self.trigger_sent = Some((level, now));
+            self.trigger_retry_at = None;
+        } else {
+            self.trigger_retry_at = Some(now + RETRY);
+        }
     }
 
     /// Set a motor's sustained level, 0…1 (0 stops it).
@@ -164,19 +244,19 @@ impl Rumbler {
         }
     }
 
-    /// A one-shot pulse of both motors at `level` (0…1) for `ms` milliseconds.
-    pub fn pulse(&mut self, pads: &mut crate::gamepad::Devices, level: f32, ms: u32) {
-        if self.start_pulse(std::time::Instant::now(), level, ms) {
+    /// A one-shot pulse of both motors, `strong` / `weak` (0…1 each), for `ms` milliseconds.
+    pub fn pulse(&mut self, pads: &mut crate::gamepad::Devices, strong: f32, weak: f32, ms: u32) {
+        if self.start_pulse(std::time::Instant::now(), strong, weak, ms) {
             self.apply(pads, true);
         }
     }
 
-    fn start_pulse(&mut self, now: std::time::Instant, level: f32, ms: u32) -> bool {
-        let level = level.clamp(0.0, 1.0);
-        if level <= 0.0 {
+    fn start_pulse(&mut self, now: std::time::Instant, strong: f32, weak: f32, ms: u32) -> bool {
+        let (strong, weak) = (strong.clamp(0.0, 1.0), weak.clamp(0.0, 1.0));
+        if strong <= 0.0 && weak <= 0.0 {
             return false;
         }
-        self.pulse = Some((now + std::time::Duration::from_millis(u64::from(ms.max(1))), level));
+        self.pulse = Some((now + std::time::Duration::from_millis(u64::from(ms.max(1))), strong, weak));
         // re-sent even when the pair is the same: the pulse's own duration starts now
         self.sent = None;
         true
@@ -188,6 +268,8 @@ impl Rumbler {
         self.weak = 0.0;
         self.pulse = None;
         self.apply(pads, true);
+        self.trigger = 0.0;
+        self.apply_triggers_at(pads, std::time::Instant::now(), true);
     }
 
     /// Whether a device that can rumble is connected.
@@ -293,8 +375,32 @@ fn gained(v: i32, gain: i32) -> i32 {
 /// The SDL effect for one [`DiCall`] (`None` for a stop). `wheel` is 0x412D5A's class (a
 /// `DIDEVTYPEJOYSTICK_WHEEL`, here `SDL_JOYSTICK_TYPE_WHEEL`): the effects are created with the polar
 /// direction **90°** on a wheel and 0° otherwise (0x411E06…0x411E24); the jolt carries its own.
-pub fn sdl_effect(call: &DiCall, wheel: bool) -> Option<SdlEffect> {
-    let polar = |deg100: i32| SDL_HapticDirection { r#type: SDL_HAPTIC_POLAR, dir: [deg100, 0, 0] };
+///
+/// `single_axis`: the device has **one** force-feedback axis (`SDL_GetNumHapticAxes` = 1 — a wheel
+/// such as a Logitech G29 under DirectInput, where only the steering axis is a `DIDOI_FFACTUATOR`).
+/// The original creates every effect on two axes, X and Y, with `DIEFF_POLAR | DIEFF_OBJECTOFFSETS`
+/// and the direction `{dir·100, 0}` (0x5334E0: descriptor `+0x3C` = 3 from 0x411D20 → `cAxes` 2,
+/// `rgdwAxes` {`DIJOFS_X`, `DIJOFS_Y`}; flags 0x22 at 0x53361B; `rglDirection` 0x69CB88 / 0x69CB8C).
+/// SDL's DirectInput backend creates an effect on as many axes as the device has FF actuators
+/// (`SDL_SYS_ToDIEFFECT`: `cAxes = haptic->naxes`), and DirectInput does not take a polar direction
+/// on a one-axis effect (`DIEFFECT`: the last `rglDirection` element of a polar direction "is
+/// reserved and must be 0" — with one axis that element is the angle itself; SDL forum / bug reports
+/// of `CreateEffect` failing with `DIERR_INVALIDPARAM` for polar effects on one-axis Logitech
+/// wheels) — so on such a wheel every effect failed to create and nothing was felt (ISS12-FFB). On
+/// one axis the effects therefore take SDL's `SDL_HAPTIC_STEERING_AXIS` (one axis, Cartesian under
+/// DirectInput / IOKit; 0x4000 under Linux / HIDAPI, the value polar 9000 maps to there), and the
+/// jolt's polar direction becomes the sign and size of its level: the X component of the unit
+/// vector at `dir` measured from north towards east (`DIEFFECT`), `sin(dir)` — on a wheel `dir` is 90
+/// or 270 (0x412D5A…), i.e. ±1 (**APPROXIMATION**, host API, PORT-DEVIATION D24: the original's
+/// two-axis effect projected onto the one axis the device drives).
+pub fn sdl_effect(call: &DiCall, wheel: bool, single_axis: bool) -> Option<SdlEffect> {
+    let polar = |deg100: i32| {
+        if single_axis {
+            SDL_HapticDirection { r#type: SDL_HAPTIC_STEERING_AXIS, dir: [0, 0, 0] }
+        } else {
+            SDL_HapticDirection { r#type: SDL_HAPTIC_POLAR, dir: [deg100, 0, 0] }
+        }
+    };
     let created = polar(if wheel { 9000 } else { 0 });
     Some(match *call {
         DiCall::Stop(_) => return None,
@@ -326,11 +432,14 @@ pub fn sdl_effect(call: &DiCall, wheel: bool) -> Option<SdlEffect> {
             // 0x533910 clamps the duration to 1 500 000 µs; the fade time `dur − mag` (0x412DE2) can be
             // negative, a huge DWORD to DirectInput — 0 here (APPROXIMATION, host API, PORT-DEVIATION D24: SDL's field is unsigned)
             let dur = duration_us.clamp(0, 1_500_000);
+            let level = gained(magnitude, gain);
+            // one axis: the polar direction as the level's sign and size (see above)
+            let level = if single_axis { on_axis_x(level, direction) } else { level };
             SdlEffect::Constant(SDL_HapticConstant {
                 r#type: SDL_HAPTIC_CONSTANT,
                 direction: polar(direction.rem_euclid(360) * 100),
                 length: ms(dur).max(1),
-                level: sdl_level(gained(magnitude, gain)),
+                level: sdl_level(level),
                 attack_length: ms16(attack_time),
                 attack_level: sdl_level(gained(attack_level, gain).clamp(0, 10000)) as u16,
                 fade_length: ms16(fade_time),
@@ -339,6 +448,16 @@ pub fn sdl_effect(call: &DiCall, wheel: bool) -> Option<SdlEffect> {
             })
         }
     })
+}
+
+/// A level along the polar direction `deg` (degrees from north, clockwise, `DIEFFECT`) projected onto
+/// the X axis: `level · sin(deg)`, rounded to the nearest; exactly ±level at 90° / 270°.
+fn on_axis_x(level: i32, deg: i32) -> i32 {
+    match deg.rem_euclid(360) {
+        90 => level,
+        270 => -level,
+        d => (level as f64 * (d as f64).to_radians().sin()).round() as i32,
+    }
 }
 
 /// `SDL_GetHapticFeatures` bits (`SDL_haptic.h`; written out because sdl3-sys 0.7's
@@ -367,6 +486,8 @@ pub struct HapticWheel {
     pub(crate) features: u32,
     /// `SDL_JOYSTICK_TYPE_WHEEL` (0x412D5A's class)
     pub(crate) wheel: bool,
+    /// `SDL_GetNumHapticAxes`: the force-feedback axes SDL found ([`sdl_effect`]'s `single_axis` when 1)
+    pub(crate) axes: i32,
     effects: [Option<(SDL_HapticEffectID, SdlEffect)>; 4],
     running: [bool; 4],
     failed: [bool; 4],
@@ -377,7 +498,8 @@ impl HapticWheel {
     /// `haptic` is a device `SDL_OpenHapticFromJoystick` returned; it is closed on drop.
     pub(crate) unsafe fn new(haptic: *mut SDL_Haptic, wheel: bool) -> Self {
         let features = unsafe { SDL_GetHapticFeatures(haptic) };
-        Self { haptic, features, wheel, effects: [None; 4], running: [false; 4], failed: [false; 4] }
+        let axes = unsafe { SDL_GetNumHapticAxes(haptic) };
+        Self { haptic, features, wheel, axes, effects: [None; 4], running: [false; 4], failed: [false; 4] }
     }
 
     /// 0x5333A0 at session start: `DIPROP_FFGAIN` = `FF.TotalVolume`·100 — SDL's device gain 0…100
@@ -400,7 +522,7 @@ impl HapticWheel {
         if self.features & slot_feature(slot) == 0 || self.failed[i] {
             return;
         }
-        let Some(eff) = sdl_effect(call, self.wheel) else {
+        let Some(eff) = sdl_effect(call, self.wheel, self.axes == 1) else {
             if let (Some((id, _)), true) = (self.effects[i], self.running[i]) {
                 unsafe { SDL_StopHapticEffect(self.haptic, id) };
             }
@@ -463,13 +585,19 @@ mod tests {
     #[derive(Default)]
     struct Rec {
         calls: Vec<(u16, u16, u32)>,
+        trigger_calls: Vec<(u16, u16, u32)>,
         refuse: bool,
+        refuse_triggers: bool,
     }
 
     impl RumbleSink for Rec {
         fn rumble(&mut self, low: u16, high: u16, ms: u32) -> bool {
             self.calls.push((low, high, ms));
             !self.refuse
+        }
+        fn rumble_triggers(&mut self, left: u16, right: u16, ms: u32) -> bool {
+            self.trigger_calls.push((left, right, ms));
+            !self.refuse_triggers
         }
     }
 
@@ -524,7 +652,7 @@ mod tests {
         sustain_at(&mut r, &mut s, t0, Motor::Weak, 0.5);
         sustain_at(&mut r, &mut s, t0 + Duration::from_millis(10), Motor::Strong, 0.4);
         assert_eq!(s.calls.last(), Some(&(quantise(0.4), quantise(0.5), SUSTAIN_MS)), "a motor starting");
-        assert!(r.start_pulse(t0 + Duration::from_millis(20), 1.0, 300));
+        assert!(r.start_pulse(t0 + Duration::from_millis(20), 1.0, 1.0, 300));
         r.apply_at(&mut s, t0 + Duration::from_millis(20), true);
         assert_eq!(s.calls.last(), Some(&(u16::MAX, u16::MAX, SUSTAIN_MS)), "the pulse, on both motors");
         // its end drops both motors back at once
@@ -540,9 +668,54 @@ mod tests {
         r.apply_at(&mut s, t0 + Duration::from_millis(400), false);
         assert_eq!(s.calls.len(), n, "nothing more to send");
         // a lone pulse carries its own duration
-        assert!(r.start_pulse(t0 + Duration::from_millis(500), 0.5, 200));
+        assert!(r.start_pulse(t0 + Duration::from_millis(500), 0.5, 0.5, 200));
         r.apply_at(&mut s, t0 + Duration::from_millis(500), true);
         assert_eq!(s.calls.last(), Some(&(quantise(0.5), quantise(0.5), 200)));
+    }
+
+    /// ISS8-PAD2: a pulse carries one level per motor.
+    #[test]
+    fn a_pulse_has_a_level_per_motor() {
+        let (mut r, mut s) = (Rumbler::default(), Rec::default());
+        let t0 = Instant::now();
+        assert!(r.start_pulse(t0, 0.25, 0.125, 150));
+        r.apply_at(&mut s, t0, true);
+        assert_eq!(s.calls.last(), Some(&(quantise(0.25), quantise(0.125), 150)));
+        assert!(!r.start_pulse(t0, 0.0, 0.0, 150), "a pulse of nothing is none");
+    }
+
+    /// ENHANCEMENT E54: with the switch off the triggers are never called; on, a level change is rate limited, a start and
+    /// a stop go out at once, a pad without trigger motors is left alone for the back-off, and turning the switch off stops them.
+    #[test]
+    fn the_triggers_are_off_by_default_rate_limited_and_stopped() {
+        let (mut r, mut s) = (Rumbler::default(), Rec::default());
+        let t0 = Instant::now();
+        r.sustain_triggers_at(&mut s, t0, 0.5);
+        assert!(s.trigger_calls.is_empty(), "off: no trigger call at all");
+        r.set_triggers_enabled_in(&mut s, true);
+        for i in 0..64u64 {
+            r.sustain_triggers_at(&mut s, t0 + Duration::from_micros(31_250 * i), 0.1 + 0.8 * (i as f32 / 64.0));
+        }
+        assert!(s.trigger_calls.len() <= 2_000 / MIN_INTERVAL.as_millis() as usize + 1, "{} trigger calls in two seconds", s.trigger_calls.len());
+        assert!(s.trigger_calls.len() >= 5);
+        assert_eq!(s.trigger_calls[0], (quantise(0.1), quantise(0.1), SUSTAIN_MS), "both triggers, at once");
+        assert!(s.calls.is_empty(), "the motors are not touched");
+        r.sustain_triggers_at(&mut s, t0 + Duration::from_millis(2_001), 0.0);
+        assert_eq!(s.trigger_calls.last(), Some(&(0, 0, 0)), "a stop is at once");
+        let n = s.trigger_calls.len();
+        r.sustain_triggers_at(&mut s, t0 + Duration::from_millis(2_002), 0.0);
+        assert_eq!(s.trigger_calls.len(), n, "nothing more to stop");
+        // switching off while they run stops them
+        r.sustain_triggers_at(&mut s, t0 + Duration::from_millis(2_100), 0.4);
+        r.set_triggers_enabled_in(&mut s, false);
+        assert_eq!(s.trigger_calls.last(), Some(&(0, 0, 0)));
+        // a pad without trigger motors: one refused call, then the back-off
+        let (mut r, mut s) = (Rumbler::default(), Rec { refuse_triggers: true, ..Default::default() });
+        r.set_triggers_enabled_in(&mut s, true);
+        for i in 0..64u64 {
+            r.sustain_triggers_at(&mut s, t0 + Duration::from_millis(31 * i), 0.5);
+        }
+        assert_eq!(s.trigger_calls.len(), 1);
     }
 
     /// A refused call is not retried every tick.
@@ -587,22 +760,45 @@ mod tests {
     fn the_effects_carry_the_originals_arguments() {
         let jolt_with = |fade_time| DiCall::Constant { magnitude: 8000, duration_us: 300_000, direction: 270, attack_level: 8000, attack_time: 150_000, fade_level: 8000, fade_time, gain: 50 };
         let jolt = jolt_with(292_000);
-        let Some(SdlEffect::Constant(c)) = sdl_effect(&jolt, true) else { panic!() };
+        let Some(SdlEffect::Constant(c)) = sdl_effect(&jolt, true, false) else { panic!() };
         assert_eq!((c.direction.r#type, c.direction.dir[0]), (SDL_HAPTIC_POLAR, 27000));
         assert_eq!((c.length, c.attack_length, c.fade_length), (300, 150, 292));
         assert_eq!(c.level, sdl_level(4000));
         // the landing jolt's negative fade time
         let land = jolt_with(-9500);
-        let Some(SdlEffect::Constant(c)) = sdl_effect(&land, false) else { panic!() };
+        let Some(SdlEffect::Constant(c)) = sdl_effect(&land, false, false) else { panic!() };
         assert_eq!(c.fade_length, 0);
         let road = DiCall::Periodic { slot: DiSlot::Square, magnitude: 5000, period_us: 166_667, gain: 100 };
-        let Some(SdlEffect::Periodic(p)) = sdl_effect(&road, true) else { panic!() };
+        let Some(SdlEffect::Periodic(p)) = sdl_effect(&road, true, false) else { panic!() };
         assert_eq!((p.r#type, p.period, p.magnitude, p.length), (SDL_HAPTIC_SQUARE, 167, sdl_level(5000), SDL_HAPTIC_INFINITY));
         assert_eq!(p.direction.dir[0], 9000, "a wheel's effects are created at 90°");
         let spring = DiCall::Spring { x: (300, 6000), y: (0, 0), gain: 100 };
-        let Some(SdlEffect::Condition(s)) = sdl_effect(&spring, true) else { panic!() };
+        let Some(SdlEffect::Condition(s)) = sdl_effect(&spring, true, false) else { panic!() };
         assert_eq!((s.center[0], s.right_coeff[0], s.left_coeff[0], s.right_sat[0]), (sdl_level(300), sdl_level(6000), sdl_level(6000), sdl_saturation(6000)));
         assert_eq!((s.center[1], s.right_coeff[1]), (0, 0));
-        assert!(sdl_effect(&DiCall::Stop(DiSlot::Sine), true).is_none());
+        assert!(sdl_effect(&DiCall::Stop(DiSlot::Sine), true, false).is_none());
+    }
+
+    /// ISS12-FFB: on a one-axis device (a G29 under DirectInput) no effect carries a polar direction,
+    /// which DirectInput refuses on one axis, and the jolt's direction is the sign of its level
+    /// (90° = +X, 270° = −X).
+    #[test]
+    fn a_one_axis_wheel_gets_steering_axis_effects() {
+        let jolt = |direction| DiCall::Constant { magnitude: 8000, duration_us: 300_000, direction, attack_level: 8000, attack_time: 150_000, fade_level: 8000, fade_time: 292_000, gain: 50 };
+        let Some(SdlEffect::Constant(c)) = sdl_effect(&jolt(90), true, true) else { panic!() };
+        assert_eq!((c.direction.r#type, c.level), (SDL_HAPTIC_STEERING_AXIS, sdl_level(4000)));
+        let Some(SdlEffect::Constant(c)) = sdl_effect(&jolt(270), true, true) else { panic!() };
+        assert_eq!((c.direction.r#type, c.level), (SDL_HAPTIC_STEERING_AXIS, sdl_level(-4000)));
+        assert_eq!(c.attack_level, sdl_level(4000) as u16, "the envelope levels stay magnitudes");
+        let road = DiCall::Periodic { slot: DiSlot::Square, magnitude: 5000, period_us: 166_667, gain: 100 };
+        let Some(SdlEffect::Periodic(p)) = sdl_effect(&road, true, true) else { panic!() };
+        assert_eq!((p.direction.r#type, p.magnitude), (SDL_HAPTIC_STEERING_AXIS, sdl_level(5000)));
+        let spring = DiCall::Spring { x: (300, 6000), y: (0, 0), gain: 100 };
+        let Some(SdlEffect::Condition(s)) = sdl_effect(&spring, true, true) else { panic!() };
+        assert_eq!((s.direction.r#type, s.center[0], s.right_coeff[0]), (SDL_HAPTIC_STEERING_AXIS, sdl_level(300), sdl_level(6000)));
+        assert_eq!((on_axis_x(1000, 0), on_axis_x(1000, 30), on_axis_x(1000, 330)), (0, 500, -500));
+        // two or more axes: unchanged, the original's polar direction
+        let Some(SdlEffect::Constant(c)) = sdl_effect(&jolt(270), true, false) else { panic!() };
+        assert_eq!((c.direction.r#type, c.direction.dir[0], c.level), (SDL_HAPTIC_POLAR, 27000, sdl_level(4000)));
     }
 }

@@ -170,8 +170,13 @@ impl CsmFrame {
 
     /// TEST GLUE (E9-FOLVAR, `gpu/folvar.rs`): in a sun frame, the cascades' ends (view depth), the direction toward the shadow's
     /// light and how many near cascades have a cars-only layer; `None` in any other mode
+    /// (ENHANCEMENT E50, E50-PERF: and in a moon frame: the lean cuts are the mode's common receiver code, `csm_split` /
+    /// `csm_share` and the car / probe / projector / decal blocks; the moon's own parts are a car receiver's or run on the track
+    /// receiver's `bright`, which the cuts keep, and a moon frame has no cars-only layers)
     pub(super) fn lean_view(&self) -> Option<(Vec<f32>, Vec3, usize)> {
-        matches!(self.mode, ShadowMode::Sun { .. }).then(|| (self.cascades.iter().map(|c| c.split).collect(), -self.dir, if matches!(self.car_layers, CarLayers::Extra { .. }) { self.car_cascades } else { 0 }))
+        // (TEST GLUE `NFS_E50_PERF=nolean`: the sun's frames alone, as before E50-PERF)
+        let moon = matches!(self.mode, ShadowMode::Moon { .. }) && !crate::dbg::flags().e50_perf.nolean;
+        (matches!(self.mode, ShadowMode::Sun { .. }) || moon).then(|| (self.cascades.iter().map(|c| c.split).collect(), -self.dir, if matches!(self.car_layers, CarLayers::Extra { .. }) { self.car_cascades } else { 0 }))
     }
 
     /// ENHANCEMENT E51: whether this frame has the cars-only layers (the mesh shader's CARSH part runs)
@@ -296,6 +301,10 @@ impl Core {
             _ => CarLayers::None,
         };
         let splits = if car_layers == CarLayers::Own { &splits[..CAR_CASCADES.min(splits.len())] } else { splits };
+        // TEST GLUE `NFS_E50_PERF=casc<n>` (ENHANCEMENT E50, E50-PERF experiment, a picture change): the moon's frame with the first
+        // `n` cascades only
+        let casc = crate::dbg::flags().e50_perf.casc;
+        let splits = if matches!(mode, ShadowMode::Moon { .. }) && casc > 0 { &splits[..casc.min(splits.len())] } else { splits };
         // ENHANCEMENT ENH-FE3D: a front-end car's volume: one cascade round the car
         let cascades = match mode {
             ShadowMode::Focus(f) => vec![fit_focus(f.centre, f.radius, shadow_dir, size, FOCUS_CASTER_REACH)],
@@ -412,8 +421,11 @@ impl Core {
         ours.extend(casters.iter().copied().filter(|k| part_casts(rule, k.radius, k.shape)));
         let mut list = std::mem::take(&mut self.csm.list);
         // PERF (E9-RECV, picture identical): a caster only where a reader of the cascade can sample its silhouette (`recv.rs`); not
-        // for the moon's / the focus kernels (wider, and the focus cascade is read everywhere)
-        let readers = (matches!(frame.mode, ShadowMode::Sun { .. } | ShadowMode::CarsOnly { .. })).then(|| {
+        // for the focus kernel (the focus cascade is read everywhere). ENHANCEMENT E50 (E50-PERF): the moon's too: its disc reaches
+        // `MOON_SOFT` 2.5 texels, with the normal offset and the bilinear footprint within `recv::TAP_TEXELS`' 8
+        // (TEST GLUE `NFS_E50_PERF=norecv`: not the moon's, as before E50-PERF)
+        let moon = matches!(frame.mode, ShadowMode::Moon { .. }) && !crate::dbg::flags().e50_perf.norecv;
+        let readers = (matches!(frame.mode, ShadowMode::Sun { .. } | ShadowMode::CarsOnly { .. }) || moon).then(|| {
             let cars: Vec<([f32; 3], f32)> = u.carsh_cars[..sun_cars].iter().map(|c| ([c[0], c[1], c[2]], c[3])).collect();
             recv::Readers::of(cascades, camera, frame.aspect, (axes.0, axes.1), &cars)
         });

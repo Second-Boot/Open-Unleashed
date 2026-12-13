@@ -7,7 +7,7 @@ fn upside_down_car_is_pushed_out_and_settles() {
     let specs = tests::specs_993();
     let flipped = Mat3::from_rotation_z(std::f32::consts::PI).transpose();
     let mut v = Vehicle::new(Vec3::new(0.0, 0.2, 0.0), flipped, &specs, 0.8, 0.3);
-    v.velocity = Vec3::new(0.0, -8.0, 0.0);
+    v.velocity = Vec3::new(0.0, -6.0, 0.0);
     v.angular_velocity = Vec3::new(3.0, -4.0, 5.0);
     v.cos_tilt = -1.0;
     v.body_height = 0.0;
@@ -50,10 +50,11 @@ fn the_ground_settle_is_on_j() {
         v.body_ground_collide_mass(mass, Vec3::Y, Vec3::ZERO, 0.5);
         v.velocity.y
     };
-    // j = 0.3 · 1 / (0.25 / m) = 1.2 m: the light one settles (×0.95), the heavy one does not
+    // a smackable no larger than 1.5 m takes ×0.4 (0x4960A4): j = 0.4 · 1 / (0.25 / m) = 1.6 m; the light one settles
+    // (×0.95), the heavy one does not
     let (light, heavy) = (land(20.0), land(7000.0));
-    assert!((light - (-1.0 + 0.6) * 0.95).abs() < 1e-4, "{light}");
-    assert!((heavy - (-1.0 + 0.6)).abs() < 1e-4, "{heavy}");
+    assert!((light - (-1.0 + 0.8) * 0.95).abs() < 1e-4, "{light}");
+    assert!((heavy - (-1.0 + 0.8)).abs() < 1e-4, "{heavy}");
 }
 
 /// A hard drop onto the roof does damage the roof zone.

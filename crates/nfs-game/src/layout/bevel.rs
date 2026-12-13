@@ -184,6 +184,13 @@ impl LayoutScreen {
     ///
     /// — a white glow under the top edge and inside the right one, a dark one inside the left edge
     /// and above the bottom. CONFIRMED (symbolic walk of the stack, 2026-09-27).
+    /// ENHANCEMENT E53 (alignment): the cell a heading's text visibly sits in under [`Self::bevel_heading`] of `rect`, `t`
+    /// thick: the rows inside its top glow and its bottom shade, `(y + t, h − 2t)` — the box a heading's label is centred in
+    /// (the rows between the two rules hold the bevel's bands too, and a label centred on them reads low on the lower one).
+    pub(super) fn bevel_cell(rect: FeRect, t: f32) -> (f32, f32) {
+        (rect.y + t, rect.h - 2.0 * t)
+    }
+
     pub(super) fn bevel_heading(&self, out: &mut Vec<Sprite>, aspect: f32, rect: FeRect, t: f32) {
         let FeRect { x, y, w, h } = rect;
         let c = |v: u32| tint([(v >> 16) as u8, (v >> 8) as u8, v as u8, (v >> 24) as u8]);

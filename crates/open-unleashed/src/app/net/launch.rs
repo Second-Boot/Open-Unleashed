@@ -1,6 +1,7 @@
 //! The race-start sync of a network launch: the options the host sends, the launch settings and traffic, the race built from them.
 
 use crate::*;
+use nfs_net::options::id as opt;
 
 impl App {
     /// The four `Track1.*` accessors as the option table names them (`network.md` §11.6):
@@ -14,13 +15,45 @@ impl App {
         let dir = usize::from(m.backwards) | (usize::from(m.mirror) << 1);
         Some((
             [
-                (0xC, t.name_string_id),
-                (0xD, dir as u32),
-                (0xE, m.traffic.min(3)),
-                (0xF, m.laps.clamp(1, LAPS_MAX) - 1),
+                (opt::TRACKLOCALEID0, t.name_string_id),
+                (opt::TRACKDIRECTION0, dir as u32),
+                (opt::TRACKTRAFFIC0, m.traffic.min(3)),
+                (opt::TRACKLAPS0, m.laps.clamp(1, LAPS_MAX) - 1),
             ],
             t.circuit,
         ))
+    }
+
+    /// `Comms.GameName`'s text (the accessor 0x50B953 registers, 15 characters): what the game-name dialog's yes (0x50A050)
+    /// set last, kept in [`netplay::game_name_path`] between runs and in `Network::game_name` once read.
+    pub(crate) fn comms_game_name(&mut self) -> String {
+        if self.net.game_name.is_none() {
+            let text = std::fs::read_to_string(netplay::game_name_path()).unwrap_or_default();
+            self.net.game_name = Some(text.trim_end_matches(['\r', '\n']).to_string());
+        }
+        self.net.game_name.clone().unwrap_or_default()
+    }
+
+    /// **0x509B00**, the 0x34-byte game descriptor from this machine's own accessors (`network.md` §11.7's table): `Comms.GameName`'s
+    /// text (`+0x00`, 0x509B41), `Comms.Positional`'s row (`+0x21`, slot 10, 0x509C1A), `Track1.Laps`' row when 0x4FBF70(3, 0) says
+    /// the track is a circuit, else 0 (`+0x22`, 0x509BE9 / 0x509BEE), `Track1.Direction`'s slot 27 `0x5B963C[row]` (`+0x24`,
+    /// 0x509BAE), `Track1.Track`'s name id (`+0x26`, 0x509B8E) and the limit 8 (`+0x30`, 0x509B49). The `Track1.*` rows are the
+    /// race-setup menu's, which every front-end screen has (the race keeps it aside only while it runs, when nothing calls this).
+    pub(crate) fn own_descriptor(&mut self) -> nfs_net::lobby::GameDesc {
+        let name = self.comms_game_name();
+        let (laps, direction, track) = match self.net_track_options() {
+            Some((opts, circuit)) => (if circuit { opts[3].1 as u8 } else { 0 }, DIRECTION_OPTIONS[opts[1].1 as usize & 3] as u16, opts[0].1 as u16),
+            None => (0, 0, 0),
+        };
+        nfs_net::lobby::GameDesc {
+            name,
+            version: netplay::game_version(),
+            positional: u8::from(self.net.comms_positional),
+            laps,
+            direction,
+            track,
+            limit: nfs_net::room::MAX_PLAYERS as u32,
+        }
     }
 
     /// The front end's half of the option records, once per tick on a lobby screen
@@ -33,61 +66,48 @@ impl App {
     /// and goes with the launch only. The session's own descriptor (what a browser's `'d'` shows,
     /// 0x509B00) follows the same accessors.
     ///
-    /// **Player.** The records that came (0x48F998 → 0x4B4B80 writes the option table) are what
-    /// the launch reads: `TRACKLOCALEID0` selects the track record whose `+4` is that id — the
-    /// first when none is (0x4FBF70's rule for a machine that does not host, `hud.md`) —, the rest
-    /// are the direction / traffic / laps rows.
+    /// **Player.** The records that came (0x48F998 → 0x4B4B80 writes the option table, not the
+    /// accessors) are what `Comms.Data` and the launch read: `TRACKLOCALEID0` selects the track record
+    /// whose `+4` is that id — the first when none is (0x4FBF70's rule for a machine that does not
+    /// host, `hud.md`) —, the rest are the direction / traffic / laps rows. The menu is left alone.
     pub(crate) fn net_sync_options(&mut self) {
         let Some(host) = self.net.session.as_ref().map(|n| n.has_authority()) else { return };
         if host {
-            let Some((opts, circuit)) = self.net_track_options() else { return };
-            let positional = self.net.session.as_ref().is_some_and(|n| n.positional);
+            let Some((opts, _)) = self.net_track_options() else { return };
+            // the host's own `Comms.Positional` accessor (mode 2: a change goes out as `(0x14, row)`, 0x4BC240; the descriptor's
+            // `+0x21`, 0x509C1A) — a player turned host has its own here, not the room's last mode (`lobby.md` §14)
+            let positional = self.net.comms_positional;
+            // 0x509A70 (every front-end tick, 0x4D2B9B, on whoever 0x48CAA0 names — the creator or a player the room passed to):
+            // 0x509B00 from this machine's own accessors
+            let desc = self.own_descriptor();
             let Some(n) = self.net.session.as_mut() else { return };
             // the create screen's order in the original's capture: COMMSPOSITIONAL 0x14, then 0xD, 0xF, 0xC — the order the
             // host's own message list holds and a newcomer is replayed (0x48A390)
-            n.sync_option(0x14, u32::from(positional));
+            n.sync_option(opt::COMMSPOSITIONAL, u32::from(positional));
             for (id, v) in [opts[1], opts[3], opts[0]] {
                 n.sync_option(id, v);
             }
-            // 0x509B00: laps' row only on a circuit, the direction's slot 27 (`0x5B963C[row]`), the
-            // track's name id
-            n.set_descriptor(
-                u8::from(positional),
-                if circuit { opts[3].1 as u8 } else { 0 },
-                DIRECTION_OPTIONS[opts[1].1 as usize & 3] as u16,
-                opts[0].1 as u16,
-            );
+            n.set_descriptor(desc.positional, desc.laps, desc.direction, desc.track);
+            // 0x509C30 against the run's copy 0x699E20, 0x48DCB0 on a difference
+            n.host_descriptor(&desc, &mut self.net.desc_sent);
             return;
         }
-        let Some(got) = self.net.session.as_mut().map(|n| n.take_options()).filter(|g| !g.is_empty()) else { return };
-        let Some(m) = self.fe.menu.as_mut() else { return };
-        for (id, v) in got {
-            match id {
-                0xC => {
-                    let at = self.fe.track_tables.tracks.iter().position(|r| r.name_string_id == v);
-                    let file = at.map(|i| self.fe.track_tables.tracks[i].file.clone());
-                    m.track_idx = file
-                        .and_then(|f| m.tracks.iter().position(|t| t.eq_ignore_ascii_case(&f)))
-                        .unwrap_or(0);
-                }
-                0xD => {
-                    m.backwards = v & 1 != 0;
-                    m.mirror = v & 2 != 0;
-                }
-                0xE => m.traffic = v.min(3),
-                0xF => m.laps = (v + 1).min(LAPS_MAX),
-                _ => {}
-            }
+        // a player: 0x48F998 → 0x4B4B80 writes the option globals and nothing else (`NetPlay::options`, which `Comms.Data` and the
+        // launch read); the `Track1.*` accessors keep this machine's own selections, so a player that becomes the room's first record
+        // (a host migration, `lobby.md` §14) opens `creategame` on its own track / direction / laps (LOBBY-RACE-LEFT (2))
+        if let Some(n) = self.net.session.as_mut() {
+            n.take_options();
         }
-        self.bind_lists();
-        self.bind_checks();
     }
 
     /// The host's launch settings as 0x4ED5D0's chain would build them for a network game.
     pub(super) fn net_launch_settings(&mut self) -> Option<nfs_net::options::LaunchSettings> {
         let m = self.fe.menu.as_ref()?;
         let t = self.fe.track_tables.tracks.iter().find(|r| r.file.eq_ignore_ascii_case(m.track()))?;
-        let positional = self.net.session.as_ref().is_some_and(|n| n.positional);
+        // 0x4B7F10's dump of the `Comms.Positional` accessor (0x4BC3D0, id 0x14): the race's COMMSPOSITIONAL is the launching
+        // host's own row, whatever mode the room ran before (0x4B4DA0 applies the stream; a player's own record is overwritten
+        // by the host's, which wins for every id below 0x2F, 0x4B4EFC)
+        let positional = self.net.comms_positional;
         // `Comms.Collision`'s row 0 is "off" (FEStrings 1500), row 1 "on" (1501), the start row
         let collision = self.choice_index("Comms.Collision").map_or(1, |(i, _)| i);
         let players = self.net.session.as_ref().map_or(1, |n| n.room_len().max(1)) as u32;

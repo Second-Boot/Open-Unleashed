@@ -5,7 +5,7 @@
 //! The lag book the store 0x4A0DF0 keeps (`+0x5C…+0x70`) is the network layer's — `open_unleashed::netplay`;
 //! this file is what those routines do to the car.
 
-use glam::{Mat3, Vec3};
+use glam::Vec3;
 
 use super::Vehicle;
 use crate::{collision::TriangleGrid, specs::CarSpecs};
@@ -26,41 +26,12 @@ pub struct Block {
     pub position: Vec3,
 }
 
-/// `[0x5BB2C0]` — 0x401921FB20000000, the turn-to-radian factor of 0x5327E0 / 0x5327F0 (`fsin` /
-/// `fcos` of `x · 6.283185005…`); the angles here are in turns.
-const TURN: f64 = f64::from_bits(0x4019_21FB_2000_0000);
-
-/// 0x5327E0 / 0x5327F0 — `(sin, cos)` of an angle in turns, in double precision as the x87 does.
-fn sin_cos(turns: f32) -> (f64, f64) {
-    let x = turns as f64 * TURN;
-    // PORT-DEVIATION D1 (RE/notes/PORT-DEVIATIONS.md): portable f64 sin/cos, not std; original 0x5327E0 / 0x5327F0 (x87, double).
-    nfs_math::portable::sin_cos(x)
-}
-
-fn rows(m: Mat3) -> [[f32; 3]; 3] {
-    [m.row(0).to_array(), m.row(1).to_array(), m.row(2).to_array()]
-}
-
-fn from_rows(r: [[f32; 3]; 3]) -> Mat3 {
-    Mat3::from_cols(Vec3::from(r[0]), Vec3::from(r[1]), Vec3::from(r[2])).transpose()
-}
-
-/// 0x532470(a, b, out): the row-major product `a · b`.
-fn mul(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
-    let mut d = [[0.0f32; 3]; 3];
-    for i in 0..3 {
-        for j in 0..3 {
-            d[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
-        }
-    }
-    d
-}
+use crate::x87::{m3_from_rows as from_rows, m3_rows as rows, mul_532470 as mul};
 
 /// 0x532600 — the Y rotation `[[c, 0, −s], [0, 1, 0], [s, 0, c]]` (0x53261B…0x53264A: `[0] = c`,
-/// `[2] = −s`, `[6] = s`, `[8] = c`, `[4] = 1`), the angle in turns.
+/// `[2] = −s`, `[6] = s`, `[8] = c`, `[4] = 1`), the angle in turns, `sin` / `cos` from 0x532800 (stored `f32`).
 fn rot_y(turns: f32) -> [[f32; 3]; 3] {
-    let (s, c) = sin_cos(turns);
-    let (s, c) = (s as f32, c as f32);
+    let (s, c) = crate::x87::sin_cos_turns_f32(turns);
     [[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]]
 }
 
@@ -90,9 +61,10 @@ impl Vehicle {
         let wd = w * (1.0 / 64.0); // `fStack_84`, `[0x5B2828]`
         // 0x4A0B3A…0x4A0B4E: `−(age / 2)` (a `cdq; sub; sar` — truncation toward zero) times ω/64
         let theta = -((age / 2) as f32) * wd;
-        let (s, c) = sin_cos(theta);
-        let (vx, vy, vz) = (b.velocity.x as f64, b.velocity.y as f64, b.velocity.z as f64);
-        let v2 = Vec3::new((c * vx - s * vz) as f32, vy as f32, (c * vz + s * vx) as f32);
+        // 0x4A0B5A…0x4A0B98: 0x5327E0's `sin` stored to `f32`, 0x5327F0's `cos` kept in the register; `x' = c·vx − s·vz`,
+        // `z' = c·vz + s·vx`, one `fstp` each (`x87::rotate_turns`)
+        let (vx2, vz2) = crate::x87::rotate_turns(theta, b.velocity.x, b.velocity.z);
+        let v2 = Vec3::new(vx2, b.velocity.y, vz2);
         let a = age as f64;
         let k = (1.0f32 / 64.0) as f64;
         let mut p = Vec3::new(
@@ -268,6 +240,7 @@ impl Vehicle {
 mod tests {
     use super::*;
     use crate::collision::Triangle;
+    use glam::Mat3;
 
     fn flat() -> TriangleGrid {
         let s = 500.0;

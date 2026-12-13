@@ -120,13 +120,22 @@ impl From<[u8; 3]> for Paint {
     }
 }
 
+/// The body colour taken for a car record without a paint set, a red.
+pub const FALLBACK_PAINT: [u8; 3] = [0xD4, 0x10, 0x10];
+
+/// The exterior colour (colour 0, `rec+0x3EC`) of `car`'s paint set `set`, wrapped round the record's sets;
+/// [`FALLBACK_PAINT`] for a record without any.
+pub fn exterior_paint(car: &nfs_formats::fedata::CarCatalogEntry, set: usize) -> [u8; 3] {
+    car.paint_sets.get(set % car.paint_sets.len().max(1)).map_or(FALLBACK_PAINT, |p| p.colours[0])
+}
+
 impl Paint {
     /// A catalogue car in paint set `set` — the catalogue accessor's slots 29…33
     /// (`controls.md` §4.137): the chosen exterior, interior entry 0 (`rec+0x530`) while none was
     /// chosen, stripes 1 / 2 from `rec+0x3F0` / `rec+0x3F4` (paint set 0's, whichever set is
     /// chosen) and package a flat 0 (0x508E70).
     pub fn from_catalogue(entry: &nfs_formats::fedata::CarCatalogEntry, set: usize) -> Self {
-        let Some(p) = entry.paint_sets.get(set % entry.paint_sets.len().max(1)) else { return [0xD4, 0x10, 0x10].into() };
+        let Some(p) = entry.paint_sets.get(set % entry.paint_sets.len().max(1)) else { return FALLBACK_PAINT.into() };
         let first = &entry.paint_sets[0];
         Self { exterior: p.colours[0], stripe1: first.colours[1], stripe2: first.colours[2], interior: entry.interior_colours.first().copied().unwrap_or(p.colours[0]), package: 0 }
     }
@@ -285,12 +294,59 @@ impl DriverCam {
     }
 }
 
+/// One slot of the style array `car+0x56C` (120 dwords): a geometry slot (`geometry%d`, slots 0…59) or a texture slot
+/// (`texture%d`, 60 further on, 0x437BC8 `add esi, 0x3C`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StyleSlot {
+    Geometry(u32),
+    Texture(u32),
+}
+
+impl StyleSlot {
+    /// The key's own number (the map [`CarStyle::slot_map`] picks is the slot's half of the array).
+    fn index(self) -> u32 {
+        match self {
+            Self::Geometry(i) | Self::Texture(i) => i,
+        }
+    }
+}
+
+/// Pair `k` (1-based) of a `[styleN]` or entry section's `count` list, as 0x437B00 / 0x439C60 read it: `type%d` (default 0)
+/// and the slot — `geometry%d` (default **−1**, 0x437B97 `push -1`) when it is not negative (0x437BA3 `jge`), else
+/// `texture%d` (default 0). Every value through the ini object's `atol` getter 0x523AD0.
+fn style_pair(sec: &nfs_formats::ini::IniSection, k: i64) -> (StyleSlot, u32) {
+    let variant = sec.get_atol(&format!("type{k}")).unwrap_or(0) as u32;
+    let slot = match sec.get_atol(&format!("geometry{k}")) {
+        Some(g) if g >= 0 => StyleSlot::Geometry(g as u32),
+        _ => StyleSlot::Texture(sec.get_atol(&format!("texture{k}")).unwrap_or(0) as u32),
+    };
+    (slot, variant)
+}
+
 impl CarStyle {
+    /// The half of the style array `slot` is in: the geometry slots or the texture slots.
+    fn slot_map(&self, slot: StyleSlot) -> &std::collections::HashMap<u32, u32> {
+        match slot {
+            StyleSlot::Geometry(_) => &self.geometry,
+            StyleSlot::Texture(_) => &self.texture,
+        }
+    }
+
+    fn slot_map_mut(&mut self, slot: StyleSlot) -> &mut std::collections::HashMap<u32, u32> {
+        match slot {
+            StyleSlot::Geometry(_) => &mut self.geometry,
+            StyleSlot::Texture(_) => &mut self.texture,
+        }
+    }
+
+    /// Every key of the style and the entry sections goes through the ini object's integer getter
+    /// 0x523AD0, the CRT's `atol` on the value ([`nfs_formats::ini::IniSection::get_atol`]), so a
+    /// mod's `type1=0 ;comment` reads 0 and `type1=1 ;comment` 1.
     pub fn from_tpg(tpg: &Ini, index: usize) -> Self {
         let mut st = Self::default();
         if let Some(sec) = tpg.section(&format!("style{index}")) {
             st.name = sec.get("name").unwrap_or("").to_string();
-            let count = sec.get_i64("count").unwrap_or(0);
+            let count = sec.get_atol("count").unwrap_or(0);
             for k in 1..=count {
                 // **`geometry` wins, and the two are exclusive.** `applyStyle` 0x437B00 reads
                 // `geometry%d` with a default of **−1** (0x437B97 `push -1`) and only when that
@@ -298,15 +354,8 @@ impl CarStyle {
                 // slot by **60** (0x437BC8 `add esi, 0x3C`) — so one entry fills one slot of the
                 // 120-dword array at `car+0x56C`, never both. No shipped `[styleN]` entry carries
                 // both keys, so this is the rule rather than a change in behaviour.
-                let variant = sec.get_i64(&format!("type{k}")).unwrap_or(0) as u32;
-                match sec.get_i64(&format!("geometry{k}")) {
-                    Some(g) if g >= 0 => {
-                        st.geometry.insert(g as u32, variant);
-                    }
-                    _ => {
-                        st.texture.insert(sec.get_i64(&format!("texture{k}")).unwrap_or(0) as u32, variant);
-                    }
-                }
+                let (slot, variant) = style_pair(sec, k);
+                st.slot_map_mut(slot).insert(slot.index(), variant);
             }
         }
         st
@@ -319,27 +368,24 @@ impl CarStyle {
     /// to match all at once, which a section listing two values of one slot — the 993's `top`,
     /// `geometry1=7 type1=0`, `geometry2=7 type2=1` — never could, and its texels stayed black.)*
     pub fn entry_enabled(&self, sec: &nfs_formats::ini::IniSection) -> bool {
-        let count = sec.get_i64("count").unwrap_or(0);
+        let count = sec.get_atol("count").unwrap_or(0);
         let pairs = count <= 0
             || (1..=count).any(|k| {
-            let want = sec.get_i64(&format!("type{k}")).unwrap_or(0) as u32;
-            match sec.get_i64(&format!("geometry{k}")) {
-                Some(g) if g >= 0 => self.geometry.get(&(g as u32)).copied().unwrap_or(0) == want,
-                _ => self.texture.get(&(sec.get_i64(&format!("texture{k}")).unwrap_or(0) as u32)).copied().unwrap_or(0) == want,
-            }
-        });
+                let (slot, want) = style_pair(sec, k);
+                self.slot_map(slot).get(&slot.index()).copied().unwrap_or(0) == want
+            });
         if !pairs {
             return false;
         }
         // `frontend` must say whether this is the front end (0x439DD9…0x439DED)
-        if let Some(f) = sec.get_i64("frontend")
+        if let Some(f) = sec.get_atol("frontend")
             && (f != 0) != self.front_end
         {
             return false;
         }
         // in a race, `night` must match the track (0x439DF8…0x439E07)
         if !self.front_end
-            && let Some(n) = sec.get_i64("night")
+            && let Some(n) = sec.get_atol("night")
             && (n != 0) != self.night
         {
             return false;
@@ -347,7 +393,7 @@ impl CarStyle {
         // `testdrive` (0x439E75…0x439EC1): on `skidpad` it must equal `[0x6573E8] == 9` (a
         // Factory Driver mission); elsewhere `testdrive = 1` rules the entry out (`cmp ebp, 1`),
         // any other value passes. Until 2026-09-25 skidpad's own rule was not carried.
-        match (sec.get_i64("testdrive"), self.skidpad) {
+        match (sec.get_atol("testdrive"), self.skidpad) {
             (None, _) => true,
             (Some(t), Some(mission)) => t == i64::from(mission),
             (Some(t), None) => t != 1,
@@ -366,14 +412,17 @@ impl CarStyle {
     /// ```text
     /// 0x43AEAB  slot9  = 0x5CD5C4[.DRIVER]               ; {2,3,4,5,10,8,9,7,1}
     /// 0x43AED4  car+0x52C & 0x10   -> slot9 = 0, done    ; no driver at all
-    /// 0x43AEEA  detail >= 8        -> slot9 = 1, slot43 = 1, and slot56 is left alone
+    /// 0x43AEEA  detail >= 8        -> slot9 = 1, slot43 = 1, slot56 = 1 (0x43AEFB jumps to the shared store 0x43AF6B with eax = 1)
     /// 0x43AF0B  GameType 9, detail >= 4 -> 6, 3, 1       ; a factory-driver mission
     /// 0x43AF2B  GameType 9, else        -> 1, 1, 2
     /// 0x43AF51  otherwise -> slot43 = 2·(detail/4) + 2, slot56 = detail/4 + 1
     /// ```
     ///
     /// `detail` is `.DRIVER`, `rand() & 7` from the race set-up — a pick among the bodies, not a
-    /// level of detail: the `>= 8` arm is reached only by a record set past 7 by hand. *(Until
+    /// level of detail. The `>= 8` arm is the player's with the profile picture 8 or 9: the player's
+    /// `.DRIVER` is the profile's picture (`DriverSeat`), 8 being the default a profile made without
+    /// choosing one keeps. *(Until 2026-12-11 the port read this arm as leaving slot 56 alone, so the
+    /// hands of a model whose style sets no slot 56, the 996 among them, were not drawn: GitHub #20.)* *(Until
     /// 2026-09-25 the port read it as a detail level and always took that arm, so every driver was
     /// `DriverBody1`.)* The front-end branch (0x43B003) makes none of these writes.
     /// Slot 19's roof line in a race (`[0x65B928] == 0`, 0x43AE7A…0x43AE9F): `slot41 = 2·slot37`,
@@ -415,8 +464,10 @@ impl CarStyle {
             return;
         }
         if detail >= 8 {
+            // 0x43AEEA…0x43AEFB, then the shared store 0x43AF6B: slot 56 = eax = 1
             self.geometry.insert(9, 1);
             self.geometry.insert(43, 1);
+            self.geometry.insert(56, 1);
             return;
         }
         if factory_driver {
@@ -543,9 +594,58 @@ pub struct DriverSeat {
     pub factory_driver: bool,
 }
 
+/// The model `RCar::load` falls back to when a car's `.crp` cannot be read (`"%seden2"` 0x5CDC28).
+/// A traffic model with parts on LODs 1…3 only: as a racer its box is LOD 5's (0x445090), which is empty,
+/// so the LOD pick 0x439F90 culls it and nothing of the car is drawn — in the original too
+/// (`RE/notes/car-model.md` §13.4).
+pub const FALLBACK_MODEL: &str = "eden2";
+
+/// What the front end's 3D car widget shows when the car's `<model>.crp` is not in `CarModel`: the
+/// car under a dust sheet, `postship` (the name literal 0x5D7BAC, chosen at 0x4C004E when the
+/// existence probe 0x4F09C0 answers no). The race has no such probe and falls back to
+/// [`FALLBACK_MODEL`] (`RE/notes/car-model.md` §13.6).
+pub const FE_MISSING_MODEL: &str = "postship";
+
 impl CarAssets {
+    /// The probe 0x4F09C0 runs for the front end's 3D car widget: `%s%s.crp` (0x5DA754) with
+    /// `[0x65B300]` (`gamedata\carmodel\`) and the record's model name (`+0x7F`), asked of the file
+    /// test 0x59DC30. True when the file is there (a file that is there but does not read is not
+    /// caught by it).
+    pub fn crp_present(paths: &GamePaths, model: &str) -> bool {
+        Self::crp_path(&paths.car_model_dir(), model).is_some()
+    }
+
+    /// `<model>.crp` in `dir` (the name's case as the file system has it), `None` when it is not there.
+    fn crp_path(dir: &Path, model: &str) -> Option<std::path::PathBuf> {
+        GamePaths::find_file(dir, &format!("{model}.crp"))
+    }
+
+    /// The model the front end's 3D car widget loads for a car named `model`: the car itself, or
+    /// [`FE_MISSING_MODEL`] when its `.crp` is absent (0x4C0029…0x4C0066).
+    pub fn fe_widget_model<'a>(paths: &GamePaths, model: &'a str) -> &'a str {
+        if Self::crp_present(paths, model) { model } else { FE_MISSING_MODEL }
+    }
+
+    /// A car model from `GameData/CarModel`. When its `.crp` cannot be read, the original's
+    /// `RCar::load` (0x441A10) loads `eden2` instead: the bundle load 0x440050 returns null, and
+    /// 0x442358…0x4423B1 formats `"%seden2"` (0x5CDC28) with `[0x65B300]` (`gamedata\carmodel\`)
+    /// and, unless that is the name it was given, calls its own load (vtable slot 1) with it. A
+    /// `.crp` that reads but holds a broken table is not caught there (the original would read
+    /// past it), so that stays an error.
     pub fn load(paths: &GamePaths, model: &str) -> Result<Self, AssetError> {
-        Self::load_in(&paths.car_model_dir(), model)
+        let dir = paths.car_model_dir();
+        match Self::load_in(&dir, model) {
+            Err(e @ (AssetError::MissingFile { .. } | AssetError::Io { .. })) if !model.eq_ignore_ascii_case(FALLBACK_MODEL) && Self::crp_unreadable(&dir, model) => {
+                tracing::warn!(model, error = %e, "car model .crp unreadable; loading eden2 as the original does (0x442358)");
+                Self::load_in(&dir, FALLBACK_MODEL)
+            }
+            r => r,
+        }
+    }
+
+    /// Whether `<model>.crp` is missing or cannot be read — the case 0x440050 returns null for.
+    fn crp_unreadable(dir: &Path, model: &str) -> bool {
+        Self::crp_path(dir, model).is_none_or(|p| std::fs::read(p).is_err())
     }
 
     /// The same model files from any directory. The front end's 3D rooms are `Car`-kind `.crp`s in
@@ -567,7 +667,16 @@ impl CarAssets {
             let d = read_pack(&p)?;
             decode_pack(&p, &d)
         };
-        let tpg_path = file(".tpg")?;
+        // 0x43786B formats `%s.tpg` and hands it to the ini object's load 0x5239B0, which leaves
+        // the object empty when the file is not there (0x5239F9 `je 0x523A2A`): every key then
+        // reads its default, and the model still loads
+        let tpg = match file(".tpg") {
+            Ok(p) => Ini::parse(&String::from_utf8_lossy(&read(&p)?)),
+            Err(_) => {
+                tracing::warn!(model, "no .tpg beside the model; its keys read their defaults (0x5239F9)");
+                Ini::default()
+            }
+        };
         // A few traffic cars ship only one texture pack (the Tbus `eas3` has `eas3L.fsh` and no
         // `eas3D.fsh`), so each set falls back to the other rather than failing the whole car.
         let (day, night) = (pack("D.fsh"), pack("L.fsh"));
@@ -590,7 +699,7 @@ impl CarAssets {
             crp,
             textures_day,
             textures_night,
-            tpg: Ini::parse(&String::from_utf8_lossy(&read(&tpg_path)?)),
+            tpg,
             style_index: 0,
             cabrio: false,
             front_end_room: false,
@@ -639,7 +748,7 @@ impl CarAssets {
     /// Build the texture pages the car materials index (`RE/notes/car-model.md` §2.2, CONFIRMED):
     /// each embedded `sf#k` SHPI corresponds to `.tpg` `file(k+1)`; `[file(k+1).details] tpage=N`
     /// selects the page (1-based) — a page with `sourcetpage=M` is built again from page M's file —
-    /// and entries are blitted at `(misc[2] & 0xFFF, misc[3] & 0xFFF)`, a `mirror=1` file's twice
+    /// and entries are blitted at the signed 12-bit `(misc[2], misc[3])` ([`sign12`]), a `mirror=1` file's twice
     /// (the second at `mirroroffsetx/y`), each copy followed by its text (0x444880); `global=K`
     /// files come from `CarModel/{Shadow,INTGLASS,Suit,Head,Cabrio}.fsh`.
     /// Alternates (`[fileN.<entry>]` with `typeK != 0`, `frontend=1`) are skipped (coupe defaults).
@@ -753,8 +862,13 @@ impl CarAssets {
                 }
                 let b = &entry.blocks[0];
                 let Some(fmt) = nfs_formats::fsh::PixelFormat::from_code(b.format_code()) else { continue };
-                let x = (b.misc[2] & 0xFFF) as i64;
-                let y = (b.misc[3] & 0xFFF) as i64;
+                // the place: 0x444255…0x44427E (the palette path; the other paths and the text 0x4449FA…0x444A10 alike)
+                // take the block's dword `+0xC` as two signed 12-bit fields, `x = (d << 20) sar 20`, `y = (d << 4) sar 20`,
+                // so a field of 0xFFF is -1 and the entry lands one texel over the page's edge, clipped. `eas3`'s front
+                // (`fro `, 64x48 at y 0xFFFF) and `eas2`'s `top ` / `whe ` (x 0xFFF) are placed so. *(Until 2026-12-09 the
+                // port took the fields unsigned: those entries went 4095 texels off the page, which kept its empty corner
+                // there, and the alpha test cut the faces mapped onto it: the Tbus without its front, issue #16.)*
+                let (x, y) = (sign12(b.misc[2]), sign12(b.misc[3]));
                 // The tint flag `bl` is the car object's vtable slot 12 (+0x30), called by the
                 // builder at 0x444063 — and a race car is the same `R3DCar` as the front end's:
                 // `Car_init` 0x410F1C and the front end's 0x4D1381 both construct it with 0x437920,
@@ -810,8 +924,7 @@ impl CarAssets {
                 // text again — on the same surface, `ebx`, at the same place: 0x444880 takes
                 // (page, entry, file, name) and no offsets.
                 let text_page = self.page_text.as_ref().zip(lower_sec);
-                let (sx, sy) = (sign12(b.misc[2]), sign12(b.misc[3]));
-                let rect = (sx, sy, b.width as i64, b.height as i64);
+                let rect = (x, y, b.width as i64, b.height as i64);
                 // ENHANCEMENT E41: this entry's pack image, read once for both copies. Not for an entry that carries
                 // page text (the plate, the race number: drawn at the original size over the finished texels) nor for
                 // a tinted palette entry on a 565 page (the original's writer leaves the page as it was there)
@@ -912,9 +1025,9 @@ pub struct PageText {
 }
 
 /// 0x444880 for one entry: its `[file<n>.<name>]` section's `license`, `racedecal` and `flyer`
-/// (each default 0, 0x4448D4…0x4448FF) and the text each draws, centred in the entry's rectangle.
+/// (each default 0, 0x4448D4…0x4448FF, the bool getter 0x523B00 = `atol(value) != 0`) and the text each draws, centred in the entry's rectangle.
 fn draw_entry_text(page: &mut TexturePage, paths: &GamePaths, text: &PageText, sec: &nfs_formats::ini::IniSection, rect: (i64, i64, i64, i64), paint: &Paint) {
-    let flag = |k: &str| sec.get_i64(k).unwrap_or(0) != 0;
+    let flag = |k: &str| sec.get_atol(k).unwrap_or(0) != 0;
     if flag("license") {
         let s: String = text.license.chars().take(8).collect();
         page_text_draw(page, paths, "license.ffn", &s, rect, [0xFF00_0000, 0, 0xFF00_0000], false);
@@ -933,7 +1046,8 @@ fn draw_entry_text(page: &mut TexturePage, paths: &GamePaths, text: &PageText, s
     }
 }
 
-/// A 12-bit SHPI position field, sign-extended as 0x4449FA / 0x444A0D read it.
+/// A 12-bit SHPI position field, sign-extended as the page builder (0x444264…0x44427E, 0x4449FA / 0x444A0D) and the
+/// damage-decal blend (0x44813E…0x448147) read it.
 fn sign12(v: u16) -> i64 {
     (((v as i32) << 20) >> 20) as i64
 }
@@ -1124,7 +1238,7 @@ const PAGE_TEXT_KEYS: [&str; 3] = ["license", "racedecal", "flyer"];
 
 /// Whether an entry's section carries page text ([`PAGE_TEXT_KEYS`]).
 fn section_has_text(sec: Option<&nfs_formats::ini::IniSection>) -> bool {
-    sec.is_some_and(|s| PAGE_TEXT_KEYS.iter().any(|k| s.get_i64(k).unwrap_or(0) != 0))
+    sec.is_some_and(|s| PAGE_TEXT_KEYS.iter().any(|k| s.get_atol(k).unwrap_or(0) != 0))
 }
 
 /// What the page builder decides about one entry, from its source format, its page's `bpp`, its tint flag `bl` and its section: the
@@ -1550,8 +1664,8 @@ pub fn scale_damage_patches(patches: Vec<DamagePatch>, model: &str, light: bool,
             p.image.width = w * s;
             p.image.height = h * s;
             p.image.mips = vec![rgba];
-            p.x *= s;
-            p.y *= s;
+            p.x *= s as i32;
+            p.y *= s as i32;
             p
         })
         .collect()
@@ -1566,8 +1680,11 @@ pub struct DamagePatch {
     pub zone: u8,
     /// `misc[0]`: which texture page the patch is drawn onto.
     pub page: usize,
-    pub x: u32,
-    pub y: u32,
+    /// The place on the page, `misc[2]` / `misc[3]` as signed 12-bit fields: 0x448110 reads the record's
+    /// `+0xC` dword as `(d << 20) sar 20` and `(d << 4) sar 20` (0x448139…0x448147, 0x448192…0x4481A0), so
+    /// a field of 0xFFF is -1 (`550`, `901`, `964`, `eas4`, ... carry such decals, a few texels over an edge).
+    pub x: i32,
+    pub y: i32,
     /// `misc[1]` as a float. Above zero the original blits the patch opaque once the zone's damage
     /// passes it; no shipped patch does, so in practice every patch takes the blended path.
     pub threshold: f32,
@@ -1604,8 +1721,8 @@ pub fn damage_patches(paths: &GamePaths, model: &str, light: bool) -> Result<Vec
             index: i,
             zone,
             page: b.misc[0] as usize,
-            x: (b.misc[2] & 0xFFF) as u32,
-            y: (b.misc[3] & 0xFFF) as u32,
+            x: sign12(b.misc[2]) as i32,
+            y: sign12(b.misc[3]) as i32,
             // `movsx` of the word (0x447DAC): signed
             threshold: b.misc[1] as i16 as f32,
             image: TextureImage { name: e.name.clone(), width: img.width, height: img.height, mips: vec![img.rgba], has_alpha: true, code: b.code, page: b.misc[0] as usize, x: (b.misc[2] & 0xFFF) as u32, y: (b.misc[3] & 0xFFF) as u32, place: [b.misc[0] as i16 as i32, b.misc[1] as i16 as i32], text: None },
@@ -1665,18 +1782,25 @@ pub fn blend_patch(page: &mut TexturePage, patch: &DamagePatch, damage: f32) {
     }
     let level = ((damage * 3.5).round_ties_even() as i64).min(255) as u32;
     let src = &patch.image.mips[0];
+    // clipped to the page on every side: a decal may start a few texels over the top or left edge (`DamagePatch::x`)
     for row in 0..patch.image.height {
-        let dy = patch.y + row;
-        if dy >= page.height {
+        let dy = patch.y as i64 + row as i64;
+        if dy < 0 {
+            continue;
+        }
+        if dy >= page.height as i64 {
             break;
         }
         for col in 0..patch.image.width {
-            let dx = patch.x + col;
-            if dx >= page.width {
+            let dx = patch.x as i64 + col as i64;
+            if dx < 0 {
+                continue;
+            }
+            if dx >= page.width as i64 {
                 break;
             }
             let s = ((row * patch.image.width + col) * 4) as usize;
-            let d = ((dy * page.width + dx) * 4) as usize;
+            let d = ((dy as u32 * page.width + dx as u32) * 4) as usize;
             if opaque {
                 let t = blitter_texel(page.bpp, [src[s], src[s + 1], src[s + 2], src[s + 3]]);
                 page.rgba[d..d + 4].copy_from_slice(&t);
@@ -1878,6 +2002,21 @@ mod mirror_page_tests {
         let text = car.build_pages(&paths, [200, 0, 0], &style).unwrap();
         assert!(text[0].rgba == text[1].rgba, "page 2 differs from page 1");
         assert!(text[1].rgba != plain[1].rgba, "no race number on page 2");
+    }
+
+    /// The place fields are signed 12-bit (0x444264…0x44427E): the Tbus `eas3`'s front, `fro ` 64x48 at y 0xFFFF,
+    /// fills the top-left corner of page 1 (its rows 1…47 on rows 0…46), where the front's faces map.
+    #[test]
+    fn an_entry_placed_at_minus_one_lands_on_the_page() {
+        let Ok(paths) = GamePaths::locate() else { return };
+        let Ok(car) = CarAssets::load(&paths, "eas3") else { return };
+        let pages = car.build_pages(&paths, [255, 255, 255], &CarStyle::from_tpg(&car.tpg, 1)).unwrap();
+        let p = &pages[0];
+        let opaque = (0..46u32).flat_map(|y| (0..64u32).map(move |x| (x, y))).filter(|&(x, y)| p.rgba[((y * p.width + x) * 4 + 3) as usize] != 0).count();
+        assert!(opaque > 64 * 46 * 9 / 10, "the front's corner is empty: {opaque} opaque texels");
+        assert_eq!(sign12(0xFFFF), -1);
+        assert_eq!(sign12(0x0FFF), -1);
+        assert_eq!(sign12(0x07FF), 2047);
     }
 }
 

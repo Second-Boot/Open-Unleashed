@@ -2,7 +2,7 @@
 //! FSR / MetalFX, render scale), the temporal view's state, the multisampled targets, the post chain `encode_enhanced` and
 //! the macOS EDR output.
 
-use crate::gfx::{PostCtx, RtImage};
+use crate::gfx::{PostCtx, RtImage, RtSpec};
 use super::*;
 use crate::prof::Stage;
 
@@ -115,16 +115,16 @@ impl Core {
     /// faces, the front end and the 2D screens are not).
     pub(super) fn temporal_frame(&self, scene: &Scene, hdr: bool) -> bool {
         // ENHANCEMENT E37: FSR 3.1 raises the flag itself while its switch is on (and the backend did not fail)
-        (self.temporal.is_some() || self.temporal_want().is_some()) && hdr && scene.eye && !scene.items.is_empty() && !self.modes.no_reflections
+        (self.taa.temporal.is_some() || self.temporal_want().is_some()) && hdr && scene.eye && !scene.items.is_empty() && !self.modes.no_reflections
     }
 
     /// ENHANCEMENT ENH-TEMPORAL: start a temporal main-view frame of the internal size `size` (the display being `display_width`
     /// wide): the jitter, the targets, the object pass's bind group. The pass built for the debug view is made on first use.
     pub(super) fn temporal_begin(&mut self, camera: &Camera, aspect: f32, mirror: bool, size: (u32, u32), display_width: u32) -> crate::temporal::Cur {
-        if self.temporal_gpu.is_none() {
-            self.temporal_gpu = Some(crate::temporal::Gpu::new(&self.device, &self.layouts.globals, &self.layouts.material, &self.layouts.sky, &self.object_buf, std::mem::size_of::<ObjectUniform>() as u64, MAX_OBJECTS));
+        if self.taa.gpu.is_none() {
+            self.taa.gpu = Some(crate::temporal::Gpu::new(&self.device, &self.layouts.globals, &self.layouts.material, &self.layouts.sky, &self.object_buf, std::mem::size_of::<ObjectUniform>() as u64, MAX_OBJECTS));
         }
-        let t = self.temporal.get_or_insert_with(|| crate::temporal::Temporal::new(crate::temporal::Config { view: crate::temporal::View::Plain, no_id: false }));
+        let t = self.taa.temporal.get_or_insert_with(|| crate::temporal::Temporal::new(crate::temporal::Config { view: crate::temporal::View::Plain, no_id: false }));
         let info = t.begin(camera, aspect, mirror, size, display_width);
         if t.targets.as_ref().is_none_or(|x| x.size != size) {
             t.targets = Some(crate::temporal::Targets::new(&self.device, size));
@@ -136,7 +136,7 @@ impl Core {
             tc: tg.tc_view.clone(),
             // MetalFX temporal (`upscale/metalfx_temporal.rs`) reads the colour, depth, vectors and reactive mask only
             tc_read: !(self.up.temporal_active && self.up.temporal_kind.is_some_and(|k| k != crate::upscale::UpscalerKind::Fsr3)),
-            objects_bg: self.temporal_gpu.as_ref().expect("temporal gpu").objects_bg.clone(),
+            objects_bg: self.taa.gpu.as_ref().expect("temporal gpu").objects_bg.clone(),
             jitter_ndc: info.jitter_ndc,
             jitter_px: info.jitter_px,
             phase_count: info.phase_count,
@@ -244,7 +244,7 @@ impl Core {
         if let Some(f) = self.up.temporal.as_mut() {
             f.reset_history();
         }
-        if let Some(t) = self.temporal.as_mut() {
+        if let Some(t) = self.taa.temporal.as_mut() {
             t.cut();
         }
     }
@@ -299,13 +299,14 @@ impl Core {
             return None;
         }
         let key = (width, height, samples | if hdr { HDR_KEY as u32 } else { 0 });
-        if self.ms_cache.len() > TARGET_CACHE_SIZES && !self.ms_cache.contains_key(&key) {
-            self.ms_cache.clear();
+        if self.cache.ms.len() > TARGET_CACHE_SIZES && !self.cache.ms.contains_key(&key) {
+            self.cache.ms.clear();
         }
         let device = &self.device;
         let format = if hdr { HDR_FORMAT } else { self.config.format };
         let (color, depth) = self
-            .ms_cache
+            .cache
+            .ms
             .entry(key)
             .or_insert_with(|| {
                 let make = |label: &str, format| {
@@ -380,7 +381,7 @@ impl Core {
         let max = self.device.limits().max_texture_dimension_2d;
         let size = (((width as f32 * scale).round() as u32).clamp(1, max), ((height as f32 * scale).round() as u32).clamp(1, max));
         // ENHANCEMENT ENH-TEMPORAL: a debug view that shows the vectors / masks as they are: no post chain over it
-        let dbg_only = temporal && self.temporal.as_ref().is_some_and(|t| matches!(t.cfg.view, crate::temporal::View::Velocity | crate::temporal::View::Reactive | crate::temporal::View::Reproj));
+        let dbg_only = temporal && self.taa.temporal.as_ref().is_some_and(|t| matches!(t.cfg.view, crate::temporal::View::Velocity | crate::temporal::View::Reactive | crate::temporal::View::Reproj));
         // ENHANCEMENT E21: the eye adaptation of the race's main view (the float scene, the switch on)
         let eye = hdr.is_some() && scene.eye && self.enhancements.is_on(crate::E21) && !dbg_only;
         // ENHANCEMENT E19: dither the float image's rounding to 8 bits (needs the float image)
@@ -409,9 +410,9 @@ impl Core {
         // the post chain follows the 3-D image's passes in the frame's encoder
         let _cpu = crate::prof::cpu_span("post chain + tone map");
         let mut encoder = self.frame_cmds.take(&self.device);
-        let mut sprites = std::mem::take(&mut self.frame_scratch.sprites);
+        let mut sprites = std::mem::take(&mut self.cache.scratch.sprites);
         let n = self.upload_sprites(&mut encoder, scene, true, aspect, &mut sprites);
-        self.frame_scratch.sprites = sprites;
+        self.cache.scratch.sprites = sprites;
         // the scene image the post chain carries: the scaled 3-D image until a pass makes one of its own
         let mut chain = chain::PostChain::new(blit.image_bind_group(), &s3.view);
         // ENHANCEMENT ENH-TEMPORAL: the debug pass over the float scene (the TAA resolve, or a debug view of the vectors / masks)
@@ -430,13 +431,13 @@ impl Core {
         let to = TonePresent { dest: &split.dest, dest_tex: &split.dest_tex, depth: out.depth, size: (width, height), sprites: n, smaa, eye, edr, bloom: bloom.is_some() };
         self.present_tonemap(scene, &mut encoder, &blit, &chain, &s3, &to);
         self.frame_cmds.park(encoder);
-        self.scale_blit = Some(blit);
+        self.up.scale_blit = Some(blit);
     }
 
     /// The scale blit of `key`: the one kept from the last frame when it is for the same key, else a new one (the tone map takes
     /// ENHANCEMENT E21's eye and E10's bloom group layouts).
     fn take_blit(&mut self, key: ToneKey) -> ScaleBlit {
-        match self.scale_blit.take() {
+        match self.up.scale_blit.take() {
             Some(b) if b.key == key => b,
             _ => {
                 let eye_layout = if key.eye { self.post.eye.as_ref().map(|e| &e.state_layout) } else { None };
@@ -453,11 +454,11 @@ impl Core {
         // the lens probe reads this image, at the probe's pixel in its (scaled) size
         // ENHANCEMENT E7: `cur_hdr` makes `encode_frame` build for the float image
         // ENHANCEMENT ENH-TEMPORAL: the jitter, the vector / mask targets, the temporal pipeline set
-        self.cur_temporal = if temporal { Some(self.temporal_begin(camera, aspect, scene.mirror, s.size, width)) } else { None };
+        self.taa.cur = if temporal { Some(self.temporal_begin(camera, aspect, scene.mirror, s.size, width)) } else { None };
         self.cur_hdr = hdr;
         // ENHANCEMENT UPSCALE-SOFT: an upscaler's view (FSR 3.1 / MetalFX temporal, MetalFX spatial) samples its textures for the
         // window's pixel (`upscale::mip_bias`); E3's plain scale and the debug TAA keep the materials' own bias
-        self.cur_lod_shift = if fsr_on {
+        self.up.cur_lod_shift = if fsr_on {
             crate::upscale::mip_bias(s.size.0, width, true)
         } else if self.up.upscale_active && self.up.upscaler.is_some() {
             crate::upscale::mip_bias(s.size.0, width, false)
@@ -465,7 +466,7 @@ impl Core {
             0.0
         };
         self.encode_frame(FrameDesc { scene, clear: scene.clear_color, with_sprites: false, camera, view: &s.view, target: &s.tex, can_copy: true, depth: &s.depth, aspect, depth_far: VIEW_FAR, ms: s.ms.as_ref() });
-        self.cur_lod_shift = 0.0;
+        self.up.cur_lod_shift = 0.0;
         self.cur_hdr = None;
         // PERF (picture identical): the main view's 3-D image goes to the GPU before its post chain is encoded, so the GPU
         // draws it while the CPU records the chain (the queue runs the submits in order; RE/notes/RENDER-AUDIT-2026-11-15.md §12)
@@ -478,9 +479,9 @@ impl Core {
     /// debug pass over the float scene (the TAA resolve, or a debug view of the vectors / masks; not under FSR).
     fn temporal_debug_pass(&mut self, scene: &Scene, camera: &Camera, aspect: f32, encoder: &mut wgpu::CommandEncoder, chain: &mut chain::PostChain, s: &Scaled3d) {
         let fsr_on = self.up.temporal_active;
-        let (Some(t), Some(tp)) = (self.cur_temporal.take(), self.temporal.as_mut()) else { return };
+        let (Some(t), Some(tp)) = (self.taa.cur.take(), self.taa.temporal.as_mut()) else { return };
         if let Some(tg) = tp.targets.as_ref() {
-            self.temporal_inputs = Some(crate::temporal::Inputs {
+            self.taa.inputs = Some(crate::temporal::Inputs {
                 color: s.tex.clone(),
                 depth: s.depth.texture().clone(),
                 motion_vectors: tg.mv.clone(),
@@ -513,12 +514,12 @@ impl Core {
         let mut done = false;
         if !self.up.temporal_out.as_ref().is_some_and(|o| o.size == out_size) {
             let up = self.up.temporal.as_ref().expect("fsr backend");
-            let img = RtImage::new(&self.device, "fsr output", &self.layouts.sprite, &self.samplers.sprite, out_size.0, out_size.1, up.output_format(), up.output_usage() | wgpu::TextureUsages::TEXTURE_BINDING);
+            let img = RtImage::new(&self.device, RtSpec { label: "fsr output", layout: &self.layouts.sprite, sampler: &self.samplers.sprite, size: out_size, format: up.output_format(), usage: up.output_usage() | wgpu::TextureUsages::TEXTURE_BINDING });
             crate::upscale::mark_written(&self.device, &self.queue, &img.tex);
             self.up.temporal_out = Some(img);
         }
         let RtImage { tex: out_tex, view: out_view, bg: out_bg, .. } = self.up.temporal_out.as_ref().expect("fsr output");
-        match (self.temporal_inputs.as_ref(), self.up.temporal.as_mut()) {
+        match (self.taa.inputs.as_ref(), self.up.temporal.as_mut()) {
             (Some(inp), Some(up)) => {
                 // ENHANCEMENT ENH-UPSCALER: FSR's RCAS strength follows E39 (MetalFX: the RCAS pass below, UPSCALE-SOFT)
                 up.set_sharpness(crate::enhancements::fsr_sharpness(self.enhancements.level(crate::E39)));
@@ -576,7 +577,7 @@ impl Core {
             }
             let imgs = self.up.upscale_images.as_ref().expect("upscale images");
             if smaa {
-                let sm = self.smaa.get_or_insert_with(|| crate::smaa::Smaa::new(&self.device, &self.queue, self.config.format));
+                let sm = self.passes.smaa.get_or_insert_with(|| crate::smaa::Smaa::new(&self.device, &self.queue, self.config.format));
                 let ldr = sm.ldr(&self.device, iw, ih);
                 blit.draw(encoder, &ldr, tone_eye, img_bg, gain);
                 sm.run(encoder, &imgs.input_view);
@@ -614,7 +615,7 @@ impl Core {
             crate::prof::mark(encoder, Stage::UpscalePresent);
         } else if smaa {
             // ENHANCEMENT E35: the tone map writes the window-sized image SMAA reads; SMAA writes the destination
-            let sm = self.smaa.get_or_insert_with(|| crate::smaa::Smaa::new(&self.device, &self.queue, self.config.format));
+            let sm = self.passes.smaa.get_or_insert_with(|| crate::smaa::Smaa::new(&self.device, &self.queue, self.config.format));
             let ldr = sm.ldr(&self.device, width, height);
             blit.draw(encoder, &ldr, tone_eye, img_bg, gain);
             sm.run(encoder, dest);

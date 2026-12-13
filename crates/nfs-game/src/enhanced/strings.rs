@@ -150,8 +150,15 @@ pub fn is_russian(strings: &Strings) -> bool {
 fn text_row(en: &str, ru: &str, russian: bool) -> String {
     let s = if russian { ru } else { en };
     // the strings the game draws are byte strings of the install's code page (Windows-1251 for
-    // Russian), carried as `cp1252` chars (`nfs_formats::locale`)
-    s.chars().map(|c| typed_char(c).unwrap_or('?')).collect()
+    // Russian), carried as `cp1252` chars (`nfs_formats::locale`). «ё» / «Ё» keep their own bytes 0xB8 / 0xA8: the `.ffn`
+    // lays them out and draws them as «е» / «Е», E53's open font as «ё» / «Ё» (PORT-DEVIATION D26, `text::open_font::yo_slot`)
+    s.chars()
+        .map(|c| match c {
+            'ё' => '\u{B8}',
+            'Ё' => '\u{A8}',
+            c => typed_char(c).unwrap_or('?'),
+        })
+        .collect()
 }
 
 /// ENHANCEMENTS E7 / E31 on top of master's photo mode (PORT-DEVIATION D46, `nfs_game::photo`): the depth-of-field lines of
@@ -181,7 +188,7 @@ pub fn reason_text(dep: &nfs_renderer::EnhancementDependency, by: u8, russian: b
         (_, false) => "upscaler",
         (_, true) => "апскейлер",
     };
-    let name = |tok: &'static str| ENHANCEMENT_REGISTRY.iter().find(|e| e.token == tok).map_or(tok, |e| e.name[russian as usize]);
+    let name = |sw: nfs_renderer::EnhancementSwitch| ENHANCEMENT_REGISTRY[sw.0 as usize].name[russian as usize];
     match (dep.cond, russian) {
         (C::Needs(t), false) => format!("inactive: needs '{}'", name(t)),
         (C::Needs(t), true) => format!("не действует: нужен «{}»", name(t)),
@@ -190,8 +197,8 @@ pub fn reason_text(dep: &nfs_renderer::EnhancementDependency, by: u8, russian: b
         (C::TemporalUpscaler, false) => format!("inactive: a temporal upscaler ({up}) replaces the anti-aliasing"),
         (C::TemporalUpscaler, true) => format!("не действует: временной апскейлер ({up}) заменяет сглаживание"),
         // UPSCALE-SOFT: a temporal backend chosen with E7 off
-        (C::TemporalNeedsHdr, false) => format!("inactive: the temporal {up} works on the HDR image: needs '{}' (or MetalFX 'simple')", name("E7")),
-        (C::TemporalNeedsHdr, true) => format!("не действует: временному {up} нужно HDR-изображение: нужен «{}» (или «простой» MetalFX)", name("E7")),
+        (C::TemporalNeedsHdr, false) => format!("inactive: the temporal {up} works on the HDR image: needs '{}' (or MetalFX 'simple')", name(nfs_renderer::E7)),
+        (C::TemporalNeedsHdr, true) => format!("не действует: временному {up} нужно HDR-изображение: нужен «{}» (или «простой» MetalFX)", name(nfs_renderer::E7)),
         // (a pack folder whose files match no texture of the game: the log names one and the file names it expects)
         (C::NoHdPack, false) if nfs_renderer::hd_textures() == nfs_renderer::HdTextures::Unmatched => "not available: no file in hd_textures matches the game's textures (see the log)".to_string(),
         (C::NoHdPack, true) if nfs_renderer::hd_textures() == nfs_renderer::HdTextures::Unmatched => "недоступно: файлы в hd_textures не подходят к текстурам игры (см. лог)".to_string(),
@@ -214,7 +221,7 @@ pub fn with_extras(mut s: Strings) -> Strings {
     put(STR_HINT, "switched live", "действуют сразу");
     put(STR_ENTRY, "enhancements", "улучшения");
     put(STR_DEFAULTS, "defaults", "по умолчанию");
-    put(STR_LITE, "light", "легкий"); // no "ё" in the front end's font (it drew as ","), so the button reads «легкий»
+    put(STR_LITE, "light", "лёгкий"); // «легкий» with E53 off: no `.ffn` has «ё» (`text_row`)
     put(STR_AUTO, "auto", "авто");
     put(STR_AUTO_NOTICE, "Graphics settings chosen for this computer.", "Настройки графики подобраны под этот компьютер.");
     put(STR_AUTO_NET, "Graphics settings cannot be chosen during a network game.", "Подбор настроек графики недоступен в сетевой игре.");

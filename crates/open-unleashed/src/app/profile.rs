@@ -26,7 +26,7 @@ impl App {
             {
                 c.side.opponent_cars = Some((sel, self.ko.opp_cars.iter().map(|o| nfs_game::save::opponent_car_image(&c.tables, o)).collect()));
             }
-            c.side.playlist = playlist;
+            c.side.playlist = Some(playlist);
             c.side.settings = settings;
             // `OwnedCars.Car`'s index as its Save 0x4F5B30 reads it (`vtbl[+0x28]`, always
             // within the garage: 0x4BC240 keeps it so)
@@ -52,12 +52,13 @@ impl App {
         nfs_game::save::SaveSide {
             knockout: Some(nfs_game::save::KnockoutProgress::from_state(&nfs_formats::sav::KnockoutState::default())),
             personalities: Some(Vec::new()),
-            playlist: self.current_playlist(),
+            playlist: Some(self.current_playlist()),
             settings: self.current_settings(),
             tournament: nfs_game::save::TournamentFe::default(),
             opponent_cars: None,
             owned_car_selection: 0,
             name_input: String::new(),
+            loaded: None,
         }
     }
 
@@ -119,6 +120,10 @@ impl App {
         out.push(("Game.GameType".into(), u32::from(self.fe.game_type)));
         out.push(("Comms.GameMode".into(), self.fe.comms_game_mode));
         out.push(("Factory.ProfileNum".into(), self.fe.factory_profile as u32));
+        // `Comms.Positional` (`FELocalizedTextAccessor`, 0x50BB03: the list 0x5B9674 of two, 281 / 282): its row `[this+0x18]` through
+        // the generic Save 0x4BC460 — the launch's `SaveInfo` (0x4D52EA) writes it, and the next front-end entry's `LoadAccessors`
+        // (0x4B7FD0 at 0x4D3B52) sets it back after 0x50BB1C re-registered it on 1 (`lobby.md` §14)
+        out.push(("Comms.Positional".into(), u32::from(self.net.comms_positional)));
         out.extend(RANGE_ACCESSORS.iter().filter_map(|(n, ..)| self.range_value(n).map(|(v, lo, _)| (n.to_string(), (v - lo) as u32))));
         // the knockout table `Track1..7.*` (0x4F9790), each its list index: `Laps` 0…7 (the count
         // less one, 0x4FC1BC), `Direction` 0…3, `Traffic` 0…3 — `Track1.Laps` / `.Traffic` are
@@ -196,6 +201,12 @@ impl App {
                         _ => self.fe.factory_profile = clamp_index(*d, 6) as usize,
                     }
                 }
+            } else if name == "Comms.Positional" {
+                // its Load 0x4BC480 → `SetSelection` 0x4BC240: the row clamped into the two of 0x5B9674, `+0x18` written, no commit (the
+                // registration's fifth argument is 0). 0x4BC240 then sends `(0x14, row)` whenever 0x4B7F70 holds — on a host back
+                // from a network race, the row it saved at that launch, which the launch stream already gave every machine; the
+                // port's host sends a row only when it differs from the last sent (`net_sync_options`), so that repeat is not made
+                self.net.comms_positional = comms_positional_row(*d);
             } else if let Some((_, key, _, lo, hi)) = RANGE_ACCESSORS.iter().find(|(n, ..)| *n == name) {
                 let v = clamp_index(*d, (hi - lo + 1) as u32) as i32 + lo;
                 let a = &mut self.snd.audio_settings;
@@ -282,11 +293,13 @@ impl App {
             }
             self.ko.opp_cars = cars.iter().map(nfs_game::save::opponent_car_of).collect();
         }
-        // the CD player's list. *Port-only:* every `.sav` this port wrote before 2026-09-26 has
-        // an empty `CDPlayer` module whatever the list was (the module was fed from a copy only a
-        // race abort refreshed), so an empty list keeps `fe.txt`'s — the original would take it.
-        if !side.playlist.is_empty() {
-            self.set_cd_playlist(side.playlist.iter().map(|i| *i as usize).collect());
+        // the CD player's list: the module's loader 0x4BE170 replaces `[0x65B62C]` with the saved
+        // one, an empty one too — the race then plays no music (`MusicPlay` 0x4AE61C finds no
+        // list). Only a file without the module keeps the start-up list (0x4BE3D0, every `game*`).
+        // *(Until 2026-12-06 an empty list kept the start-up one: `.sav`s this port wrote before
+        // 2026-09-26 carry an empty module whatever the player chose.)*
+        if let Some(list) = side.playlist.as_ref() {
+            self.set_cd_playlist(list.iter().map(|i| *i as usize).collect());
         }
         // the tournament the screen is on and its remaining-events row (0x5029F0)
         if let Some(row) = self.career.as_mut().and_then(|c| c.apply_tournament_fe(side.tournament)) {
@@ -307,6 +320,13 @@ impl App {
         // **after** the accessor pass, so the `Track<n>.Track` / `LoopedTrack.Track` indices above
         // were clamped (0x4BC240) against the lists as they stood before the load
         self.rebuild_track_lists();
+        // the file as loaded, against what a save would write right now: a later save writes back
+        // every piece the session has not changed as it was read (`LoadedProfile`, `savegame.md`
+        // §4.7b) — the original's `SaveInfo` writes the globals its loaders filled
+        self.sync_save_side_state();
+        if let Some(c) = self.career.as_mut() {
+            nfs_game::save::remember_loaded(&mut c.side, s, &c.career, &c.tables, &c.profile);
+        }
     }
 
     /// The chronicle year 0x4FBC10 gates the tracks on, `[0x5DB764]` (0x5032C0): the profile's
@@ -369,10 +389,11 @@ impl App {
     pub(crate) fn rebuild_track_lists(&mut self) {
         let year = self.career_year();
         let catalog = self.career.as_ref().map(|c| c.tables.catalog.clone()).unwrap_or_else(|| self.fe_car_catalog());
+        let model_dir = self.paths.car_model_dir();
         if let Some(m) = self.fe.menu.as_mut().or(self.fe.menu_template.as_mut()) {
             m.set_track_lists(&self.fe.track_tables, year, self.fe.game_type);
-            m.set_cars(&catalog, self.fe.game_type);
-            m.set_cars2(&catalog, year);
+            m.set_cars(&catalog, self.fe.game_type, &model_dir);
+            m.set_cars2(&catalog, year, &model_dir);
         }
     }
 
@@ -475,17 +496,13 @@ impl App {
         tracing::info!(pad, "the keyboard's factory rows take the connected pad's layout (D44 item 9)");
     }
 
-    /// Which accessor `CARSETTINGS.CAR` forwards to — 0x4B88F0's switch on `Game.GameType`. The
-    /// port has no numeric game type of its own, so it derives the three cases 0x4B88F0
-    /// distinguishes and nothing finer: a factory-driver mission is **9**, a career event pending or
-    /// a career loaded at all is the Evolution **4**, and everything else is **0**.
+    /// Which accessor `CARSETTINGS.CAR` forwards to — 0x4B88F0's switch on `Game.GameType` (slot 0x28 of its accessor):
+    /// 4 → `OwnedCars.Car` (0x4B891B), 9 → `FactoryDriver.Car` (0x4B894C), every other type `zMergedList.Car`.
     pub(crate) fn car_settings_delegate(&self) -> &'static str {
-        if self.mission.is_some() {
-            "FactoryDriver.Car"
-        } else if self.career.is_some() {
-            "OwnedCars.Car"
-        } else {
-            "zMergedList.Car"
+        match self.fe.game_type {
+            game_type::TOURNAMENT => "OwnedCars.Car",
+            game_type::MISSION => "FactoryDriver.Car",
+            _ => "zMergedList.Car",
         }
     }
 }
@@ -515,10 +532,51 @@ pub(crate) fn apply_camera_option(name: &str, d: u32, list: &mut [i32; 4], curre
     }
 }
 
+/// `Comms.Positional`'s saved dword onto the accessor's row: `SetSelection` 0x4BC240 clamps it into the list 0x5B9674 (two items,
+/// 281 "input exchange" / 282 "positional"), so anything above 1 is row 1 and row 1 is positional.
+pub(crate) fn comms_positional_row(d: u32) -> bool {
+    nfs_game::save::clamp_index(d, 2) == 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::career_ui::CareerUi;
+
+    /// LOBBY-RACE-LEFT: `Comms.Positional`'s row is in the profile's accessor block as the original writes it (0x4BC460, a plain
+    /// dword under its name, `nfs_formats::sav`'s table) and comes back through `LoadAccessors` (0x4BC480 → 0x4BC240, clamped).
+    #[test]
+    fn comms_positional_is_saved_and_loaded_with_the_profile() {
+        assert!(!comms_positional_row(0));
+        assert!(comms_positional_row(1));
+        assert!(comms_positional_row(7), "0x4BC240 clamps into the two rows");
+        let Ok(paths) = GamePaths::locate() else {
+            eprintln!("skipping: original game data not found");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("nfs-commspos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut ui = CareerUi::load(&paths).unwrap();
+        ui.save_dir = dir.clone();
+        assert!(ui.create_profile("Pos", 8));
+        let p = nfs_game::save::Profile::new("Pos", 8);
+        assert!(ui.switch_profile(&p));
+        ui.side.settings.options = vec![("Comms.Positional".into(), 0)];
+        ui.save();
+        let bytes = std::fs::read(p.path(&dir)).unwrap();
+        let sav = nfs_formats::sav::SaveFile::parse(&bytes).unwrap();
+        let block = sav.accessors.as_ref().expect("the accessor block");
+        assert!(
+            block.entries.iter().any(|(n, v)| n == "Comms.Positional" && *v == nfs_formats::sav::AccessorValue::Dword(0)),
+            "written as the original's FELocalizedTextAccessor: one dword"
+        );
+        let mut fresh = CareerUi::load(&paths).unwrap();
+        fresh.save_dir = dir.clone();
+        assert!(fresh.switch_profile(&p));
+        let row = fresh.side.settings.options.iter().find(|(n, _)| n == "Comms.Positional").map(|(_, d)| comms_positional_row(*d));
+        assert_eq!(row, Some(false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// ISS4-CAMSAVE: the camera tab's list and slot survive the quit's save (0x4D52EA,
     /// `App::fe_quit_save` -> `CareerUi::save`) and come back through the next start's `LoadInfo`

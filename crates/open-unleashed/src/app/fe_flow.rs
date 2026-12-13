@@ -23,6 +23,8 @@ impl App {
             // 0x50CC4F: "yes" to 811 is 0x4D56E0(0) — the front end is over, and its tail saves
             // the profile (0x4D52EA) before main quits
             Some((true, DialogFor::Quit)) => {
+                // the hand-off and the front end's exit (0x4D56E0, 0x4D2DE0), then the run's tail
+                self.fe_quit_handoff();
                 self.fe_quit_save();
                 event_loop.exit();
                 true
@@ -80,7 +82,7 @@ impl App {
                     && let Some(c) = self.career.as_mut()
                 {
                     let ask: u32 = typed.parse().unwrap_or(0);
-                    let sel = c.car_sel.min(c.career.garage.len().saturating_sub(1));
+                    let sel = garage_sel(c);
                     if c.career.list_for_sale(sel, ask).is_ok() {
                         c.market_tick(&mut self.fe_rng);
                     }
@@ -112,10 +114,13 @@ impl App {
                 if let Err(e) = std::fs::write(netplay::game_name_path(), &name) {
                     tracing::debug!(error = %e, "Comms.GameName not kept");
                 }
+                self.net.game_name = Some(name.clone());
                 if self.internet_session() {
-                    self.lobby_create(&name);
+                    self.lobby_create();
                     return false;
                 }
+                // 0x509A00 on a LAN: the descriptor is built and copied to 0x699E20 (0x509A1E) here too
+                self.net.desc_sent = Some(self.own_descriptor());
                 let opened = self.net.lobby.as_ref().map(|l| l.create(&name));
                 if let Some(r) = opened {
                     self.open_network_session("CREATE", r);
@@ -123,7 +128,9 @@ impl App {
                 false
             }
             Some((false, DialogFor::NetGameName)) => false,
-            Some((_, DialogFor::NetName | DialogFor::NetFail | DialogFor::NetConnecting | DialogFor::UpdateCheck)) => {
+            // 0x513440's notice: the tick that raised it did the rest (0x509550, `comm_tick`)
+            Some((_, DialogFor::NetFail)) => false,
+            Some((_, DialogFor::NetName | DialogFor::NetConnecting | DialogFor::UpdateCheck)) => {
                 self.fe_back_callback(event_loop);
                 false
             }
@@ -133,7 +140,7 @@ impl App {
                 let typed = self.fe.dialog_input.take().unwrap_or_default();
                 let n: i32 = if typed.is_empty() { -1 } else { typed.parse().unwrap_or(0) };
                 if let Some(c) = self.career.as_mut() {
-                    let sel = c.car_sel.min(c.career.garage.len().saturating_sub(1));
+                    let sel = garage_sel(c);
                     if let Some(o) = c.career.garage.get_mut(sel) {
                         o.trim.decal = n.clamp(-1, 99) as i8;
                     }
@@ -201,7 +208,7 @@ impl App {
         let Some(ui) = self.career.as_ref() else { return };
         let Some(i) = ui.career.pending_offer() else { return };
         let car = &ui.career.garage[i];
-        let name = ui.tables.car(car.car_id).map(|c| c.display_name.clone()).unwrap_or_default();
+        let name = car.record(&ui.tables).map(|c| c.display_name.clone()).unwrap_or_default();
         let fmt = self.fe.strings.get(807).unwrap_or_default();
         // "%d … %s … %d": the offer, the name, the asking price (0x505E95…0x505EB1)
         let text = fmt
@@ -399,8 +406,8 @@ impl App {
         }
         let Some(c) = self.career.as_ref() else { return false };
         let car = match self.fe.game_type {
-            0..=3 => self.fe.menu.as_ref().filter(|m| m.car_garage).map(|_| c.car_sel.min(c.career.garage.len().saturating_sub(1))),
-            game_type::TOURNAMENT => (!c.career.garage.is_empty()).then(|| c.car_sel.min(c.career.garage.len() - 1)),
+            0..=3 => self.fe.menu.as_ref().filter(|m| m.car_garage).map(|_| garage_sel(c)),
+            game_type::TOURNAMENT => (!c.career.garage.is_empty()).then(|| garage_sel(c)),
             _ => None,
         };
         let Some(car) = car else { return false };

@@ -257,12 +257,15 @@ impl Vehicle {
             }
             let k = (a * 0.031_25).min(2.0);
             let m = if self.tiny { 3.0 } else { 1.2 };
-            self.velocity.y += if self.smackable && mass < 1.0 {
-                let t = self.rand16() as f32 * 0.05 * 1.525_878_9e-5 + 0.1;
-                mass.max(t) * a * 0.33
+            // 0x494964…0x4949F2: `t = r·0.05·2⁻¹⁶ + 0.1` one chain stored, `max(mass, t)·a·0.33` (or `a·[0x5B2680]`) `+ vel.y`
+            // in the register, one `fstp`
+            let dv = if self.smackable && mass < 1.0 {
+                let t = (f64::from(self.rand16()) * f64::from(0.05f32) * f64::from(1.525_878_9e-5f32) + f64::from(0.1f32)) as f32;
+                f64::from(mass.max(t)) * f64::from(a) * f64::from(0.33f32)
             } else {
-                a * 0.333_333_34
+                f64::from(a) * f64::from(crate::x87::ONE_THIRD_F32)
             };
+            self.velocity.y = (dv + f64::from(self.velocity.y)) as f32;
             self.reset_countdown = RESET_COUNTDOWN;
             // 0x49488C…0x49489A: `car+0x42C = 1` (`ebx`) unless `car+0x52C & 0x80`
             if !self.smackable {
@@ -283,25 +286,33 @@ impl Vehicle {
         } else {
             ((a * 0.031_25).min(0.33), 1.0)
         };
+        // 0x494C45…0x494D16: the body rates `car+0xD64` / `+0xD68` = dots 0x532910 stored; `+0xD6C`'s dot is stored with `fst` and
+        // its register copy is what the knock is added to; each knock `(m·k)·0.5` is one chain into the `fadd` / `fsubr` and the `fstp`
         let o = self.orientation;
         let w = self.angular_velocity;
-        let (mut pitch, mut yaw, mut roll) = (w.dot(o.row(0)), w.dot(o.row(1)), w.dot(o.row(2)));
-        let d = m * k * 0.5;
-        pitch += if zone <= 2 { -d } else { d };
-        if (2..=4).contains(&zone) {
-            yaw += d;
-            roll += d;
+        let wd = f64::from;
+        let pitch0 = dot_x87(w, o.row(0));
+        let yaw0 = dot_x87(w, o.row(1));
+        let roll0 = crate::x87::dot_x87_wide(w, o.row(2));
+        let knock = wd(m) * wd(k) * 0.5;
+        let pitch = (if zone <= 2 { wd(pitch0) - knock } else { wd(pitch0) + knock }) as f32;
+        let (yaw, roll) = if (2..=4).contains(&zone) {
+            ((wd(yaw0) + knock) as f32, (knock + roll0) as f32)
         } else {
-            yaw -= d;
-            roll -= d;
-        }
+            ((wd(yaw0) - knock) as f32, (roll0 - knock) as f32)
+        };
         if flag != 2 {
-            // PORT-DEVIATION D1 (RE/notes/PORT-DEVIATIONS.md): portable sin/cos, not std; original x87 in the roll block 0x49488C…0x4948D5.
-            let (sr, cr) = nfs_math::portable::sin_cosf(roll * std::f32::consts::TAU);
-            let u = Vec3::new(-sr * self.half_extents.x, -cr * self.half_extents.y, 0.0);
-            self.position.y += (u.x * o.row(0).y + u.y * o.row(1).y) * 0.031_25;
+            // 0x494D3C…0x494D92: `u = (−(sin(roll·2π)·hx), −(cos(roll·2π)·hy), 0)` with the stored roll and the image's double 2π
+            // (0x5327E0 / 0x5327F0), each component stored; `pos.y += dot(u, Mᵀ row 1)·(1/32)`, one chain
+            // PORT-DEVIATION D1 (RE/notes/PORT-DEVIATIONS.md): the x87 `fsin` / `fcos` of 0x5327E0 / 0x5327F0 in portable
+            // arithmetic; the register value times the half extent rounded to 53 bits (0x494D48 / 0x494D60), `fchs`, `fstp`
+            let (sr, cr) = crate::x87::sin_cos_turns_reg(roll);
+            let u = Vec3::new(-sr.fmul(wd(self.half_extents.x)) as f32, -cr.fmul(wd(self.half_extents.y)) as f32, 0.0);
+            self.position.y = (crate::x87::dot_x87_wide(u, o.col(1)) * wd(0.031_25f32) + wd(self.position.y)) as f32;
         }
-        self.angular_velocity = o.transpose() * Vec3::new(pitch, yaw, roll);
+        // 0x494D98…0x494DC8: ω = the three dots of the rates with the transposed rows (0x532A00), one `fstp` each
+        let rates = Vec3::new(pitch, yaw, roll);
+        self.angular_velocity = crate::x87::dot_cols_x87(rates, o);
         if flag != 2 {
             let lim = self.ang_limit();
             self.angular_velocity = self.angular_velocity.clamp(Vec3::splat(-lim), Vec3::splat(lim));

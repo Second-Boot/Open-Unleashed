@@ -23,10 +23,39 @@ impl IniSection {
     pub fn get_i64(&self, key: &str) -> Option<i64> {
         self.get(key)?.trim().parse().ok()
     }
+    /// A key read the way the original's ini object reads an integer: **0x523AD0** finds the value
+    /// (0x5240A0) and hands it to the CRT's `atol` (0x5A1F4A → 0x5A1EBF) — leading white space,
+    /// an optional sign, then decimal digits up to the first other character, 0 when there are
+    /// none, 32-bit wrap-around. `None` only when the key is absent (the caller's default).
+    /// What a mod's `.tpg` writes after a value — `type1=0 ;0 - roof|1 - no roof`, a tab and a
+    /// comment — is read as the number in front, where [`IniSection::get_i64`] sees no number.
+    pub fn get_atol(&self, key: &str) -> Option<i64> {
+        Some(atol(self.get(key)?))
+    }
     /// Parse a comma-separated list of floats (e.g. `tint=1.0,0.57,0.57,0.57`).
     pub fn get_f32_list(&self, key: &str) -> Option<Vec<f32>> {
         self.get(key)?.split(',').map(|s| s.trim().parse().ok()).collect()
     }
+}
+
+/// The CRT's `atol` (0x5A1EBF): white space (`isspace`: space, `\t`…`\r`) skipped, one `-` / `+`,
+/// then the decimal digits up to the first other byte, accumulated in 32 bits with wrap-around.
+pub fn atol(s: &str) -> i64 {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() && (b[i] == b' ' || (0x09..=0x0D).contains(&b[i])) {
+        i += 1;
+    }
+    let neg = b.get(i) == Some(&b'-');
+    if matches!(b.get(i), Some(b'-' | b'+')) {
+        i += 1;
+    }
+    let mut v: i32 = 0;
+    while let Some(d) = b.get(i).filter(|c| c.is_ascii_digit()) {
+        v = v.wrapping_mul(10).wrapping_add(i32::from(d - b'0'));
+        i += 1;
+    }
+    i64::from(if neg { v.wrapping_neg() } else { v })
 }
 
 #[derive(Clone, Default)]
@@ -97,6 +126,17 @@ mod tests {
         let s = ini.section("section0").unwrap();
         assert_eq!(s.get_all("texture1").collect::<Vec<_>>(), vec!["1", "2"]);
         assert_eq!(s.get_f32_list("tint"), Some(vec![1.0, 0.5]));
+    }
+
+    /// The 914/6 GT mod's `.tpg` writes a tab and a comment after its style values.
+    #[test]
+    fn atol_reads_the_number_in_front_of_a_comment() {
+        let ini = Ini::parse("[style2]\r\ncount=2\r\ngeometry1=1\t\t\r\ntype1=0\t\t\t;0 - roof|1 - no roof\r\n[file1.rnum]\r\nracedecal=1\t\t;0 - off|1 - on\r\nx=abc\r\n");
+        let s = ini.section("style2").unwrap();
+        assert_eq!((s.get_atol("geometry1"), s.get_atol("type1"), s.get_atol("type2")), (Some(1), Some(0), None));
+        let r = ini.section("file1.rnum").unwrap();
+        assert_eq!((r.get_i64("racedecal"), r.get_atol("racedecal"), r.get_atol("x")), (None, Some(1), Some(0)));
+        assert_eq!((atol("  -12x"), atol("+7"), atol(""), atol("4294967297")), (-12, 7, 0, 1));
     }
 
     #[test]

@@ -42,8 +42,10 @@ impl App {
             }
             "CREATE" => {
                 let p2p = self.fe.layout_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("peertopeerip"));
-                let stored = std::fs::read_to_string(netplay::game_name_path()).unwrap_or_default().trim().to_string();
+                let stored = self.comms_game_name().trim().to_string();
                 if p2p {
+                    // 0x509A00: the descriptor's copy 0x699E20 (0x509A1E) before the session
+                    self.net.desc_sent = Some(self.own_descriptor());
                     self.net.lobby.as_ref().map(|l| l.create(&stored))
                 } else {
                     // 0x509E80…0x509F4F: an empty accessor text becomes `sprintf(FEStrings[602], name)`;
@@ -176,7 +178,12 @@ impl App {
             Ok(mut n) => {
                 let host = n.is_host();
                 tracing::info!(cb, host, "network session open");
-                n.positional = self.net.lobby.as_ref().is_none_or(|l| l.positional);
+                // **APPROXIMATION** (direction: COMMSPOSITIONAL 0x657408 is one global per run, zero in the image and in no
+                // `fe.txt` key, written only by a launch (0x4B4DA0) and by heard `(0x14, v)` records (0x4B4B80); a session's
+                // opening writes nothing): the session's copy of the global starts from this machine's `Comms.Positional`
+                // accessor. It is read before a launch only where the global is (0x490140's arms, a player's
+                // `Comms.Data(POSITIONALUPDATES)` before the host's records come); every race overwrites it (`net_race_apply`).
+                n.positional = self.net.comms_positional;
                 self.net.session = Some(n);
                 self.net.join_notified = false;
                 self.net.lobby_sent = false;
@@ -261,7 +268,7 @@ impl App {
                 let rank = n.race_rank(i);
                 if rank > 0 {
                     r.place = rank as u32;
-                    r.time = n.race_time(i).max(0) as i32;
+                    r.time = n.race_time(i).max(0);
                     r.state = 2;
                 }
             }

@@ -375,8 +375,10 @@ pub mod record {
     pub const ADDR: usize = 0;
     /// `rec+0x14` — `"Player"`, a 16-byte field (payload `+0x3C`), the same for every profile.
     pub const PLAYER: usize = 0x14;
-    /// `rec+0x48` — `<profile>~<version>~<version>`, 20 bytes incl. the NUL (payload `+0x70`); 0x48A700
-    /// reads it as `[[this]+0x48]` with `"%[^~]~%[^~]~%s"`.
+    /// `rec+0x48` — `<profile>~3.5~<version>`, 20 bytes incl. the NUL (payload `+0x70`); 0x48A700
+    /// reads it as `[[this]+0x48]` with `"%[^~]~%[^~]~%s"`: `[this]` (the peer object's `+0`) is the host's
+    /// copy of this 0x5C-byte record, the datagram's source address at `+0`, and the dword after it
+    /// (`+0x5C`) points back at the peer object (read live, `REFERENCE-2026-12-07-NE.md`).
     pub const IDENTITY: usize = 0x48;
     pub const IDENTITY_LEN: usize = 0x14;
     /// the 0x17 dwords 0x589440 keeps

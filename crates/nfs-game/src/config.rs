@@ -9,9 +9,9 @@
 //! answered at start-up, borrowed (no clone per call; `as_str().is_some()` vs `is_set()` differ
 //! only for a non-Unicode value, so each switch keeps the test its call site always used).
 //!
-//! Semantics: the environment is **not re-read** later. The only writer in the program is
-//! `main` (`NFS_FE_CURSOR` / `NFS_FE_CLOCK` for the scripted runs), which runs before anything
-//! calls [`cfg`]; `main` calls [`init`] right after to pin the snapshot. Start-up-only reads
+//! Semantics: the environment is **not re-read** later. Nothing writes the
+//! environment: `main` hands the scripted runs' defaults of `NFS_FE_CURSOR` / `NFS_FE_CLOCK` to [`init_with_defaults`], which
+//! takes the snapshot before anything calls [`cfg`]. Start-up-only reads
 //! (`main`'s argument block, the save / game paths) stay direct `std::env` calls.
 //!
 //! `nfs-game` itself reads five of these (`NFS_FE_CLOCK` / `NFS_FE_CURSOR` / `NFS_FE_TIME` in the layout and
@@ -85,6 +85,8 @@ switches! {
     nfs_bench_drain = "NFS_BENCH_DRAIN",
     nfs_camera = "NFS_CAMERA",
     nfs_cam_at = "NFS_CAM_AT",
+    // TEST GLUE (ENHANCEMENT E55): `x,y[,until tick]` - the right stick held there for the camera's orbit (`app/orbit.rs`)
+    nfs_orbit_stick = "NFS_ORBIT_STICK",
     // TEST GLUE (ENHANCEMENTS E9 / E51, comparison stills only): a hand-set data sun (`data_sun.rs`)
     nfs_data_sun = "NFS_DATA_SUN",
     nfs_choice = "NFS_CHOICE",
@@ -117,6 +119,8 @@ switches! {
     nfs_fx_frames = "NFS_FX_FRAMES",
     nfs_hit_sweep = "NFS_HIT_SWEEP",
     nfs_hud_keys = "NFS_HUD_KEYS",
+    // TEST GLUE (ISS4B-HUDDRAG): `tick:x1,y1>x2,y2` — a scripted left-button drag of the race HUD in window pixels
+    nfs_hud_drag = "NFS_HUD_DRAG",
     nfs_lens_warmup = "NFS_LENS_WARMUP",
     nfs_loading_shot = "NFS_LOADING_SHOT",
     nfs_loading_wait = "NFS_LOADING_WAIT",
@@ -145,6 +149,13 @@ switches! {
     nfs_shot_scale = "NFS_SHOT_SCALE",
     nfs_shot_seq = "NFS_SHOT_SEQ",
     nfs_shot_size = "NFS_SHOT_SIZE",
+    // TEST GLUE (ENHANCEMENT E53 open font, `text/open_font.rs`): which open font E53 draws the letters with
+    // (`ffn` = the original's glyphs, anything else Roboto), where its file is, the strings' code page, and the
+    // front end's strings taken from `FEStrings.csv`'s column `<n>` (0 = English) instead of `FEStrings.loc` / `hud.loc`
+    nfs_e53_font = "NFS_E53_FONT",
+    nfs_e53_font_dir = "NFS_E53_FONT_DIR",
+    nfs_e53_codepage = "NFS_E53_CODEPAGE",
+    nfs_strings_csv = "NFS_STRINGS_CSV",
     // TEST GLUE: the main view's eye and target put at fixed world points for a still (`app/render_scene.rs`)
     nfs_shot_eye = "NFS_SHOT_EYE",
     nfs_temporal_dt = "NFS_TEMPORAL_DT",
@@ -161,6 +172,10 @@ switches! {
     nfs_offscreen_frames = "NFS_OFFSCREEN_FRAMES",
     // TEST GLUE: a windowed front end's per-frame animation phases and wall-time stills (`app/frame.rs` `fe_anim_log`)
     nfs_fe_anim_log = "NFS_FE_ANIM_LOG",
+    // TEST GLUE: every frame of the front end's exit (FE-EXITOUT) as a still (`app/fe_screens.rs` `fe_exit_outs`)
+    nfs_fe_exit_shots = "NFS_FE_EXIT_SHOTS",
+    // TEST GLUE: the start-up movies' redraw times, and the scripted Esc held only after a delay (`intro_run.rs` `IntroLog`)
+    nfs_intro_log = "NFS_INTRO_LOG",
     // TEST GLUE: the windowed loop's frame at given game ticks of a self-driving race (`app/frame.rs` `window_shot_due`)
     nfs_window_shot = "NFS_WINDOW_SHOT",
     // TEST GLUE: a scripted still taken as the window shows its tick (`app/glue/scripted.rs` `shot_window`)
@@ -176,7 +191,7 @@ switches! {
     nfs_traffic_seed = "NFS_TRAFFIC_SEED",
     nfs_view = "NFS_VIEW",
     // the application's remaining direct reads, moved here (REFACTOR-0119 P0): one mechanism for every fixed name
-    // (`NFS_NO_FOCUS`, `NFS_FE_CURSOR` / `NFS_FE_CLOCK` stay raw reads in `main`, which writes them before the snapshot; `NFS_ENH` is the renderer's)
+    // (`NFS_NO_FOCUS` stays a raw read in `main`; `NFS_FE_CURSOR` / `NFS_FE_CLOCK` defaults go in through `init_with_defaults`; `NFS_ENH` is the renderer's)
     nfs5_profile = "NFS5_PROFILE",
     nfs5_records_save = "NFS5_RECORDS_SAVE",
     nfs_all_cars = "NFS_ALL_CARS",
@@ -215,6 +230,9 @@ switches! {
     nfs_test_own_parts = "NFS_TEST_OWN_PARTS",
     nfs_test_own_setup = "NFS_TEST_OWN_SETUP",
     nfs_test_speedhack = "NFS_TEST_SPEEDHACK",
+    nfs_test_idle = "NFS_TEST_IDLE",
+    nfs_test_spc_alpha = "NFS_TEST_SPC_ALPHA",
+    nfs_test_spc_uv = "NFS_TEST_SPC_UV",
     nfs_traffic = "NFS_TRAFFIC",
 }
 
@@ -243,9 +261,18 @@ pub fn cfg() -> &'static Config {
     CONFIG.get_or_init(Config::from_env)
 }
 
-/// Pin the snapshot now (idempotent) — `main` calls it once its own `set_var`s are done.
-pub fn init() {
-    let _ = cfg();
+/// Take the snapshot now with defaults for the two scripted-run switches that the environment did not name:
+/// `NFS_FE_CURSOR` (the parked pointer) and `NFS_FE_CLOCK` (the preloaded screen clock). An explicit environment value wins.
+/// `main` calls it before anything reads [`cfg`]; the result is `false` when the snapshot already existed (the defaults are lost).
+pub fn init_with_defaults(fe_cursor: Option<&str>, fe_clock: Option<&str>) -> bool {
+    let mut c = Config::from_env();
+    if let Some(v) = fe_cursor.filter(|_| !c.nfs_fe_cursor.is_set()) {
+        c.nfs_fe_cursor = Switch(Some(v.into()));
+    }
+    if let Some(v) = fe_clock.filter(|_| !c.nfs_fe_clock.is_set()) {
+        c.nfs_fe_clock = Switch(Some(v.into()));
+    }
+    CONFIG.set(c).is_ok()
 }
 
 #[cfg(test)]

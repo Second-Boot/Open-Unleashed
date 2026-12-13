@@ -192,83 +192,164 @@ pub mod car {
 
 /// Build the FE car image the save stores for one garage car (`players = true`) or one car the
 /// used-car market generated (`false`).
+///
+/// A car loaded from a `.sav` ([`OwnedCar::saved`]) is written over **its own image as it was
+/// read** — Save 0x4EE8D0 writes the object back with the flat copy its loader made (0x4EE8E4 /
+/// 0x4EE76A), so the instance dword, the record at `+4` (an add-on car's edited one included) and
+/// the padding bytes between the career fields come back as they were — and only the groups of
+/// fields the career changed since the load are rewritten (`savegame.md` §4.7b). A car the port
+/// built gets the catalogue's record, as `FECar::init` 0x4EEBA0 copied it.
 fn car_image(tables: &CareerTables, c: &OwnedCar, players: bool) -> SavedCar {
-    // car+0x00, the instance dword: nothing reads it back (see the module doc above), so it is
-    // left at the buffer's own zero rather than an invented per-car index.
-    let mut image = vec![0u8; FE_CAR_IMAGE];
-    if let Some(i) = tables.catalog.iter().position(|e| e.id == c.car_id) {
-        let base = i * CAR_RECORD_SIZE;
-        if let Some(rec) = tables.raw.car.get(base..base + CAR_RECORD_SIZE) {
-            image[car::RECORD..car::RECORD + CAR_RECORD_SIZE].copy_from_slice(rec);
+    let base = c.saved.as_ref().map(|s| s.base.as_ref());
+    // whether a group of fields must be written: always for a port-built car, else only when the
+    // career changed it since the load
+    let changed = |same: &dyn Fn(&OwnedCar) -> bool| base.is_none_or(|b| !same(b));
+    let mut car = match &c.saved {
+        Some(s) => s.car.clone(),
+        None => {
+            // car+0x00, the instance dword: nothing reads it back (see the module doc above), so
+            // it is left at the buffer's own zero rather than an invented per-car index.
+            let mut image = vec![0u8; FE_CAR_IMAGE];
+            if let Some(i) = tables.catalog.iter().position(|e| e.id == c.car_id) {
+                let base = i * CAR_RECORD_SIZE;
+                if let Some(rec) = tables.raw.car.get(base..base + CAR_RECORD_SIZE) {
+                    image[car::RECORD..car::RECORD + CAR_RECORD_SIZE].copy_from_slice(rec);
+                }
+            }
+            SavedCar::new(image)
         }
-    }
+    };
     // The six appearance dwords (`savegame.md` §4.7a): the colours the paint shop's rows hold —
     // interior `rec+0x530 + 16·i`, stripes `rec+0x3F0` / `rec+0x3F4 + 16·i`, each packed
-    // big-endian as the getters read them — the package index and the race number. A bought
-    // car's rows are what the dealership had (0x501CF0: the interior chosen there, paint set 0's
-    // stripes, package 0x508E70's 0).
+    // big-endian as the getters read them — the package index and the race number, all off the
+    // object's own record. A bought car's rows are what the dealership had (0x501CF0: the
+    // interior chosen there, paint set 0's stripes, package 0x508E70's 0).
     // (history: `game-history.md` §18.2)
-    let be = |o: usize| bytes::get_u32_be(&image, car::RECORD + o).unwrap_or(0);
-    let t = c.trim;
-    let (s1, s2, int) = (be(0x3F0 + 16 * t.stripe1 as usize), be(0x3F4 + 16 * t.stripe2 as usize), be(0x530 + 16 * t.interior as usize));
-    let mut car = SavedCar::new(image);
-    // a colour that is not a row — a saved custom colour chosen in the paint shop — is written as
-    // the dword itself, which is all the original ever keeps there (§4.7a, `OwnedCar::custom`)
-    let [cx, ci, c1, c2] = c.custom;
-    if let Some(p) = tables.car(c.car_id).and_then(|e| e.paint_sets.get(c.paint_set as usize)) {
-        car.set_field_u32(car::EXT_COLOUR, cx.unwrap_or(p.packed[0]));
-        car.set_field_u32(car::INT_COLOUR, ci.unwrap_or(int));
-        car.set_field_u32(car::S1_COLOUR, c1.unwrap_or(s1));
-        car.set_field_u32(car::S2_COLOUR, c2.unwrap_or(s2));
-        car.set_field_u32(car::PACKAGE_NUM, t.package as u32);
-        car.set_field_u32(car::DECAL_NUM, t.decal as i32 as u32);
+    if changed(&|b| b.paint_set == c.paint_set && b.trim == c.trim && b.custom == c.custom) {
+        let be = |o: usize| bytes::get_u32_be(&car.image, car::RECORD + o).unwrap_or(0);
+        let t = c.trim;
+        let (s1, s2, int) = (be(0x3F0 + 16 * t.stripe1 as usize), be(0x3F4 + 16 * t.stripe2 as usize), be(0x530 + 16 * t.interior as usize));
+        // a colour that is not a row — a saved custom colour chosen in the paint shop — is written as
+        // the dword itself, which is all the original ever keeps there (§4.7a, `OwnedCar::custom`)
+        let [cx, ci, c1, c2] = c.custom;
+        if let Some(p) = c.record(tables).and_then(|e| e.paint_sets.get(c.paint_set as usize)) {
+            car.set_field_u32(car::EXT_COLOUR, cx.unwrap_or(p.packed[0]));
+            car.set_field_u32(car::INT_COLOUR, ci.unwrap_or(int));
+            car.set_field_u32(car::S1_COLOUR, c1.unwrap_or(s1));
+            car.set_field_u32(car::S2_COLOUR, c2.unwrap_or(s2));
+            car.set_field_u32(car::PACKAGE_NUM, t.package as u32);
+            car.set_field_u32(car::DECAL_NUM, t.decal as i32 as u32);
+        }
     }
-    car.set_field_u32(car::ASKING_PRICE, c.asking_price.unwrap_or(0));
-    // a market car carries its price at `+0x68C` (0x4F8577) but is not "listed": that byte is the
-    // player's own for-sale flag, and the constructor leaves it 0 (0x4EEC55…)
-    car.set_field_u8(car::LISTED, u8::from(players && c.asking_price.is_some()));
-    car.set_field_u8(car::OFFER_PENDING, u8::from(c.offer.is_some()));
-    car.set_field_u32(car::OFFER, c.offer.unwrap_or(0));
-    car.set_field_u32(car::MILEAGE, c.mileage);
-    car.set_field_u32(car::WINS, c.wins);
+    if changed(&|b| b.asking_price == c.asking_price) {
+        car.set_field_u32(car::ASKING_PRICE, c.asking_price.unwrap_or(0));
+        // a market car carries its price at `+0x68C` (0x4F8577) but is not "listed": that byte is
+        // the player's own for-sale flag, and the constructor leaves it 0 (0x4EEC55…)
+        car.set_field_u8(car::LISTED, u8::from(players && c.asking_price.is_some()));
+    }
+    if changed(&|b| b.offer == c.offer) {
+        car.set_field_u8(car::OFFER_PENDING, u8::from(c.offer.is_some()));
+        car.set_field_u32(car::OFFER, c.offer.unwrap_or(0));
+    }
+    if changed(&|b| b.mileage == c.mileage) {
+        car.set_field_u32(car::MILEAGE, c.mileage);
+    }
+    if changed(&|b| b.wins == c.wins) {
+        car.set_field_u32(car::WINS, c.wins);
+    }
     // 0x4F853E: a car the market generated has `+0x6A0 = 0`; the market's writer 0x4F7A10 stores
     // only those
     car.set_field_u8(car::OWNED, u8::from(players));
-    car.set_field_u32(car::PURCHASE_PRICE, c.purchase_price);
+    if changed(&|b| b.purchase_price == c.purchase_price) {
+        car.set_field_u32(car::PURCHASE_PRICE, c.purchase_price);
+    }
     // the zones the car was parked with (`car::ZONE_DAMAGE`); until 2026-10-01 the port left them
     // 0, so every front-end entry's reload (0x4D3B52) undented the garage car — EV1 audit
-    for (i, z) in c.damage.iter().enumerate() {
-        car.set_field_u32(car::ZONE_DAMAGE + i * 4, z.to_bits());
+    if changed(&|b| b.damage.map(f32::to_bits) == c.damage.map(f32::to_bits)) {
+        for (i, z) in c.damage.iter().enumerate() {
+            car.set_field_u32(car::ZONE_DAMAGE + i * 4, z.to_bits());
+        }
     }
     // the setup and the copy the screen's "cancel" restores from (0x4EF4C0/0x4EF4E0)
-    for (i, v) in c.setup.iter().enumerate() {
-        car.set_field_u32(car::SETUP + i * 4, v.to_bits());
-        car.set_field_u32(car::SETUP_BACKUP + i * 4, c.setup_backup[i].to_bits());
+    if changed(&|b| b.setup.map(f32::to_bits) == c.setup.map(f32::to_bits) && b.setup_backup.map(f32::to_bits) == c.setup_backup.map(f32::to_bits)) {
+        for (i, v) in c.setup.iter().enumerate() {
+            car.set_field_u32(car::SETUP + i * 4, v.to_bits());
+            car.set_field_u32(car::SETUP_BACKUP + i * 4, c.setup_backup[i].to_bits());
+        }
     }
     // Only the part id and the float at part+0x164 survive a save/load (§4.7). That float is the
     // damage the part carries, so the port writes what the car has accumulated and falls back to
     // the `nfs5.prt` record for a part that has never been raced. The stock list `car+0x75C` goes
-    // first (0x4EE8D0), each copy with its own `+0x164`.
-    car.removed = c.stock.iter().map(|(id, state)| SavedPart { id: *id as i32, state: *state }).collect();
-    car.installed = c
-        .parts
-        .iter()
-        .map(|id| {
-            let state = c.part_state.iter().find(|(pid, _)| pid == id).map(|(_, s)| *s).unwrap_or_else(|| {
-                tables
-                    .parts
-                    .iter()
-                    .position(|p| p.id == *id)
-                    .and_then(|i| bytes::get_f32(&tables.raw.prt, i * PART_RECORD_SIZE + 0x164))
-                    .unwrap_or(0.0)
-            });
-            SavedPart { id: *id as i32, state }
-        })
-        .collect();
+    // first (0x4EE8D0), each copy with its own `+0x164`. A loaded car whose lists the career has
+    // not touched writes them as read, the installed one in the loader's sort (below; PORT-DEVIATION
+    // D40's rebuilt stock list lives in the port's state only).
+    let bits = |v: &[(i16, f32)]| v.iter().map(|(id, s)| (*id, s.to_bits())).collect::<Vec<_>>();
+    if changed(&|b| b.parts == c.parts && bits(&b.stock) == bits(&c.stock) && bits(&b.part_state) == bits(&c.part_state)) {
+        car.removed = c.stock.iter().map(|(id, state)| SavedPart { id: *id as i32, state: *state }).collect();
+        car.installed = c
+            .parts
+            .iter()
+            .map(|id| {
+                let state = c.part_state.iter().find(|(pid, _)| pid == id).map(|(_, s)| *s).unwrap_or_else(|| {
+                    tables
+                        .parts
+                        .iter()
+                        .position(|p| p.id == *id)
+                        .and_then(|i| bytes::get_f32(&tables.raw.prt, i * PART_RECORD_SIZE + 0x164))
+                        .unwrap_or(0.0)
+                });
+                SavedPart { id: *id as i32, state }
+            })
+            .collect();
+    } else {
+        // the lists as read, except the installed one in the loader's order: 0x4EE853…0x4EE8AE
+        // exchange-sorts the object's `+0x758` at the load and Save 0x4EE8D0 writes the object back,
+        // so the original's next file holds the sorted list (PA-SAVNET-KO-LATE: a garage car whose
+        // file order differs, as the seed of a launch save, comes back sorted)
+        sort_installed(tables, &mut car.installed, |p| p.id);
+    }
     car
 }
 
-fn owned_from_image(tables: &CareerTables, car: &SavedCar) -> OwnedCar {
+/// [`owned_from_image`] with the image kept ([`OwnedCar::saved`]): the car the port works on carries
+/// its own record from here on, as the original's object does after Load 0x4EE6A0. `adjust` is the
+/// module loader's own touch on the car before it counts as loaded (0x4F7750's price for a market car).
+fn loaded_car(tables: &CareerTables, image: &SavedCar, adjust: impl FnOnce(&mut OwnedCar)) -> OwnedCar {
+    let record = image.image.get(car::RECORD..car::RECORD + CAR_RECORD_SIZE).and_then(|r| nfs_formats::fedata::parse_car_catalog(r).ok()).and_then(|mut v| v.pop());
+    let mut o = owned_from_image(tables, image, record.as_ref());
+    adjust(&mut o);
+    if let Some(record) = record {
+        // ENHANCEMENT E53 (open font): a record's names are Windows-1252, as the catalogue's are
+        crate::text::register_latin1_names(std::iter::once(record.display_name.clone()));
+        if tables.car(o.car_id).is_none_or(|e| e.display_name != record.display_name || e.model != record.model || e.sim != record.sim) {
+            tracing::info!(id = o.car_id, name = %record.display_name, model = %record.model, sim = %record.sim, sound = %record.sound_set, "a saved car carries its own nfs5.car record (an add-on car or an edited one)");
+        }
+        let base = Box::new(o.clone());
+        o.saved = Some(std::sync::Arc::new(crate::career::SavedCarState { car: image.clone(), record, base }));
+    }
+    o
+}
+
+/// **0x4EE853…0x4EE8AE**, the end of the FE car's loader: the installed list `+0x758` exchange-sorted — for i, for j > i, swap
+/// when 0x49C350(v[j], v[i]) ([`crate::career::part_less`]); a part id `nfs5.prt` lacks is never swapped. `id` is an entry's
+/// part id.
+fn sort_installed<T>(tables: &CareerTables, v: &mut [T], id: impl Fn(&T) -> i32) {
+    let rec = |e: &T| {
+        let id = id(e);
+        tables.parts.iter().find(|p| i32::from(p.id) == id)
+    };
+    for i in 0..v.len() {
+        for j in i + 1..v.len() {
+            if let (Some(a), Some(b)) = (rec(&v[j]), rec(&v[i]))
+                && crate::career::part_less(a, b)
+            {
+                v.swap(i, j);
+            }
+        }
+    }
+}
+
+fn owned_from_image(tables: &CareerTables, car: &SavedCar, record: Option<&nfs_formats::fedata::CarCatalogEntry>) -> OwnedCar {
     let car_id = u16::from_le_bytes([car.image.get(car::RECORD).copied().unwrap_or(0), car.image.get(car::RECORD + 1).copied().unwrap_or(0)]);
     // the rows back from the colours they hold; a colour no row holds — a custom one — is kept as
     // the colour with row 0 under it (`OwnedCar::custom`), a zero dword as row 0
@@ -314,18 +395,10 @@ fn owned_from_image(tables: &CareerTables, car: &SavedCar) -> OwnedCar {
         purchase_price: car.field_u32(car::PURCHASE_PRICE),
         asking_price: (car.field_u8(car::LISTED) != 0).then(|| car.field_u32(car::ASKING_PRICE)),
         offer: (car.field_u8(car::OFFER_PENDING) != 0).then(|| car.field_u32(car::OFFER)),
+        saved: None,
     };
-    // 0x4EE853…0x4EE8AE: the loader ends by exchange-sorting the installed list `+0x758` — for i,
-    // for j > i, swap when 0x49C350(v[j], v[i]) — whatever order the file had it in
-    let rec = |id: i16| tables.parts.iter().find(|p| p.id == id);
-    for i in 0..owned.parts.len() {
-        for j in i + 1..owned.parts.len() {
-            if let (Some(a), Some(b)) = (rec(owned.parts[j]), rec(owned.parts[i]))
-                && crate::career::part_less(a, b) {
-                    owned.parts.swap(i, j);
-                }
-        }
-    }
+    // the loader's sort of the installed list, whatever order the file had it in
+    sort_installed(tables, &mut owned.parts, |id| i32::from(*id));
     // PORT-DEVIATION D40 (RE/notes/PORT-DEVIATIONS.md): a car whose stock list `+0x75C` is empty is
     // given its stock parts (`OwnedCar::adopt_implicit_stock`, which leaves a car with a stock list
     // alone). 0x4EE6A0 loads both lists as written, but the original never writes such a car: its
@@ -337,7 +410,11 @@ fn owned_from_image(tables: &CareerTables, car: &SavedCar) -> OwnedCar {
     // races with no stock parts in `car+0x768` (0x4EEDA0 `.PARTINDEX` → 0x49C4C0), so the part-damage
     // getters 0x493980 / 0x493BC0 / 0x493A10 read 0 however damaged it is: no tyre-grip loss, no
     // suspension pull (REG-PHYS). *(PA-STOCK had dropped the rebuild here, 53c25b82.)*
-    owned.adopt_implicit_stock(tables);
+    // (the stock list of the image's own record, 0x4EE9A0 reading `FECar+0x3C0`)
+    match record {
+        Some(r) => owned.adopt_implicit_stock_from(tables, &r.stock_parts),
+        None => owned.adopt_implicit_stock(tables),
+    }
     owned.damage_pct = crate::career::car_damage_pct(tables, &owned);
     owned
 }
@@ -348,6 +425,8 @@ fn owned_from_image(tables: &CareerTables, car: &SavedCar) -> OwnedCar {
 
 /// Event-record offsets inside an `nfs5.trn` tournament (`career.md` §2, CONFIRMED).
 mod trn {
+    /// the record's eligible-car list, words (0x504A70 reads it from the table 0x5029F0 loaded), and its count word
+    pub use nfs_formats::career::{TRN_ELIGIBLE as ELIGIBLE, TRN_ELIGIBLE_COUNT as ELIGIBLE_COUNT, TRN_ELIGIBLE_MAX as ELIGIBLE_MAX};
     pub const EVENTS: usize = 0x3A0;
     pub const EVENT: usize = 0xA4;
     pub const DONE: usize = 0x30;
@@ -356,6 +435,20 @@ mod trn {
     pub const BONUS: usize = 0x64;
     pub const PRIZE: usize = 0x84;
     pub const COMPLETED: usize = 0xD3C;
+
+    /// Copy the fields the career writes ([`super::tournament_table`]) of one record from `src`
+    /// into `dst`: the completion count and, for each of the fifteen event slots between
+    /// [`EVENTS`] and [`COMPLETED`], the done byte, points, times, bonus and prize.
+    pub fn copy_runtime(dst: &mut [u8], src: &[u8]) {
+        dst[COMPLETED..COMPLETED + 2].copy_from_slice(&src[COMPLETED..COMPLETED + 2]);
+        let mut ev = EVENTS;
+        while ev + EVENT <= COMPLETED {
+            for (at, len) in [(DONE, 1), (POINTS, 16), (TIMES, 32), (BONUS, 32), (PRIZE, 32)] {
+                dst[ev + at..ev + at + len].copy_from_slice(&src[ev + at..ev + at + len]);
+            }
+            ev += EVENT;
+        }
+    }
 }
 
 fn put_u32(buf: &mut [u8], at: usize, v: u32) {
@@ -437,6 +530,20 @@ fn tournaments_from_table(tables: &CareerTables, table: &[u8]) -> std::collectio
         if completed || !events.is_empty() {
             out.insert(tour.id, TournamentState { entered: !events.is_empty(), events, completed, completions });
         }
+    }
+    out
+}
+
+/// Each saved tournament record's eligible-car list by tournament id (`word [rec]`): the list
+/// `+0x30`, `+0xDA` words long, which 0x504A70 walks from the table 0x5029F0 loaded. The count is
+/// held to the 85 words before `+0xDA` (a larger one would walk into the record's own fields).
+fn eligible_from_table(table: &[u8]) -> std::collections::BTreeMap<i16, Vec<i16>> {
+    use trn::{ELIGIBLE, ELIGIBLE_COUNT, ELIGIBLE_MAX};
+    let mut out = std::collections::BTreeMap::new();
+    for r in table.chunks_exact(TOURNAMENT_RECORD_SIZE) {
+        let n = get_i16(r, ELIGIBLE_COUNT).clamp(0, ELIGIBLE_MAX as i16) as usize;
+        // the first record of an id is the one 0x504A8E's scan stops at
+        out.entry(get_i16(r, 0)).or_insert_with(|| (0..n).map(|i| get_i16(r, ELIGIBLE + 2 * i)).collect());
     }
     out
 }
@@ -653,8 +760,10 @@ pub struct SaveSide {
     /// and nothing but the draw's two callers (0x4DE011 knockout, 0x4EBC63 quick race) and this
     /// module read it. `None` writes the running knockout series' ids, as the port did before.
     pub personalities: Option<Vec<u16>>,
-    /// `CDPlayer`, the selected music tracks `[0x65B62C]` (§4.8).
-    pub playlist: Vec<u32>,
+    /// `CDPlayer`, the selected music tracks `[0x65B62C]` (§4.8). `None` = the file carries no
+    /// `CDPlayer` module: 0x4BE170 never runs and the start-up list (0x4BE3D0) stays. An empty
+    /// list is a list: the race then plays no music (0x4AE61C).
+    pub playlist: Option<Vec<u32>>,
     /// The front-end settings, for the accessor block.
     pub settings: SavedSettings,
     /// `Tournament`'s four front-end dwords (§4.3).
@@ -673,6 +782,114 @@ pub struct SaveSide {
     /// `0TEST`) carry `""` however the name was typed (the server's files); a profile
     /// whose file carried a name keeps it.
     pub name_input: String,
+    /// The profile as `LoadInfo` read it and what a save would have written right after
+    /// ([`remember_loaded`]): a save then writes back, byte for byte, every part of the file the
+    /// session has not changed (`savegame.md` §4.7b). `None` for a career the port started itself.
+    pub loaded: Option<std::sync::Arc<LoadedProfile>>,
+}
+
+/// A loaded `.sav` and the port's own rendering of it at load time.
+///
+/// The original's `LoadInfo` 0x4DE9B0 hands every module to a loader that puts the bytes back into
+/// its globals (`PlayerInfo` 0x501610, `Tournament` 0x5029F0's whole-table copy, the accessors'
+/// Loads 0x4B7FD0, …) and `SaveInfo` 0x4DEDA0 writes those globals out again, so a profile loaded
+/// and saved with nothing done in between comes out as it went in. The port models only part of
+/// that state (its accessor block is a subset, the tournament table is rebuilt from `nfs5.trn` and
+/// the career's results), so it keeps the file and writes, piece by piece — a module, a tournament
+/// record, a header field, an accessor — the loaded bytes wherever its own rendering of the piece
+/// is still what it was at load time, and its own rendering where the session changed it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadedProfile {
+    pub file: SaveFile,
+    pub baseline: SaveFile,
+}
+
+/// Remember `file` as the profile just loaded into `career` / `side` (see [`LoadedProfile`]): the
+/// baseline is what [`career_to_sav_with`] writes for that state.
+pub fn remember_loaded(side: &mut SaveSide, file: SaveFile, career: &Career, tables: &CareerTables, profile: &Profile) {
+    side.loaded = None;
+    let baseline = career_to_sav_with(career, tables, profile, side);
+    side.loaded = Some(std::sync::Arc::new(LoadedProfile { file, baseline }));
+}
+
+/// The patch of [`LoadedProfile`]: `out` keeps a piece only where it differs from the baseline.
+fn keep_unchanged(out: &mut SaveFile, l: &LoadedProfile) {
+    let (f, b) = (&l.file, &l.baseline);
+    fn pick<T: Clone + PartialEq>(o: &mut T, b: &T, f: &T) {
+        if o == b {
+            *o = f.clone();
+        }
+    }
+    pick(&mut out.missions, &b.missions, &f.missions);
+    pick(&mut out.parts_market, &b.parts_market, &f.parts_market);
+    pick(&mut out.personalities, &b.personalities, &f.personalities);
+    pick(&mut out.knockout, &b.knockout, &f.knockout);
+    pick(&mut out.cd_player, &b.cd_player, &f.cd_player);
+    pick(&mut out.track_records, &b.track_records, &f.track_records);
+    // a module the file lacks (a port seed of before the market) stays out while nothing fills it
+    pick(&mut out.used_cars, &b.used_cars, &f.used_cars);
+    if let (Some(o), Some(b), Some(f)) = (out.tournament.as_mut(), b.tournament.as_ref(), f.tournament.as_ref()) {
+        pick(&mut o.year, &b.year, &f.year);
+        pick(&mut o.remaining_tracks, &b.remaining_tracks, &f.remaining_tracks);
+        pick(&mut o.selected, &b.selected, &f.selected);
+        pick(&mut o.era_type, &b.era_type, &f.era_type);
+        pick(&mut o.current_event, &b.current_event, &f.current_event);
+        pick(&mut o.current_tournament, &b.current_tournament, &f.current_tournament);
+        pick(&mut o.club_mode, &b.club_mode, &f.club_mode);
+        // record by record: 0x5029F0 copies the table back whole, a mod's edited records with it
+        if o.table.len() == b.table.len() && o.table.len() == f.table.len() {
+            for ((oc, bc), fc) in o.table.chunks_mut(TOURNAMENT_RECORD_SIZE).zip(b.table.chunks(TOURNAMENT_RECORD_SIZE)).zip(f.table.chunks(TOURNAMENT_RECORD_SIZE)) {
+                if oc == bc {
+                    oc.copy_from_slice(fc);
+                } else {
+                    // a record the career changed: the original's table is the loaded one with its
+                    // runtime fields moved on, so the record's own fields (a mod's eligible list,
+                    // opponents, prize car) stay as loaded and only the results are the port's
+                    let mut rec = fc.to_vec();
+                    trn::copy_runtime(&mut rec, oc);
+                    oc.copy_from_slice(&rec);
+                }
+            }
+        } else {
+            pick(&mut o.table, &b.table, &f.table);
+        }
+    }
+    if let (Some(o), Some(b), Some(f)) = (out.player.as_mut(), b.player.as_ref(), f.player.as_ref()) {
+        // the cars carry their own loaded images (`car_image`); the rest field by field
+        pick(&mut o.money, &b.money, &f.money);
+        pick(&mut o.picture, &b.picture, &f.picture);
+        // not `player_name`: `LoadInfo` overwrites `[0x691DC8]` with the loaded stem's name after the
+        // modules (0x4DEC70 → 0x501280), so the next save writes the profile's name whatever the file held
+        // `[0x691DE8]`, set once at the profile's creation (0x5012B0 at 0x4DE68D) and loaded back
+        pick(&mut o.driver_name, &b.driver_name, &f.driver_name);
+        pick(&mut o.seen_evolution_intro, &b.seen_evolution_intro, &f.seen_evolution_intro);
+        pick(&mut o.seen_factory_welcome, &b.seen_factory_welcome, &f.seen_factory_welcome);
+        pick(&mut o.seen_first_mission, &b.seen_first_mission, &f.seen_first_mission);
+        pick(&mut o.colours, &b.colours, &f.colours);
+    }
+    if let (Some(o), Some(b), Some(f)) = (out.used_cars.as_mut(), b.used_cars.as_ref(), f.used_cars.as_ref()) {
+        pick(&mut o.year, &b.year, &f.year);
+    }
+    // the accessor block in the file's order: each entry the port writes as it did at load time
+    // keeps the file's payload, a changed one takes the port's, one the port does not write stays
+    // as loaded, and one only the port writes goes at the end
+    if let (Some(o), Some(f)) = (out.accessors.as_mut(), f.accessors.as_ref()) {
+        let b = b.accessors.as_ref();
+        let mut entries: Vec<(String, AccessorValue)> = Vec::with_capacity(f.entries.len() + o.entries.len());
+        for (name, fv) in &f.entries {
+            let v = match o.entries.iter().find(|(n, _)| n == name) {
+                Some((_, ov)) if b.and_then(|b| b.entries.iter().find(|(n, _)| n == name)).is_none_or(|(_, bv)| bv != ov) => ov.clone(),
+                _ => fv.clone(),
+            };
+            entries.push((name.clone(), v));
+        }
+        for (name, ov) in &o.entries {
+            if !f.entries.iter().any(|(n, _)| n == name) {
+                entries.push((name.clone(), ov.clone()));
+            }
+        }
+        o.entries = entries;
+    }
 }
 
 /// The four dwords of the `Tournament` module (§4.3) that belong to the front end, not to the
@@ -919,7 +1136,7 @@ pub fn career_to_sav_with(c: &Career, tables: &CareerTables, profile: &Profile, 
         }
     }
     let accessors = AccessorBlock { entries };
-    SaveFile {
+    let mut out = SaveFile {
         missions: Some(mission_table(tables, c)),
         // §4.2: the player's parts inventory `[0x69A0EC]`, each part its whole `nfs5.prt` record by
         // value (0x517A30) — the table's bytes with the spare's own damage at `+0x164`
@@ -941,10 +1158,14 @@ pub fn career_to_sav_with(c: &Career, tables: &CareerTables, profile: &Profile, 
         knockout: Some(knockout.map(|k| k.to_state()).unwrap_or_default().write()),
         personalities: Some(side.personalities.clone().unwrap_or_else(|| knockout.map(|k| k.personalities.iter().map(|p| *p as u16).collect()).unwrap_or_default())),
         // §4.8: the selected music tracks
-        cd_player: Some(side.playlist.clone()),
+        cd_player: Some(side.playlist.clone().unwrap_or_default()),
         accessors: Some(accessors),
         order: Vec::new(),
+    };
+    if let Some(l) = &side.loaded {
+        keep_unchanged(&mut out, l);
     }
+    out
 }
 
 /// The inventory as `PartsMarket` writes it (0x517A30): a 0x168-byte record per spare, copied from
@@ -971,7 +1192,7 @@ pub fn career_from_sav(s: &SaveFile, tables: &CareerTables) -> Career {
     let mut c = Career::default();
     if let Some(p) = &s.player {
         c.money = p.money as i64;
-        c.garage = p.cars.iter().map(|car| owned_from_image(tables, car)).collect();
+        c.garage = p.cars.iter().map(|car| loaded_car(tables, car, |_| {})).collect();
         // `[0x691DD5]`, `[0x691D94]` and `[0x691DF5]`, the three bytes right after the two names
         // (0x501859, 0x501868, 0x501877), then the eight colours `[0x691D98]` (0x501888)
         c.seen_evolution_intro = p.seen_evolution_intro != 0;
@@ -986,10 +1207,10 @@ pub fn career_from_sav(s: &SaveFile, tables: &CareerTables) -> Career {
             .cars
             .iter()
             .map(|car| {
-                let mut o = owned_from_image(tables, car);
-                o.asking_price = Some(car.field_u32(car::ASKING_PRICE));
-                o.offer = None;
-                o
+                loaded_car(tables, car, |o| {
+                    o.asking_price = Some(car.field_u32(car::ASKING_PRICE));
+                    o.offer = None;
+                })
             })
             .collect();
     }
@@ -1002,6 +1223,7 @@ pub fn career_from_sav(s: &SaveFile, tables: &CareerTables) -> Career {
         };
         c.evolution_complete = t.club_mode != 0;
         c.tournaments = tournaments_from_table(tables, &t.table);
+        c.saved_eligible = eligible_from_table(&t.table);
     }
     // *(Until PA-SRV2 the career's year was overwritten here from `Chronicle.Year`.* That accessor is not
     // the calendar: it is the chronicle screen's own range 1948…cursor and what it saves is the
@@ -1148,13 +1370,14 @@ pub fn side_from_sav(s: &SaveFile) -> SaveSide {
     let mut side = SaveSide {
         knockout: s.knockout.as_ref().map(|b| KnockoutProgress::from_state(&KnockoutState::parse(b))),
         personalities: s.personalities.clone(),
-        playlist: s.cd_player.clone().unwrap_or_default(),
+        playlist: s.cd_player.clone(),
         settings: SavedSettings::default(),
         // 0x5029F0 stores the four back as they are
         tournament: s.tournament.as_ref().map_or_else(TournamentFe::default, |t| TournamentFe { selected: t.selected, next_event: t.remaining_tracks, current_event: t.current_event, current_tournament: t.current_tournament }),
         opponent_cars: None,
         owned_car_selection: 0,
         name_input: String::new(),
+        loaded: None,
     };
     let mut opponent_cars = None;
     let st = &mut side.settings;
@@ -1220,6 +1443,27 @@ pub fn write_profile(dir: &Path, profile: &Profile, save: &SaveFile) -> std::io:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 0x504A70 walks the saved table: list `+0x30`, count `+0xDA`, the first record of an id wins,
+    /// a count past the list's 85 words is held to them.
+    #[test]
+    fn the_saved_eligibility_is_read_from_the_tournament_table() {
+        let mut t = vec![0u8; 3 * TOURNAMENT_RECORD_SIZE];
+        let put = |t: &mut [u8], at: usize, v: i16| t[at..at + 2].copy_from_slice(&v.to_le_bytes());
+        put(&mut t, 0, 5);
+        put(&mut t, 0xDA, 2);
+        put(&mut t, 0x30, 128);
+        put(&mut t, 0x32, 224);
+        let r = TOURNAMENT_RECORD_SIZE;
+        put(&mut t, r, 5);
+        put(&mut t, r + 0xDA, 1);
+        put(&mut t, r + 0x30, 1);
+        put(&mut t, 2 * r, 9);
+        put(&mut t, 2 * r + 0xDA, 500);
+        let e = eligible_from_table(&t);
+        assert_eq!(e[&5], vec![128, 224]);
+        assert_eq!(e[&9].len(), 85);
+    }
 
     /// §4.2: the parts inventory goes out as whole `nfs5.prt` records carrying each spare's own
     /// damage (0x517A30) and comes back from them (0x517810).

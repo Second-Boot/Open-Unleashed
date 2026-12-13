@@ -150,7 +150,7 @@ impl LayoutScreen {
             // white when hovered, except `FEOpponentCarAccessor`'s five rows: their text is a literal black (0x4F58A0)
             let fg = if hovered_row && !is_opponent { tint([0xFF, 0xFF, 0xFF, 0xFF]) } else { tint(text_c) };
             match row {
-                ListRow::Text(t) => self.text(out, aspect, f, t, px + 3.0, ry + 2.0, 0.0, 0, fg),
+                ListRow::Text(t) => self.text_row(out, aspect, f, t, px + 3.0, ry + 2.0, (ry, row.height()), 0.0, 0, fg),
                 // 0x4C688F hands the row draw an inset of 3.0 (§4.171)
                 ListRow::Swatch(_) | ListRow::CustomColour(_) => self.colour_row(out, aspect, f, row, px, ry, 3.0, &tint),
                 // A grouped car list's heading (`garage_rows`/`catalog_rows`, §4.144): the same
@@ -169,10 +169,11 @@ impl LayoutScreen {
                     let black = tint([0, 0, 0, 0xFF]);
                     out.push(self.quad(aspect, px, ry, rect_w, 1.0, black));
                     out.push(self.quad(aspect, px, ry + PART_HEADER_H, rect_w, 1.0, black));
-                    self.text(out, aspect, f, t, px, ry + 2.0, rect_w, 1, tint(text_c));
                     let bevel_y = if matches!(row, ListRow::GroupHeading(_)) { ry + 1.0 } else { ry };
                     let bevel_h = if matches!(row, ListRow::GroupHeading(_)) { 12.0 } else { PART_HEADER_H };
-                    self.bevel_heading(out, aspect, FeRect::new(px, bevel_y, rect_w, bevel_h), 2.0);
+                    let bevel = FeRect::new(px, bevel_y, rect_w, bevel_h);
+                    self.text_in(out, aspect, f, t, px, ry + 2.0, Self::bevel_cell(bevel, 2.0), rect_w, 1, tint(text_c));
+                    self.bevel_heading(out, aspect, bevel, 2.0);
                 }
                 ListRow::Car(c) => {
                     let bar = hovered_row.then(|| tint([0xBC, 0x00, 0x00, 0xFF]));
@@ -206,8 +207,9 @@ impl LayoutScreen {
         for t in c.banner.iter().chain(c.headings.iter()) {
             out.push(self.quad(aspect, x, y, w, 1.0, black));
             out.push(self.quad(aspect, x, y + CarRow::HEADING_STEP - 1.0, w, 1.0, black));
-            self.text(out, aspect, hf, t, x, y + 2.0, w, 1, black);
-            self.bevel_heading(out, aspect, FeRect::new(x, y + 1.0, w, 12.0), 2.0);
+            let bevel = FeRect::new(x, y + 1.0, w, 12.0);
+            self.text_in(out, aspect, hf, t, x, y + 2.0, Self::bevel_cell(bevel, 2.0), w, 1, black);
+            self.bevel_heading(out, aspect, bevel, 2.0);
             y += CarRow::HEADING_STEP;
         }
         // the bar, 14 tall (0x4F5F2E / 0x4F372E)
@@ -226,12 +228,12 @@ impl LayoutScreen {
         }
         let (year_x, sep_x) = c.columns(INSET);
         // the year, white (0x4D87D0), left-aligned (0x4DA530, align 0)
-        self.text(out, aspect, f, &c.year, x + year_x, ty, 0.0, 0, white);
+        self.text_row(out, aspect, f, &c.year, x + year_x, ty, (y, LIST_ROW_H), 0.0, 0, white);
         // the column rule, black: 14 tall, 16 when it joins the next row, 100 past the last
         let rule_h = if c.rule_tail { 100.0 } else if c.rule_joins { 16.0 } else { LIST_ROW_H };
         out.push(self.quad(aspect, x + sep_x, y, 1.0, rule_h, black));
         // the name, past the rule, in the row's text colour
-        self.text(out, aspect, f, &c.name, x + INSET + sep_x, ty, 0.0, 0, text);
+        self.text_row(out, aspect, f, &c.name, x + INSET + sep_x, ty, (y, LIST_ROW_H), 0.0, 0, text);
     }
 
     /// `FEColourAccessor`'s row draw **0x4B9390**, the part after the row's bar: a colour row is a
@@ -250,7 +252,7 @@ impl LayoutScreen {
                     out.push(self.quad(aspect, bx, by, bw, bh, black));
                 }
             }
-            ListRow::CustomColour(t) => self.text(out, aspect, f, t, x + inset, y + 2.0, 0.0, 0, black),
+            ListRow::CustomColour(t) => self.text_row(out, aspect, f, t, x + inset, y + 2.0, (y, row.height()), 0.0, 0, black),
             _ => {}
         }
     }
@@ -306,7 +308,7 @@ impl LayoutScreen {
         outline(out, l, t, w, h, black);
         if let Some(f) = self.fonts.get(PICKER_TITLE_FONT) {
             let s = self.fe_strings.get(610).unwrap_or_default();
-            self.text(out, aspect, f, s, l, t + 2.0, w, 1, black);
+            self.text_in(out, aspect, f, s, l, t + 2.0, (t, h), w, 1, black);
         }
         // 2 — the panel
         const PANEL_H: f32 = 160.0;
@@ -356,7 +358,7 @@ impl LayoutScreen {
             out.push(self.quad(aspect, ex0, ey0, ex1 - ex0, ey1 - ey0, tint(fill)));
             if let Some(f) = self.fonts.get(PICKER_BUTTON_FONT) {
                 let s = self.fe_strings.get(id).unwrap_or_default();
-                self.text(out, aspect, f, s, ex0, ey0 + 2.0, ex1 - ex0, 1, white);
+                self.text_in(out, aspect, f, s, ex0, ey0 + 2.0, (ey0, ey1 - ey0), ex1 - ex0, 1, white);
             }
             // pressed takes the bevel (0x4C4414, 0x4C4603) and anything else the inset
             // highlight (0x4C446B, 0x4C465A) — the same two-arm tail every button here has

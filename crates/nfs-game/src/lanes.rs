@@ -69,6 +69,31 @@ fn round_half_even(v: f32) -> i32 {
     if (v - v.trunc()).abs() == 0.5 && (r as i32) % 2 != 0 { r as i32 - v.signum() as i32 } else { r as i32 }
 }
 
+/// `0x417680(car)` — `car+0x538`, the body's half extent across the road: for each body row `r_i` of `car+0x364`
+/// the dot `|car+0x3B8 · r_i|` (0x532910 in the register, `fchs` below 0) times the half extent `car+0x3A8 + 4i`.
+/// The first product is stored (`fstp [esp+0x14]`, 0x4176B9), the second is added to it and stored again
+/// (0x4176E2 / 0x4176E6), the third is added in the register and the caller's `fstp car+0x538` rounds it
+/// (0x417838, 0x407807, 0x407AD3, 0x407C05). `lateral` is the frame block's raw slice lateral, not normalised.
+pub fn road_half_span(lateral: glam::Vec3, rows: glam::Mat3, half: glam::Vec3) -> f32 {
+    let term = |i: usize, h: f32| {
+        let d = nfs_physics::x87::dot_x87_wide(lateral, rows.row(i));
+        (if d < 0.0 { -d } else { d }) * f64::from(h)
+    };
+    let a = term(0, half.x) as f32;
+    let b = (term(1, half.y) + f64::from(a)) as f32;
+    (term(2, half.z) + f64::from(b)) as f32
+}
+
+/// `0x417800`'s even-tick refresh of a driven AI car (0x41782F…0x4178E6), from the frame block `frame` of the last zone
+/// change (raw): `car+0x538` = [`road_half_span`] with the rows as they stand, `car+0xED0` = `frame[0] · (pos − centre)`
+/// (0x41788F `d = pos − centre`, 0x532330, `f32` per component; 0x4178A0 the dot 0x532910, one `fstp`) and `car+0xEC0` =
+/// `frame[2] · vel` (0x4178BE…0x4178E6, the same chain in line). Answers `(lateral, speed, half_span)`.
+pub fn road_frame_refresh(frame: &[glam::Vec3; 3], centre: glam::Vec3, position: glam::Vec3, velocity: glam::Vec3, rows: glam::Mat3, half: glam::Vec3) -> (f32, f32, f32) {
+    let lateral = nfs_physics::x87::dot_x87(frame[0], position - centre);
+    let speed = nfs_physics::x87::dot_x87(frame[2], velocity);
+    (lateral, speed, road_half_span(frame[0], rows, half))
+}
+
 /// `0x40EBB0(car)` — the mask of every lane the car's body spans, from `lateral ± (halfWidth − 0.5)`.
 pub fn lane_span(sl: &Slice, lateral: f32, half_width: f32) -> u32 {
     let (lo, hi) = (lane_of(sl, lateral - half_width + 0.5), lane_of(sl, lateral + half_width - 0.5));
@@ -486,7 +511,10 @@ impl LaneScratch {
     /// disappears within the next `speed · 4` metres. `scan` is the original's `car+0x101C` window.
     pub fn score_lane_exists(&mut self, table: &SliceTable, me: &LaneSelf, scan: &mut i32, ai_ticks: i32) {
         let lanes = [me.lane - 1, me.lane, me.lane + 1];
-        let n = (me.speed.abs() * 4.0 / 6.0) as i32;
+        // 0x4017AC…0x4017EC: `|car+0xEC0| · 4.0 · f32(1/6)` (`[0x5B2404]`, `[0x5B2420]` = 0x3E2AAAAB) in the register, one
+        // `fstp`, then a bare `fistp` — round to nearest, ties to even, not a truncation (live: Cop930 at coastal tick 1744,
+        // `ec0` 17.7379 gives 12 slices, so the lane that ends 11 slices ahead takes its −40 one pass earlier)
+        let n = round_half_even((f64::from(me.speed.abs()) * 4.0 * f64::from(nfs_physics::x87::ONE_SIXTH_F32)) as f32);
         let cur = &table.slices[me.slice];
         for k in 0..3 {
             if !lane_exists(cur, lanes[k]) {
@@ -500,7 +528,8 @@ impl LaneScratch {
             *scan = 0x49;
         }
         if *scan > 0 {
-            let step = (((n as f32) * 0.04) as i32).max(1);
+            // 0x4018DC…0x4018F8: `fild n · f32(0.04)` (`[0x5B2418]`), `fstp`, `fistp`; a 0 becomes 1
+            let step = round_half_even(((n as f64) * f64::from(0.04f32)) as f32).max(1);
             *scan -= ai_ticks;
             let mut still = [true; 3];
             let (mut k, mut off) = (0, 0);
@@ -521,7 +550,8 @@ impl LaneScratch {
     /// `0x401B70` (§23.5) — the only side-lane bonus: when the road narrows ahead, step toward the
     /// centre line.
     pub fn score_narrowing(&mut self, table: &SliceTable, me: &LaneSelf) {
-        let n = ((me.speed.abs() * 0.41667) as i32).max(5);
+        // 0x401B7F…0x401BB2: `|car+0xEC0| · [0x5B2424]` (0x3ED55555), `fstp`, a bare `fistp` (ties to even), at least 5
+        let n = round_half_even((f64::from(me.speed.abs()) * f64::from(f32::from_bits(0x3ED5_5555))) as f32).max(5);
         let s = table.add(me.slice, n * me.dir as i32);
         let interior = |sl: &Slice| (7 - sl.lanes_a as i32)..=(sl.lanes_b as i32 + 6);
         if interior(&table.slices[s]).contains(&me.lane) {
@@ -590,16 +620,32 @@ impl LaneScratch {
     /// while the span uses the road-projected one, and the result is not clamped to the road.
     pub fn squeeze_past(table: &SliceTable, me: &LaneSelf, other: &LaneCar, lane: i32) -> Option<f32> {
         let sl = &table.slices[other.slice.min(table.slices.len() - 1)];
-        let w = if lane >= 7 { sl.lane_width_b } else { sl.lane_width_a };
-        let (lo, hi) = ((lane - 7) as f32 * w, (lane - 6) as f32 * w);
-        let (o_lo, o_hi) = (other.lateral - other.half_span, other.lateral + other.half_span);
-        let (u, v) = (hi - o_hi, o_lo - lo);
-        let m = 1.5 * me.half_width;
-        if u <= m && v <= m {
+        // The register chains (0x402943…0x402A26): `m = hx · 1.5` stays in the register. The lane's low edge `lo` is stored, its
+        // high edge `hi` is not: lane ≥ 7 `lo = (lane − 7)·wB` stored, `hi = wB + lo`; lane < 7 `hi = (lane − 6)·wA`,
+        // `lo = hi − wA` stored. `o_lo = ED0 − 538` is used unrounded for `v = o_lo − lo` (stored) and kept rounded
+        // (`fst [esp+0xC]`); `o_hi = 538 + ED0` stored; `u = hi − o_hi` compared unrounded with `m`, stored; `v` compared stored.
+        let d = f64::from;
+        let (lo, hi) = if lane >= 7 {
+            let w = sl.lane_width_b;
+            let lo = (d((lane - 7) as f32) * d(w)) as f32;
+            (lo, d(w) + d(lo))
+        } else {
+            let w = sl.lane_width_a;
+            let hi = d((lane - 6) as f32) * d(w);
+            ((hi - d(w)) as f32, hi)
+        };
+        let o_lo_wide = d(other.lateral) - d(other.half_span);
+        let o_lo = o_lo_wide as f32;
+        let v = (o_lo_wide - d(lo)) as f32;
+        let o_hi = (d(other.half_span) + d(other.lateral)) as f32;
+        let u_wide = hi - d(o_hi);
+        let u = u_wide as f32;
+        let m = d(me.half_width) * 1.5;
+        if u_wide <= m && d(v) <= m {
             return None;
         }
-        // a tie takes the low strip, as the original's `jne` does
-        Some(if u > v { o_hi + 0.5 * u } else { o_lo - 0.5 * v })
+        // a tie takes the low strip, as the original's `jne` does: `u·0.5 + o_hi` or `o_lo − v·0.5`, one `fstp` each
+        Some(if u > v { (d(u) * 0.5 + d(o_hi)) as f32 } else { (d(o_lo) - d(v) * 0.5) as f32 })
     }
 
     /// `0x4012B0` (§12.5) — the argmax, ties to the current lane. Returns `(slot, lane)`.

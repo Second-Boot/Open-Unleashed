@@ -41,13 +41,13 @@
 //!
 //! `0x49AF70`'s slice half lives with the slice table, in `nfs_game::smackables::RaceSmackables`.
 //!
-//! **A heavy, long prop rocks itself off the ground — as the original does** (read 2026-09-26,
-//! `RE/notes/suspension-collision.md` §9 "The heavy smackables", HIGH): the mass and the inertia
-//! unit `6m` come from the definition (0x4A12B5 → 0x49B510), not the points' box, and
-//! `GroundImpulse` 0x495F30 changes a contact's normal speed by `0.6·(1.5 + ρ²)/(1.5 + ρ)` times
-//! its approach, `ρ` its distance from the origin across the normal — past 2.14 m the contact is
-//! thrown back, past 4.17 m faster than it came. A 7000 kg tanker's ends are 4.4 m out; the port
-//! keeps the original's arithmetic (the test `a_long_heavy_smackable_rocks_itself_up`).
+//! **A heavy, long prop does not rock itself off the ground** (`RE/notes/suspension-collision.md` §9 "The heavy
+//! smackables"): the mass and the inertia unit `6m` come from the definition (0x4A12B5 → 0x49B510), not the points' box,
+//! and `GroundImpulse` 0x495F30 changes a contact's normal speed by `2f·(1.5 + ρ²)/(1.5 + ρ)` times its approach, `ρ` its
+//! distance from the origin across the normal, `f` = 0.4, or `0.6 / m` for a prop whose largest half extent `m` is above
+//! 1.5 (0x496010…0x4960B2). *(Corrected 2026-12-08: the 2026-09-26 reading had the `& 0x80` branch inverted, `f` = 0.3
+//! for every prop, so a 7000 kg tanker's 4.4 m ends were thrown back and it climbed; with `0.6 / 4.4` the ratio stays
+//! under 1. The test `a_long_heavy_smackable_does_not_rock_itself_up`.)*
 //!
 //! **Every race has them** (2026-09-26): the bundles are the mission scene's and the track's
 //! instance bundle, collected into `[WTrack+0x34]` up to 125 (0x4888B0) — the track's placed
@@ -99,7 +99,7 @@ pub fn class_for_audio(audio_type: u32) -> u32 {
 /// `0x4833F9…0x483419`), its centre `c = (min + max) / 2` (`[0x5B23F0]` = 0.5, 0x4834BD…0x4834DF)
 /// becomes the body's origin — every point loses `c` (`rec+0..8 = −c`, added to each point at
 /// 0x48352B…0x48356F) and the record's position `rec+0x28` is the item's position **plus `c`**
-/// (0x483503…0x483520: `item − (−c)`, `c` added as it is, not rotated by the item's matrix).
+/// (0x483503…0x483520: `item − (−c)`, `c` added as it is, not rotated by the item's matrix; its z unrounded).
 /// So a sign (points 0 … 3.2 m up from its foot) stands on a body whose origin is its middle,
 /// 1.59 m up, and a cone (tip 0.74, base 0) on one 0.37 m up; the body then rotates about that
 /// centre, which is what the original's live records hold (the server's alps `SIGN` 0: position
@@ -114,7 +114,9 @@ pub fn centre_record(points: &mut [Vec3], position: Vec3) -> Vec3 {
     for p in points.iter_mut() {
         *p -= c;
     }
-    position + c
+    // z's centre stays in the register for the position (0x4834DB…0x483519 `fsub st(1)`); x / y are the stored ones
+    let cz = (f64::from(lo.z) + f64::from(hi.z)) * 0.5;
+    Vec3::new(position.x + c.x, position.y + c.y, (f64::from(position.z) + cz) as f32)
 }
 
 /// `0x476ED0` — a smackable's collision points from its article's vertices (article frame):
@@ -124,10 +126,8 @@ pub fn centre_record(points: &mut [Vec3], position: Vec3) -> Vec3 {
 /// the box's **top** (upper hull) and **bottom** (lower hull) height (0x477234…0x4772A0), upper
 /// first, at most [`MAX_POINTS`].
 ///
-/// MEDIUM on two inputs: the box is the vertices' own (the original reads the `Base` part's
-/// `+0x14` / `+0x20`), and the hull is a monotone chain that drops collinear points — 0x5A0480 is
-/// an incremental hull with the same 1e-8 duplicate test; the order it leaves the points in only
-/// matters past the cap. An empty upper half (a flat article) gives no upper point here; what
+/// MEDIUM on one input: the box is the vertices' own (the original reads the `Base` part's
+/// `+0x14` / `+0x20`). An empty upper half (a flat article) gives no upper point here; what
 /// 0x489BF0's untouched ±1e6 box does then was not followed.
 pub fn point_cloud(vertices: &[Vec3]) -> Vec<Vec3> {
     let Some(first) = vertices.first() else { return Vec::new() };
@@ -148,80 +148,52 @@ pub fn point_cloud(vertices: &[Vec3]) -> Vec<Vec3> {
     out
 }
 
-/// The convex hull of the points in x–z (y is dropped), counter-clockwise, without duplicates
-/// closer than `√1e-8` (`[0x5C18E4]`) and without collinear points.
+/// The convex hull of the points in x–z (y is dropped): 0x5A0480, [`crate::hull::convex_hull_of`].
 fn hull_xz(points: &[Vec3]) -> Vec<Vec3> {
-    hull_xz_points(points).into_iter().map(|v| Vec3::new(v.x, 0.0, v.z)).collect()
-}
-
-/// [`hull_xz`] keeping each hull point whole: 0x5A0480 copies the 16-byte points it keeps
-/// (0x5A04CA…0x5A04E0, 0x5A0525…0x5A0538), so a hull point carries its own y. Of points closer
-/// than `√1e-8` in x–z the first in input order stays (a stable sort).
-fn hull_xz_points(points: &[Vec3]) -> Vec<Vec3> {
-    let mut p: Vec<Vec3> = points.to_vec();
-    p.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.z.total_cmp(&b.z)));
-    p.dedup_by(|a, b| (a.x - b.x).powi(2) + (a.z - b.z).powi(2) <= 1e-8);
-    if p.len() < 3 {
-        return p;
-    }
-    let cross = |o: Vec3, a: Vec3, b: Vec3| (a.x - o.x) * (b.z - o.z) - (a.z - o.z) * (b.x - o.x);
-    let mut h: Vec<Vec3> = Vec::with_capacity(2 * p.len());
-    for &q in &p {
-        while h.len() >= 2 && cross(h[h.len() - 2], h[h.len() - 1], q) <= 0.0 {
-            h.pop();
-        }
-        h.push(q);
-    }
-    let lower_len = h.len() + 1;
-    for &q in p.iter().rev().skip(1) {
-        while h.len() >= lower_len && cross(h[h.len() - 2], h[h.len() - 1], q) <= 0.0 {
-            h.pop();
-        }
-        h.push(q);
-    }
-    h.pop();
-    h
+    crate::hull::convex_hull_of(points, |p| (p.x, p.z)).into_iter().map(|v| Vec3::new(v.x, 0.0, v.z)).collect()
 }
 
 /// `[0x5B2638]` = 0.15: half a sign's thickness (0x476D0C / 0x476D4D).
 const SIGN_HALF_DEPTH: f32 = 0.15;
 
 /// **0x476B30** — a `SIGN` smackable's collision points (the one definition 0x4772F0 sends here,
-/// 0x477441), from its article's vertices (article frame) and the axis lengths of its instance's
-/// 3×3 (0x476A80 splits the record's matrix into the unscaled rows and these; 0x539B30 /
-/// 0x539F50 scale the vertices by them — the other smackables' 0x476ED0 takes no scale):
+/// 0x477441), from its template's vertices (article frame, the `vt` records' four words) and the axis lengths of
+/// its instance's matrix (0x476A80, [`crate::x87mat::split_scale_476a80`]; the other smackables' 0x476ED0 takes no
+/// scale). Every step is the original's x87 chain ([`crate::x87mat`]), so the points carry its last bits and its
+/// signed zeros:
 ///
-/// 1. the scaled vertices turned **90° about x** (0x539BD0(90, 1, 0, 0), 0x476C9B…0x476CC3), so
-///    the sign's face lies in x–z;
+/// 1. the vertices scaled by `diag(l0, l1, l2, 1)` (0x539B30, 0x539F50 into a new array, 0x476C60…0x476C96) and
+///    turned **90° about x** in place (0x539BD0(90, 1, 0, 0), 0x539F50, 0x476C9B…0x476CC3) — the turn's `fcos` is
+///    1.947e-7, not 0 — so the sign's face lies in x–z;
 /// 2. their x–z hull (0x5A0480), each hull point keeping its turned y — the face's depth;
-/// 3. every hull point twice, at `y − 0.15` and then all of them at `y + 0.15` (0x476CF6…0x476D64),
-///    turned back (0x539DB0, the rigid inverse, 0x476D8E…0x476DA3);
-/// 4. the lowest `y` of them all (from 1e9, 0x476DAA…0x476DCA); of the points at or under that
-///    `+ 0.1` (`[0x5B2604]`) only the **first** with `z > 0.001` (`[0x5B27B4]`) and the first with
-///    `z ≤ 0.001` stay, every higher point stays (0x476DED…0x476E72). No cap.
+/// 3. every hull point twice, `w = 1`, at `y − 0.15` and then all of them at `y + 0.15` (each stored as `f32`,
+///    0x476CF6…0x476D64), turned back by the turn's rigid inverse (0x539DB0, 0x539F50 in place, 0x476D8E…0x476DA3);
+/// 4. the lowest `y` of them all (from 1e9, 0x476DAA…0x476DCA), `+ 0.1` (`[0x5B2604]`) in the register; of the points
+///    not above that only the **first** with `z > 0.001` (`[0x5B27B4]`) and the first with `z ≤ 0.001` stay, every
+///    higher point stays (0x476DED…0x476E72). No cap.
 ///
-/// So a sign is a 0.3 m slab of its face's outline standing on two points. MEDIUM: the turn's
-/// sense (glam's right-handed `x` rotation; the ±0.15 pair is symmetric, only which of the two
-/// sets comes first changes) and the hull's order, which picks the two kept bottom points; the
-/// vertices are the port's article meshes (the original reads the `vt` of the LOD record
-/// `Base+0x64 + 12·Base[+4]`, 0x476BA6…0x476C1E).
-pub fn sign_point_cloud(vertices: &[Vec3], axis_lengths: Vec3) -> Vec<Vec3> {
-    // PORT-DEVIATION D1 (RE/notes/PORT-DEVIATIONS.md): portable rotation, not glam/std; original smackable set-up 0x476BA6…0x476E72.
-    let turn = nfs_math::portable::quat_rotation_x(90f32.to_radians());
-    let turned: Vec<Vec3> = vertices.iter().map(|v| turn * (*v * axis_lengths)).collect();
-    let hull = hull_xz_points(&turned);
-    let back = turn.inverse();
+/// So a sign is a 0.3 m slab of its face's outline standing on two points.
+pub fn sign_point_cloud(vertices: &[[f32; 4]], axis_lengths: [f32; 3]) -> Vec<Vec3> {
+    use crate::x87mat::{diag_539b30, rigid_inverse_539db0, rotation_539bd0, transform_copy_539f50, transform_in_place_539f50};
+    let scale = diag_539b30(axis_lengths[0], axis_lengths[1], axis_lengths[2], 1.0);
+    let turn = rotation_539bd0(90.0, Vec3::X);
+    let turned: Vec<[f32; 4]> = vertices.iter().map(|v| transform_in_place_539f50(&turn, transform_copy_539f50(&scale, *v))).collect();
+    let hull = crate::hull::convex_hull_of(&turned, |p| (p[0], p[2]));
+    let back = rigid_inverse_539db0(&turn);
     let pts: Vec<Vec3> = hull
         .iter()
-        .map(|h| Vec3::new(h.x, h.y - SIGN_HALF_DEPTH, h.z))
-        .chain(hull.iter().map(|h| Vec3::new(h.x, h.y + SIGN_HALF_DEPTH, h.z)))
-        .map(|p| back * p)
+        .map(|h| [h[0], h[1] - SIGN_HALF_DEPTH, h[2], 1.0])
+        .chain(hull.iter().map(|h| [h[0], h[1] + SIGN_HALF_DEPTH, h[2], 1.0]))
+        .map(|p| {
+            let q = transform_in_place_539f50(&back, p);
+            Vec3::new(q[0], q[1], q[2])
+        })
         .collect();
-    let floor = pts.iter().map(|p| p.y).fold(1.0e9f32, f32::min) + COLLAPSE;
+    let floor = f64::from(pts.iter().map(|p| p.y).fold(1.0e9f32, f32::min)) + f64::from(COLLAPSE);
     let (mut front, mut rear) = (false, false);
     pts.into_iter()
         .filter(|p| {
-            if floor < p.y {
+            if floor < f64::from(p.y) {
                 return true;
             }
             let side = if p.z > 0.001 { &mut front } else { &mut rear };
@@ -257,11 +229,11 @@ impl Smackable {
     /// `Car_reset` 0x410730's smackable branch: 0x4A1280, `RigidBody_init` 0x49B510 and 0x4A1510.
     ///
     /// `orientation` is the authored one in the port's convention (rows = the body axes, the
-    /// record's `rec+0x34`; each row is normalised here as 0x4A1561…0x4A157B does), `points` the
+    /// record's `rec+0x34`; each row is normalised in place by 0x5328D0 here, 0x4A1561…0x4A157B), `points` the
     /// collision points in that frame ([`point_cloud`]), `mass` the definition's (kg),
     /// `audio_type` its `kAud…` index.
     pub fn new(position: Vec3, orientation: Mat3, points: Vec<Vec3>, mass: f32, audio_type: u32, grid: &TriangleGrid) -> Self {
-        let r = |i: usize| orientation.row(i).normalize_or_zero();
+        let r = |i: usize| crate::x87::normalize_x87(orientation.row(i));
         let orientation = Mat3::from_cols(r(0), r(1), r(2)).transpose();
         let mut body = Vehicle::bare(position, orientation, 0.0, mass, 0.0, 0.0);
         // 0x4A1280: the half extents over the points, min and max starting at 0
@@ -365,7 +337,8 @@ impl Smackable {
         if n.y <= 0.1 {
             return -2_097_152_000.0;
         }
-        let h = q.y - ((p.x - q.x) * n.x + (p.z - q.z) * n.z) / n.y;
+        // 0x49990A…0x499930: `((−((p.x − q.x)·n.x)) − (p.z − q.z)·n.z) / n.y + q.y`, one register chain and one `fstp`
+        let h = crate::collision::plane_height_x87(q, n, p.x, p.z);
         // BodyHeight 0x49A900 (0x499934), whose smackable arm is the all-points one (0x49A942)
         self.body.body_height_on(n, q);
         // `Damage`'s crash response tests `car+0x424` through this field
@@ -410,7 +383,10 @@ impl Smackable {
         let b = &mut self.body;
         let (n, q) = (b.tracker.normal, b.tracker.plane_point);
         b.ground_normal = n;
-        b.cos_tilt = n.dot(b.orientation.row(1));
+        // 0x49BE15…0x49BE20: `car+0x3A0 = 0x532910(row 1, N)`, one rounding
+        b.cos_tilt = crate::x87::dot_x87(n, b.orientation.row(1));
+        // 0x49BE4E: the physics frame `car+0x490` (0x49BA30), which `WallSpin` 0x493F10 reads; a smackable is no racer
+        b.physics_frame(false);
         let mass = b.sim_mass;
         let surf = (b.tracker.word & 0xF) as usize;
         b.car_ground_body(crate::vehicle::GroundContact { dh, n, q, surf }, mass, None, grid, n_ticks, false); // a smackable is no racer (`car+0x52C` 0x80)
@@ -505,10 +481,10 @@ mod tests {
         let mut v = Vec::new();
         for z in [-0.01f32, 0.01] {
             for (x, y) in [(-0.5, 1.6), (0.5, 1.6), (0.5, 2.2), (-0.5, 2.2), (-0.03, 0.0), (0.03, 0.0), (0.03, 1.6), (-0.03, 1.6)] {
-                v.push(Vec3::new(x, y, z));
+                v.push([x, y, z, 1.0]);
             }
         }
-        let pts = sign_point_cloud(&v, Vec3::ONE);
+        let pts = sign_point_cloud(&v, [1.0; 3]);
         // the face's corners and the post's foot, each on both sides of the slab ...
         assert!(pts.iter().all(|p| p.z.abs() > 0.1 && p.z.abs() < 0.2), "{pts:?}");
         assert!(pts.iter().any(|p| (p.y - 2.2).abs() < 1e-5));
@@ -517,7 +493,7 @@ mod tests {
         assert_eq!(feet.len(), 2, "{pts:?}");
         assert!(feet[0].z * feet[1].z < 0.0);
         // scaled by the instance's axis lengths
-        let big = sign_point_cloud(&v, Vec3::new(2.0, 1.0, 1.0));
+        let big = sign_point_cloud(&v, [2.0, 1.0, 1.0]);
         assert!(big.iter().any(|p| (p.x.abs() - 1.0).abs() < 1e-5));
     }
 
@@ -628,7 +604,7 @@ mod tests {
     /// heavy smackables"): a 7000 kg body 8.8 m long, given a 0.05 turns/s pitch on a flat plane,
     /// rocks itself off the ground; the same body 1.8 m long settles.
     #[test]
-    fn a_long_heavy_smackable_rocks_itself_up() {
+    fn a_long_heavy_smackable_does_not_rock_itself_up() {
         let grid = flat();
         let run = |half_len: f32| {
             let mut s = Smackable::new(Vec3::new(0.0, 0.01, 0.0), Mat3::IDENTITY, crate_points(half_len), 7000.0, 7, &grid);
@@ -648,7 +624,7 @@ mod tests {
             top
         };
         let (long, short) = (run(4.4), run(0.9));
-        assert!(long > 1.0, "the long body climbs: {long}");
+        assert!(long < 0.1, "the long body stays down: {long}");
         assert!(short < 0.1, "the short one settles: {short}");
     }
 
