@@ -16,8 +16,19 @@ impl App {
     /// is.
     fn compare_cars(&self) -> Option<(&nfs_formats::fedata::CarCatalogEntry, &nfs_formats::fedata::CarCatalogEntry)> {
         let m = self.fe.menu.as_ref()?;
-        // opened from the dealership, the left car is `DealerCar.Car`'s — in a career its own list
-        let left = if self.fe.compare_dealer { self.dealer_car().or(m.cars.get(m.car_idx))? } else { m.cars.get(m.car_idx)? };
+        // opened from the dealership, the left car is `DealerCar.Car`'s — in a career its own list.
+        // Opened from the car-picking screens, `CARCOMPARE.MERGEDCAR` **0x50DCC0** hands
+        // `zMergedList.Car` itself to the setter 0x50E6A0, so while the merged index is in the
+        // garage half (`car_garage`, 0x4F4DF0) the column is the garage object and its own record
+        // (0x529FD0) — a mod car's name, ratings, `.loc` (`+0x4D`), showcase (`+0xE3`) and logo
+        // (`+0x147` / `+0x1F6`), which 0x508B70 and `NFS5.CarLogo` read from it
+        let left = if self.fe.compare_dealer {
+            self.dealer_car().or(m.cars.get(m.car_idx))?
+        } else if m.car_garage && self.career.is_some() {
+            self.garage_car()?.0
+        } else {
+            m.cars.get(m.car_idx)?
+        };
         Some((left, m.car2()?))
     }
 
@@ -117,7 +128,7 @@ impl App {
             "UsedCar.Car" if self.used_car().is_none() => return Some(0),
             "UsedCar.Car" => self.used_car()?,
             "OwnedCars.Car" | "DealerCar.Car" | "GenericCar.Car" | "CARSETTINGS.CAR" => {
-                c.career.garage.get(c.car_sel.min(c.career.garage.len().saturating_sub(1)))?
+                c.career.garage.get(garage_sel(c))?
             }
             _ => return None,
         };
@@ -179,7 +190,7 @@ impl App {
     pub(crate) fn prize_car(&self) -> Option<&nfs_formats::fedata::CarCatalogEntry> {
         let c = self.career.as_ref()?;
         let t = c.tables.finale_record(c.career.completed_era(&c.tables))?;
-        c.tables.car(t.prize_car)
+        c.tables.car_or_first(t.prize_car)
     }
 
     /// The catalogue record an `NFS5.CarLogo`'s source names. The original resolves the source in
@@ -211,15 +222,15 @@ impl App {
             Some("FactoryDriverPrize") => {
                 let c = self.career.as_ref()?;
                 let m = c.career.last_mission.or_else(|| c.career.current_mission(&c.tables)).and_then(|i| c.tables.missions.get(i))?;
-                return c.tables.car(m.prize_car as u16);
+                return c.tables.car_or_first(m.prize_car as u16);
             }
             // `0x50E6B0` hands back `[0x699FE0]`, the accessor the button that opened the compare
             // screen set through 0x50E6A0: the callbacks `CARCOMPARE.*` / `SHOWCASE.*` (registered
             // in a run of near-identical blocks read from raw disassembly at 0x50C257…0x50C6xx —
-            // corrected 2026-09-29: `SHOWCASE.DEALERCAR` is **not** the flat function at 0x50DB20
-            // — that address registers as `SHOWCASE.GENERICCAR` — it is a per-screen vtable-slot-54
-            // (`+0xD8`) thunk at **0x50E5C0**; `CARCOMPARE.MERGEDCAR` is **0x50DC40**, not 0x50DCC0
-            // (`CHEATALLCARS`)). The shipped layouts use only `CARCOMPARE.MERGEDCAR` (QuickRace,
+            // each pushes the name, inserts it with 0x50E000 and stores the handler into the
+            // returned slot: `SHOWCASE.DEALERCAR` → **0x50DB20**, `CARCOMPARE.MERGEDCAR` →
+            // **0x50DCC0**; corrected 2026-12-04, the 2026-09-29 reading paired each name with the
+            // handler stored before it). The shipped layouts use only `CARCOMPARE.MERGEDCAR` (QuickRace,
             // knockout, quickknockout) and `SHOWCASE.DEALERCAR` (dealership) — `zMergedList.Car`
             // and `DealerCar.Car`, both the front end's selected car here — so the logo is the
             // compare column's own left car. (Until 2026-09-25 the garage car stood in.) Also the
@@ -240,17 +251,13 @@ impl App {
             "FactoryDriver.Car" => {
                 let c = self.career.as_ref()?;
                 let i = c.career.current_mission(&c.tables)?;
-                c.tables.car(c.tables.missions[i].car_id as u16)
+                c.tables.car_or_first(c.tables.missions[i].car_id as u16)
             }
-            "OwnedCars.Car" => {
-                let c = self.career.as_ref()?;
-                let idx = c.car_sel.min(c.career.garage.len().saturating_sub(1));
-                c.tables.car(c.career.garage.get(idx)?.car_id)
-            }
+            "OwnedCars.Car" => self.garage_car().map(|(e, _)| e),
             // the used-car lot's own selection — the car its logo, its 3D view and its bars are on
             "UsedCar.Car" => {
                 let c = self.career.as_ref()?;
-                c.tables.car(self.used_car()?.car_id)
+                self.used_car()?.record(&c.tables)
             }
             // in a career the dealership has its own list (`fn dealer_cars`)
             "DealerCar.Car" if self.career.is_some() => self.dealer_car(),
@@ -260,11 +267,7 @@ impl App {
             "PrizeCars.Car" if self.career.is_some() => self.prize_car(),
             // **`zMergedList.Car` while the merged index is in the garage half** — `car_garage`
             // (0x4F4DF0, above): the same record `OwnedCars.Car` answers.
-            "zMergedList.Car" if self.fe.menu.as_ref().is_some_and(|m| m.car_garage) => {
-                let c = self.career.as_ref()?;
-                let idx = c.car_sel.min(c.career.garage.len().saturating_sub(1));
-                c.tables.car(c.career.garage.get(idx)?.car_id)
-            }
+            "zMergedList.Car" if self.fe.menu.as_ref().is_some_and(|m| m.car_garage) => self.garage_car().map(|(e, _)| e),
             // the same list the port's other car accessors answer from
             "zMergedList.Car" | "OpponentCar.Car" | "PrizeCars.Car"
             | "DealerCar.Car" | "GenericCar.Car" | "CARSETTINGS.CAR" => {

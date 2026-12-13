@@ -241,6 +241,13 @@ impl Tournament {
         self.flags[0] != 0
     }
 }
+/// A tournament record's eligible-car list: the ids at `trn+0x30` (0x504AB3) …
+pub const TRN_ELIGIBLE: usize = 0x30;
+/// … and their count, the word `trn+0xDA` (0x504AA2).
+pub const TRN_ELIGIBLE_COUNT: usize = 0xDA;
+/// The most ids the list holds: the words between the two.
+pub const TRN_ELIGIBLE_MAX: usize = (TRN_ELIGIBLE_COUNT - TRN_ELIGIBLE) / 2;
+
 
 pub fn parse_tournaments(data: &[u8]) -> Result<Vec<Tournament>, FormatError> {
     let what = "nfs5.trn";
@@ -258,11 +265,13 @@ pub fn parse_tournaments(data: &[u8]) -> Result<Vec<Tournament>, FormatError> {
         };
         let n_unlock = i16_le(r, 0x0A, what)?.clamp(0, 18) as usize;
         let unlock_tracks = (0..n_unlock).map(|i| i16_le(r, 0x0C + i * 2, what)).collect::<Result<_, _>>()?;
-        let n_cars = i16_le(r, 0xDA, what)?;
-        if !(0..=84).contains(&n_cars) {
-            return Err(FormatError::UnexpectedValue { what, offset: base + 0xDA, expected: "0..=84 eligible cars".into(), found: n_cars.to_string() });
+        let n_cars = i16_le(r, TRN_ELIGIBLE_COUNT, what)?;
+        // 0x504A70 scans `trn+0xDA` words from `trn+0x30` with no bound of its own (0x504AA2…0x504AC3); the port refuses a
+        // count past the table, which ends where the count word starts
+        if !(0..=TRN_ELIGIBLE_MAX as i16).contains(&n_cars) {
+            return Err(FormatError::UnexpectedValue { what, offset: base + TRN_ELIGIBLE_COUNT, expected: format!("0..={TRN_ELIGIBLE_MAX} eligible cars"), found: n_cars.to_string() });
         }
-        let eligible_cars = (0..n_cars as usize).map(|i| i16_le(r, 0x30 + i * 2, what)).collect::<Result<_, _>>()?;
+        let eligible_cars = (0..n_cars as usize).map(|i| i16_le(r, TRN_ELIGIBLE + i * 2, what)).collect::<Result<_, _>>()?;
         let mut prize = [0u32; 8];
         for (i, p) in prize.iter_mut().enumerate() {
             *p = u32_le(r, 0xEC + i * 4, what)?;

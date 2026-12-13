@@ -89,6 +89,14 @@ def main():
         for f in files:
             parts.append(f"\n--- {f.name} ---\n\n")
             parts.append(f.read_text(errors="replace").rstrip() + "\n")
+    # the open font of E53 (new font and alignment) (enhancements, enhanced/fonts beside the executable)
+    ofl = pathlib.Path(__file__).resolve().parent.parent / "enhanced" / "fonts" / "OFL.txt"
+    if not ofl.is_file():
+        sys.exit(f"{ofl} not found: Roboto's licence must ship with the font")
+    parts.append("\n" + "=" * 78 + "\nRoboto (enhanced/fonts/Roboto[wdth,wght].ttf)  (SIL Open Font License 1.1)\n")
+    parts.append("https://github.com/googlefonts/roboto-classic, from https://github.com/google/fonts (ofl/roboto)\n" + "=" * 78 + "\n")
+    parts.append("Shipped unmodified; its licence (also enhanced/fonts/OFL.txt) follows.\n\n")
+    parts.append(ofl.read_text(errors="replace").rstrip() + "\n")
     out.write_text("".join(parts))
     print(f"{out}: {len(third)} crates")
 

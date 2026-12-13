@@ -45,13 +45,16 @@ impl App {
         };
         let playback = matches!(r.mode, Mode::Playing | Mode::Exhausted);
         let exhausted = nfs_game::replay::playback_over(r.mode, self.tick);
-        if !(playback && (exhausted || self.replay.race_over)) {
+        let escaped = self.replay.escaped;
+        if !(playback && (exhausted || self.replay.race_over || escaped.is_some())) {
             return false;
         }
-        tracing::info!(tick = self.tick, exhausted, race_over = self.replay.race_over, automatic = self.results.is_some(), "replay finished (0x415CB3 / 0x417010): the race loop is left");
+        self.replay.escaped = None;
+        tracing::info!(tick = self.tick, exhausted, race_over = self.replay.race_over, ?escaped, automatic = self.results.is_some(), "replay finished (0x415CB3 / 0x417010 / Esc 0x415299): the race loop is left");
         // after a race's automatic replay that is the end of a race run to its end, filed from
-        // the records; a replay started on its own has none and goes back as `STARTREPLAY`'s
-        let left = if self.results.is_some() { self.end_finished_race() } else { self.leave_race() };
+        // the records; a replay started on its own has none and goes back as `STARTREPLAY`'s.
+        // An Esc by gGameTick 0x20 set the aborted flag `[0x657E34]` (0x415292): the quit's abort
+        let left = if self.results.is_some() && escaped != Some(true) { self.end_finished_race() } else { self.leave_race() };
         if left {
             return false;
         }
@@ -62,6 +65,22 @@ impl App {
         tracing::info!("no front end (FE [0x65B298] = 0): the program ends (0x4B6FAF → 0x4B6FC0)");
         event_loop.exit();
         true
+    }
+
+    /// **Esc in a playback** — the race's automatic replay (its result pages up or not) or a loaded replay. The pause
+    /// action 0x415110 tests `[0x5E99F4] >= 2` first (0x415110…0x415121) and goes to 0x415201: on the press
+    /// (`0x4138D0(8, 1)`, or `[0x5E9400]`) outside a network game (0x415223…0x41522F) it asks 0x50DD60 — `xor al, al`,
+    /// always 0 — then by gGameTick 0x20 sets `[0x657E34]` (aborted, 0x415289…0x415292), and leaves: 0x4AB270 (the
+    /// race audio, `MusicStop(0)`), 0x4120F0, `[0x606A90] = 0`, `[0x606A8C] = 1`, `[0x606A88] = 0`; in a playback no
+    /// `Race_finalize` (0x4152AE `jge`). No pause menu and no dialog test: the queue `[0x60C9C4]` is not read on this
+    /// arm, so a result page up does not hold it. `[0x606A8C]` ends the race loop as the stream's end does
+    /// ([`Self::replay_exit_check`]). Seen on the running original (`REFERENCE-2026-12-06-ISS4C.md`): Esc on the
+    /// summary page and Esc after the pages both went straight back to the menu (`MusicStop(0)` from 0x4AB2BD, no
+    /// 0x4AB150). *(Until ISS4C the port opened its pause menu there, and took no Esc with a page up.)*
+    pub(crate) fn playback_escape(&mut self) {
+        let aborted = self.tick <= 0x20;
+        tracing::info!(tick = self.tick, aborted, pages_up = self.results.is_some() && (self.hud_state.pages.page as usize) < self.result_pages().len(), "Esc in a playback (0x415201 → 0x415299): the race loop is left");
+        self.replay.escaped = Some(aborted);
     }
 
     /// **The end of a race frame**, one for the windowed frame (`RedrawRequested`) and for a scripted run's iteration
@@ -76,6 +95,10 @@ impl App {
         }
         let bar_save_was_up = self.replay_save.up;
         self.run_bar_script();
+        // ISS4B-HUDDRAG: the pump hands the mailbox to the trays first (0x425F26…0x425F66), then to the
+        // dialog on top and the bar
+        self.run_drag_script();
+        self.hud_tray_pump();
         self.replay_bar_frame(event_loop);
         // diagnostic: `NFS_REPLAY_TYPE`
         if !bar_save_was_up
@@ -129,9 +152,21 @@ impl App {
         // a network race's (`NetSetup` in the setup): the humans and the host's traffic cars kept
         let num_cars = if let Some(n) = file.setup.net.as_ref() { 1 + n.seats.len() as u32 + n.traffic.len() as u32 } else { num_cars };
         // the catalogue's model / sim of an opponent's `.TYPE` for its `.FILENAME` / `.SPECNAME`
-        let catalogue = std::fs::read(self.paths.fe_data().join("Data").join("nfs5.car")).ok().and_then(|d| nfs_formats::fedata::parse_car_catalog(&d).ok()).unwrap_or_default();
+        let catalogue = super::race_end::car_catalog(&self.paths);
         let names = |id: u16| catalogue.iter().find(|c| c.id == id).map(|c| (c.model.clone(), c.sim.clone()));
-        let rpl = nfs_game::replay::original_rpl_named(&file.setup, file.final_tick, &file.stream, r.ramp, num_cars, &names);
+        // the player's slot as 0x4EEDA0 / 0x4EB710 filled it from the race car's own record (a profile's add-on car's
+        // included): its names, needles and dial words, which the original's playback builds the car from
+        let rec = self.player_car_rec.as_deref().filter(|r| r.id == file.setup.car_id).or_else(|| catalogue.iter().find(|c| c.id == file.setup.car_id));
+        // the block's `SPEEDUNITS` (a playback's re-save writes the recording's back, `Replay_saveDefault` 0x413FD0)
+        let mph = self.replay.setup.speed_units.map_or_else(|| self.session_mph(), |u| u != 0);
+        let rc = rec.map(|rec| {
+            let mut rc = nfs_game::replay::RplCar::from_record(rec, mph);
+            // the model and sim the race loaded, the names `put_car_names` writes for the slot
+            rc.model.clone_from(&file.setup.car);
+            rc.sim.clone_from(&file.setup.sim);
+            rc
+        });
+        let rpl = nfs_game::replay::original_rpl_car(&file.setup, file.final_tick, &file.stream, r.ramp, num_cars, &names, rc.as_ref());
         if let Err(e) = std::fs::write(path.with_extension("rpl"), rpl) {
             tracing::debug!(error = %e, "writing the original-format .rpl failed");
         }
@@ -163,6 +198,85 @@ impl App {
         self.replay.stream.as_ref().is_some_and(|r| matches!(r.mode, nfs_game::replay::Mode::Playing | nfs_game::replay::Mode::Exhausted))
     }
 
+    /// `Display.SpeedUnits` (registered with id 0x5D, `SPEEDUNITS`, at 0x4E4FFA): the units the accessor dump
+    /// (0x4ED653) writes into `[0x657DC0]` at a launch; mph when non-zero.
+    pub(crate) fn session_mph(&self) -> bool {
+        self.choice_index(choice::DISPLAY_SPEED_UNITS).is_some_and(|(i, _)| i != 0)
+    }
+
+    /// `SPEEDUNITS [0x657DC0]` as the race's HUD reads it (HSpeed 0x42E593, HSpeedometer 0x42E741 / 0x42E7D6 /
+    /// 0x42E857): in a playback the recording's — `Replay_begin` 0x413CF0's bulk copy (0x413DB6…0x413DCF) restores
+    /// it and does not put the session's back (its saved-aside words are 0x657A48…0x657A50, 0x657C84…0x657D5C,
+    /// 0x657D5C…0x657D9C and 0x657DB4) — until the next launch's 0x4B4DA0 clears the block and the accessor dump
+    /// writes the session's again; otherwise the session's. A file without the word plays in the session's.
+    pub(crate) fn hud_mph(&self) -> bool {
+        match self.replay.setup.speed_units.filter(|_| self.playback_running()) {
+            Some(u) => u != 0,
+            None => self.session_mph(),
+        }
+    }
+
+    /// The fifteen Display globals `0x657DB8…0x657DF0` (ids 0x5B…0x69, `ReplaySetup::display`) as the launch leaves
+    /// them in the block: the accessor dump (0x4ED653) writes the value of each one with an accessor — the globals,
+    /// as the HUD reads them ([`App::choice_global`]: a `fe = 0` launch has the option file's) — and `DRIVERSNAPSHOT`
+    /// 0x67, which no accessor holds, keeps the option file's (`driversnapshot`). `SPEEDUNITS` is the race's
+    /// ([`App::session_mph`], what `ReplaySetup::speed_units` records).
+    pub(crate) fn session_display(&self) -> [u32; nfs_game::replay::DISPLAY_COUNT] {
+        const NAMES: [&str; nfs_game::replay::DISPLAY_COUNT] = [
+            choice::DISPLAY_SCREEN_LAYOUT,
+            choice::DISPLAY_SPEEDOMETER,
+            choice::DISPLAY_SPEED_UNITS,
+            choice::DISPLAY_TACH,
+            choice::DISPLAY_DAMAGE,
+            choice::DISPLAY_MAP,
+            choice::DISPLAY_MAP_SCALE,
+            choice::DISPLAY_OPP_LIST,
+            choice::DISPLAY_SPLIT_TIMES,
+            choice::DISPLAY_DISP_COLS,
+            // DRIVERSNAPSHOT 0x67: no accessor
+            "",
+            choice::DISPLAY_TRANSLUCENCY,
+            choice::DISPLAY_REAR_VIEW,
+            "Display.RecordTime",
+            choice::DISPLAY_GEAR,
+        ];
+        NAMES.map(|name| match name {
+            choice::DISPLAY_SPEED_UNITS => u32::from(self.session_mph()),
+            "" => self.registry.u32("driversnapshot", 0),
+            _ => self.choice_global(name).map_or(0, |(i, _)| i as u32),
+        })
+    }
+
+    /// The recording's Display globals while a playback runs (`Replay_begin` 0x413CF0's bulk copy 0x413DB6…0x413DCF
+    /// restores `0x657DB8…0x657DF0` and puts none back; the next launch's 0x4B4DA0 clears the block and the
+    /// accessor dump writes the session's again). `None` otherwise, or for a file that carries none.
+    pub(crate) fn playback_display(&self) -> Option<&[u32; nfs_game::replay::DISPLAY_COUNT]> {
+        self.replay.setup.display.as_ref().filter(|_| self.playback_running())
+    }
+
+    /// `SCREENLAYOUT [0x657DB8]` as the race's HUD takes it: the HUD's setup 0x424460 passes the global to
+    /// `HUD_init` 0x41E170 (0x424478), whose 0x41F7A0 makes the record named "Config <n+1>" (table 0x5CCB38) at the
+    /// screen's size the current one — its element positions and its cfg2 options (the in-race options rebuild
+    /// 0x4267A0 → 0x41E2B0 takes the global again). The session 0x4B67B0 calls the setup (0x4B6878) after
+    /// `Replay_begin` (0x4B67CC), so a playback's is the recording's ([`App::playback_display`]); otherwise
+    /// `Display.ScreenLayout`.
+    pub(crate) fn hud_layout(&self) -> usize {
+        match self.playback_display() {
+            Some(d) => d[nfs_game::replay::DISPLAY_SCREENLAYOUT] as usize,
+            None => self.choice_index(choice::DISPLAY_SCREEN_LAYOUT).map_or(0, |(i, _)| i),
+        }
+        .min(3)
+    }
+
+    /// The trays' box at the HUD's setup: `TRANSLUCENCY [0x657DE4]` 0 (0x425298 → 0x41E540, the cfg1 `+0x14` top
+    /// byte 0x80) — the recording's in a playback (as [`App::hud_layout`]: the setup runs after `Replay_begin`).
+    pub(crate) fn hud_boxes_at_setup(&self) -> bool {
+        match self.playback_display() {
+            Some(d) => d[nfs_game::replay::DISPLAY_TRANSLUCENCY] == 0,
+            None => self.choice_index(choice::DISPLAY_TRANSLUCENCY).is_none_or(|(i, _)| i == 0),
+        }
+    }
+
     /// The horn button as the car reads it (`human+0xD86`, bit 1 of the packet `[0x5E9664]`,
     /// copied by 0x4991E0 and read by the horn sound 0x4A7660 / 0x4A7080): in a playback the
     /// packet is the stream's (`Replay_playbackInput` 0x4144B0 overwrites it), so the key held
@@ -187,21 +301,30 @@ impl App {
         let path = dir.join(format!("{name}.rpl"));
         // the port's own file beside the listed `.rpl` is read first (`replay.md` §17): it names the car's
         // body style and carries a network race's humans (§18.15), which the single-car `.rpl` cannot
+        // an original-format file's slot carries the race car's own names, needles and dial words (`RplCar`)
+        let mut rpl_car = None;
         let Some(f) = std::fs::read(path.with_extension("prpl"))
             .ok()
             .and_then(|d| nfs_game::replay::ReplayFile::parse(&d))
-            .or_else(|| std::fs::read(&path).ok().and_then(|d| read_replay_file(&d)))
+            .or_else(|| {
+                let d = std::fs::read(&path).ok()?;
+                rpl_car = original_rpl_car_of(&d);
+                read_replay_file(&d)
+            })
         else {
             tracing::warn!(path = %path.display(), "not a replay file");
             return;
         };
+        // `STARTREPLAY` is `PLAYGAME` with `[0x699FC9]` set (0x50D390): the hand-off and the front
+        // end's exit (0x4D5B53, 0x4D2DE0) come before the race's load
+        self.fe_launch_handoff();
         let mut setup = f.setup.clone();
         resolve_replay_car(&self.paths, &mut setup);
         let req = AssetRequest { track: &setup.track, derby: false, model: &setup.car, style: None, sim: &setup.sim, sim_default: true, failed: "replay load failed" };
         let Some((mut track, c, sim)) = self.load_assets(req) else { return };
         let car = (c, sim);
         tracing::info!(path = %path.display(), track = setup.track, car = setup.car, "front end: start replay");
-        let race_class = setup.sim.to_lowercase().starts_with("gt") || setup.sim.starts_with("935");
+        let race_class = super::race_start::race_class(&setup.sim);
         self.specs = CarSpecs::from_sim(&car.1, race_class);
         // `.TINYCAR` (cheat bit 1) at the `.sim` load, 0x49C9B2
         if self.cheat_bits & CHEAT_TINY != 0 {
@@ -210,10 +333,7 @@ impl App {
         // 0x49CB50 folds the car's stock parts (0x4EE9A0) and the neutral sliders (0x4EED2D) — the
         // replay file carries neither a part list nor sliders of its own here, so the car is a fresh
         // catalogue car (`fold_fresh_car`)
-        let entry = std::fs::read(self.paths.fe_data().join("Data").join("nfs5.car"))
-            .ok()
-            .and_then(|d| nfs_formats::fedata::parse_car_catalog(&d).ok())
-            .and_then(|cat| cat.into_iter().find(|c| (setup.car_id != 0 && c.id == setup.car_id) || (!setup.sim.is_empty() && c.sim.eq_ignore_ascii_case(&setup.sim))));
+        let (entry, has_own) = replay_car_record(&self.paths, &setup, rpl_car.as_ref());
         if let Some(e) = &entry {
             let table = self.fe_parts_table();
             // `.TRANSMISSION` is the recording's (`carinfo+0xC` of the restored block, `player_automatic`); a file
@@ -259,6 +379,9 @@ impl App {
         // over `0x6573E8`, `.TYPE` among it): its record's engine sound set, dials and `nfs5.car`
         // id — until 2026-10-01 a playback kept the last race's three (EV1 audit)
         self.player_car_id = entry.as_ref().map(|e| e.id);
+        // a recorded own record (or an `.rpl`'s own fields) is the race car's record again (the needles, the
+        // track records' family); a catalogue car's is looked up by id as before
+        self.player_car_rec = entry.as_ref().filter(|_| has_own).map(|e| Box::new(e.clone()));
         if let Some(e) = &entry {
             self.snd.sound_set = e.sound_set.clone();
             self.dials = Some((e.dial_kmh, e.dial_mph, e.dial_tach));
@@ -719,6 +842,10 @@ impl App {
         self.mission_result = mission_result;
         self.replay.saved = replay_saved;
         self.results = results.map(|r| RaceResults { opened: self.tick, congrats: pages, ..r });
+        // TEST GLUE: `NFS_HUD_KEYS_REPLAY`, the scripted keys of the replay's pass, whose ticks count from 0 again
+        if let Some(s) = nfs_game::config::env_indexed("NFS_HUD_KEYS_", "REPLAY") {
+            self.hud_state.hud_key_script = super::glue::scripted::parse_hud_keys(&s).into();
+        }
         if pages {
             self.open_result_pages();
         } else {
@@ -790,6 +917,10 @@ pub(crate) struct Playback {
     /// frame's end leaves the race as the stream's end does (`App::replay_exit_check`). Cleared
     /// with the rest of the race state as a race starts (0x414EB0 zeroes `[0x606A8C]`).
     pub(crate) race_over: bool,
+    /// Esc in a playback (0x415110's playback arm, [`App::playback_escape`]): `[0x606A8C] = 1`, so the frame's
+    /// end leaves the race as the stream's end does; `Some(true)` when it came by gGameTick 0x20, which also sets
+    /// the front end's aborted flag `[0x657E34]` (0x415289…0x415292). Cleared as a race starts.
+    pub(crate) escaped: Option<bool>,
 }
 
 /// A replay file in either format: the port's own, or an original `.rpl` (§6.1 + §16) — the setup
@@ -803,25 +934,80 @@ pub(crate) fn read_replay_file(d: &[u8]) -> Option<nfs_game::replay::ReplayFile>
     })
 }
 
-/// An original `.rpl` names the car by its `nfs5.car` id only (§16.2): the model, the simulation
-/// and the first paint from the catalogue.
+/// The slot's own car fields of an original-format `.rpl` `d` (`RplCar`); `None` for the port's own file or an
+/// `.rpl` the port wrote before the fields.
+pub(crate) fn original_rpl_car_of(d: &[u8]) -> Option<nfs_game::replay::RplCar> {
+    nfs_game::replay::rpl_car(d).filter(|_| nfs_game::replay::ReplayFile::parse(d).is_none())
+}
+
+/// The race car's record of a playback, for the front end's `STARTREPLAY` ([`App::start_replay`]) and the
+/// scripted `--replay <file>` alike, and whether it is the recording's own (then it is the race's
+/// `player_car_rec`). `Replay_begin` 0x413CF0 copies the whole recorded block over `0x6573E8`, and the race
+/// builds the car from the restored slot: model, sim, family, sound set, body style, needles, dials.
+/// * The port's file carries the recorded car's own record when the catalogue's of the id is another (a mod
+///   car, `ReplaySetup::car_record`): the block was written from it.
+/// * Otherwise the catalogue's record of the port's `.TYPE` id (PORT-DEVIATION D22: the original's `.TYPE` is
+///   0xB), else the first with the recorded sim.
+/// * An original-format `.rpl` `rpl_car`: the original's playback never looks a record up (`RplCar`), so the
+///   slot's own fields replace that record's; an id the catalogue lacks (an add-on car with an id of its own)
+///   starts from an empty record, which only carries them (PORT-DEVIATION D22: the port's car build takes a
+///   record).
+pub(crate) fn replay_car_record(
+    paths: &GamePaths,
+    setup: &nfs_game::replay::ReplaySetup,
+    rpl_car: Option<&nfs_game::replay::RplCar>,
+) -> (Option<nfs_formats::fedata::CarCatalogEntry>, bool) {
+    let own = setup.car_record.as_deref().and_then(|r| nfs_formats::fedata::parse_car_catalog(r).ok()).and_then(|mut v| v.pop());
+    let has_own = own.is_some() || rpl_car.is_some();
+    let mut entry = own.or_else(|| {
+        let cat = super::race_end::car_catalog(paths);
+        let by_id = cat.iter().position(|c| setup.car_id != 0 && c.id == setup.car_id);
+        let by_sim = || cat.iter().position(|c| !setup.sim.is_empty() && c.sim.eq_ignore_ascii_case(&setup.sim));
+        by_id.or_else(by_sim).map(|i| cat[i].clone())
+    });
+    if let Some(rc) = rpl_car {
+        let mut e = entry.take().or_else(|| {
+            nfs_formats::fedata::parse_car_catalog(&[0u8; nfs_formats::fedata::CAR_RECORD_SIZE]).ok().and_then(|mut v| v.pop()).map(|mut e| {
+                e.id = setup.car_id;
+                e
+            })
+        });
+        if let Some(e) = e.as_mut() {
+            rc.apply(e);
+            tracing::info!(model = e.model, sim = e.sim, family = e.sim_family, sound = e.sound_set, "replay: the .rpl's own car (0x4EEDA0's slot fields, restored by 0x413CF0)");
+        }
+        entry = e;
+    }
+    (entry, has_own)
+}
+
+/// The car of a replay file that names none yet (an original-format `.rpl`). The original's race loads
+/// `GameData/CarModel/<.FILENAME>` and the `.SPECNAME` sim of the slot `Replay_begin` 0x413CF0 restored and never a
+/// record (`nfs_game::replay::RplCar`), so the file's names win; the catalogue's record of the port's `.TYPE` id
+/// (PORT-DEVIATION D22: the original's `.TYPE` is 0xB) only fills a file without them. The paint stands in as that
+/// record's first paint, or red.
 pub(crate) fn resolve_replay_car(paths: &GamePaths, rs: &mut nfs_game::replay::ReplaySetup) {
-    if rs.car.is_empty()
-        && rs.car_id != 0
-        && let Ok(cat) = std::fs::read(paths.fe_data().join("Data").join("nfs5.car")).map_err(|e| tracing::warn!(error = %e, "nfs5.car"))
-        && let Ok(entries) = nfs_formats::fedata::parse_car_catalog(&cat)
-        && let Some(e) = entries.iter().find(|c| c.id == rs.car_id)
-    {
-        rs.car = e.model.clone();
-        rs.sim = e.sim.clone();
-        rs.paint = e.paint_sets.first().map(|p| p.colours[0]).unwrap_or([0xD4, 0x10, 0x10]);
-    } else if rs.car.is_empty()
-        && let Some((model, sim)) = rs.file_car.clone()
-    {
-        // no catalogue car (an `fe = 0` race's `.TYPE` is 0xB): the original loads `GameData/CarModel/<.FILENAME>`
-        // and the `.SPECNAME` sim itself (`default` there); the colour index stays the first paint
+    if !rs.car.is_empty() {
+        return;
+    }
+    let cat = if rs.car_id != 0 {
+        std::fs::read(paths.fe_data().join("Data").join("nfs5.car"))
+            .map_err(|e| tracing::warn!(error = %e, "nfs5.car"))
+            .ok()
+            .and_then(|d| nfs_formats::fedata::parse_car_catalog(&d).ok())
+            .and_then(|entries| entries.into_iter().find(|c| c.id == rs.car_id))
+    } else {
+        None
+    };
+    if let Some((model, sim)) = rs.file_car.clone() {
+        // `default` for an empty `.SPECNAME` (an `fe = 0` race's slot)
         rs.car = model;
         rs.sim = if sim.is_empty() { "default".into() } else { sim };
-        rs.paint = [0xD4, 0x10, 0x10];
+    } else if let Some(e) = &cat {
+        rs.car = e.model.clone();
+        rs.sim = e.sim.clone();
+    } else {
+        return;
     }
+    rs.paint = cat.as_ref().map_or(super::race_setup::FALLBACK_PAINT, |e| super::race_setup::exterior_paint(e, 0));
 }

@@ -726,8 +726,10 @@ pub fn sky_planes(origin: Vec3, centre: Vec3, lateral: Vec3, forward: Vec3, text
 /// `[0x6115CC]+0xDC + 4·bucket`), all from `CarModel/carcmn.fsh` (the pack `[0x6115E8]`, loaded
 /// from `"%scarcmn.fsh"` at 0x4437A9…0x4437E4 in both modes): `SPC1`, `SPC2`, `SPC3` in a race and
 /// **`FEDU`, `FE  `, `FESH`** in the front end — the test is `[0x65B928] != 0` (0x441AA1…0x441AB0).
-/// The shipped file has only `FESH`, `FE  `, `SPC2` and `SPC3`, so bucket 0 — a strength under
-/// 0.05 — finds no texture (0x44D36D) in either mode and draws no specular pass.
+/// The retail file (both discs) has all six, 64 x 64 8888 (`SPC2` a light-grey studio map whose alpha is ~0 but for a
+/// few bright light spots); some repacks carry a 256 x 256 file of four (`FESH`, `FE  `, `SPC2`, `SPC3`, cloudy skies, alpha
+/// 44…111), where bucket 0 — a strength under 0.05 — finds no texture (0x44D36D) and draws no specular pass. The lookup is
+/// by name, so either file loads as the original would.
 pub fn car_specular_maps(r: &mut Renderer, paths: &nfs_assets::GamePaths, front_end: bool) -> [Option<nfs_renderer::TextureId>; 3] {
     let path = paths.car_model_dir().join("carcmn.fsh");
     let Ok(data) = std::fs::read(&path) else {
@@ -745,7 +747,44 @@ pub fn car_specular_maps(r: &mut Renderer, paths: &nfs_assets::GamePaths, front_
             .map(|t| {
                 // 8888 in the file, 4444 in the original's key-3 cache (0x44DFE0 → 0x44D7E0 → 0x5350E0 → 0x570540,
                 // `nfs_assets::texture::cache_4444_from_8888`)
-                r.upload_texture_mips(t.width, t.height, &t.cache_mips())
+                let mut mips = t.cache_mips();
+                // TEST GLUE `NFS_TEST_SPC_ALPHA=<scale>`: the maps' texel alpha (the layer's strength) times `scale`, clamped to 255 —
+                // a stand-in for a `carcmn.fsh` whose maps are stronger than the shipped one's (at most 111 / 255)
+                // (`luma:<scale>`: the alpha is the texel's own luminance times `scale`: a map whose bright clouds / sun are strong
+                // and its dark sky weak)
+                let spc_alpha = crate::config::cfg().nfs_test_spc_alpha.as_str().map(|v| v.trim().to_string());
+                if let Some(v) = spc_alpha {
+                    // (`cut:<lo>:<hi>`: the alpha ramps 0 -> 255 over the texel's luminance lo..hi: only the bright spots lay a glint)
+                    let cut: Option<(f32, f32)> = v.strip_prefix("cut:").and_then(|s| s.split_once(':')).and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
+                    let (luma, k) = match v.strip_prefix("luma:") {
+                        Some(k) => (true, k.parse::<f32>().unwrap_or(1.0)),
+                        None => (false, v.parse::<f32>().unwrap_or(1.0)),
+                    };
+                    for m in &mut mips {
+                        for px in m.chunks_exact_mut(4) {
+                            let y = 0.299 * px[0] as f32 + 0.587 * px[1] as f32 + 0.114 * px[2] as f32;
+                            px[3] = match cut {
+                                Some((lo, hi)) => (((y - lo) / (hi - lo)).clamp(0.0, 1.0) * 255.0).round() as u8,
+                                None => ((if luma { y } else { px[3] as f32 }) * k).round().clamp(0.0, 255.0) as u8,
+                            };
+                        }
+                    }
+                }
+                // TEST GLUE `NFS_TEST_SPC_UV=1`: the maps' texels are their own coordinates (red u, green v, alpha 255), to read
+                // which texel each point of the body takes
+                if crate::config::cfg().nfs_test_spc_uv.is_set() {
+                    for (l, m) in mips.iter_mut().enumerate() {
+                        let w = (t.width >> l).max(1) as usize;
+                        let h = (t.height >> l).max(1) as usize;
+                        for (i, px) in m.chunks_exact_mut(4).enumerate() {
+                            px[0] = ((i % w) * 255 / w.max(2).saturating_sub(1).max(1)) as u8;
+                            px[1] = ((i / w) * 255 / h.max(2).saturating_sub(1).max(1)) as u8;
+                            px[2] = 0;
+                            px[3] = 255;
+                        }
+                    }
+                }
+                r.upload_texture_mips(t.width, t.height, &mips)
             })
     })
 }
@@ -805,11 +844,12 @@ impl TrackWorld {
     }
 
     /// The original's enclosure test (0x473330, `race-logic.md` §12): the flags word of the lowest
-    /// track patch more than **3.5 m** above the point, or 0 when there is none. `Tracker` patches
+    /// track patch (by its centroid, wall-only and decor materials have none) more than **3.5 m** above the point, or 0
+    /// when there is none ([`nfs_physics::collision::TriangleGrid::overhead_word`]). `Tracker` patches
     /// carry the CRP `mt` flags word at `patch+0xA` (`suspension-collision.md` §7), which is the
     /// same word the port keeps in the low 16 bits of a collision triangle's surface id.
     pub fn overhead_flags(&self, pos: Vec3) -> u16 {
-        self.collision.ceiling(pos.x, pos.y, pos.z, 3.5, 200.0).map(|h| (h.surface & 0xFFFF) as u16).unwrap_or(0)
+        self.collision.overhead_word(pos)
     }
 
     /// The race car's light block, 0x43A8A6…0x43AD36 (`RE/notes/lighting.md` §6): the ground
@@ -925,7 +965,7 @@ impl TrackWorld {
         let track_smackables: Vec<SmackableSpawn> = track_smackable_articles(track)
             .into_iter()
             .filter_map(|k| geometry.world.iter().find(|a| a.index == k))
-            .filter_map(|a| track_smackable_spawn(track, a))
+            .filter_map(|a| track_smackable_spawn(track, a, &geometry.library))
             .take(MAX_SMACKABLES.saturating_sub(scene_smackables))
             .collect();
         let smackable_articles: std::collections::HashSet<usize> = track_smackables

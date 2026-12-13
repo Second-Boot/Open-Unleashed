@@ -40,6 +40,15 @@ pub(super) struct CareerTabs {
     year_font: Option<BitmapFont>,
 }
 
+impl CareerTabs {
+    /// ENHANCEMENT E53: [`BitmapFont::refresh`] of its two fonts.
+    pub(super) fn refresh_fonts(&mut self, r: &mut nfs_renderer::Renderer) {
+        for f in [self.name_font.as_mut(), self.year_font.as_mut()].into_iter().flatten() {
+            f.refresh(r);
+        }
+    }
+}
+
 /// 0x4D87F0: `c`'s alpha scaled by `level / 255` (`mul 0x80808081`, `shr 7` — the exact floor of
 /// the quotient), the colour itself untouched; `level` 255 answers `c` as it is.
 pub fn fade(c: u32, level: u32) -> u32 {
@@ -74,7 +83,7 @@ impl LayoutScreen {
             GamePaths::find_file(&dir, name)
                 .and_then(|p| std::fs::read(&p).ok())
                 .and_then(|d| nfs_formats::fnt::Font::parse(&d).ok())
-                .map(|f| BitmapFont::upload(r, f))
+                .map(|f| BitmapFont::upload_named(r, f, name))
         };
         let name_font = font(NAME_FONT);
         let year_font = font(YEAR_FONT);

@@ -226,7 +226,7 @@ impl App {
         let mut items = Vec::new();
         for (e, id) in ELEMENTS.iter().enumerate() {
             // 0x452260, 0x452100: a record with no texture at all is dropped
-            let Some(def) = self.ambient.flare_defs.iter().find(|d| d.id == *id && d.textures.iter().any(|t| t.is_some())) else { continue };
+            let Some(def) = self.ambient.flare_defs.textured(*id) else { continue };
             if !def.lit(0, self.tick as u32) {
                 continue;
             }

@@ -141,12 +141,11 @@ impl NetPlay {
     }
 
     /// The game's descriptor as the `'d'` carries it (`nfs_net::comm::desc`), which 0x509B00 puts
-    /// together for 0x48DCB0 when the session is created.
+    /// together for 0x48DCB0 when the session is created. An internet room's description is the
+    /// server's (`lobby.md` §7.2): [`Self::host_descriptor`] sends it.
     pub fn set_descriptor(&mut self, positional: u8, laps: u8, direction: u16, track: u16) {
         self.net.desc_bytes = [0, positional, laps, 0];
         self.net.desc_words = [direction, track];
-        // an internet room's creator tells the server (the room's description is the server's, `lobby.md` §7.2)
-        self.update_description(positional, laps, direction, track);
     }
 
     /// The room's word for "now": `0x48A9A0()` is a bare `jmp [GetTickCount]` (no offset), so the host's word is

@@ -20,7 +20,7 @@ fn the_neutral_fold_scales_grip_and_roll_gain_by_the_transfer_divisor_for_every_
             continue;
         }
         let Ok(sim) = CarAssets::load_sim(&paths, &entry.sim) else { continue };
-        let race_class = entry.sim.to_lowercase().starts_with("gt") || entry.sim.starts_with("935");
+        let race_class = nfs_physics::specs::race_class(&entry.sim);
         let raw = CarSpecs::from_sim(&sim, race_class);
         // parts alone, then the neutral sliders on top, as 0x49CB50 orders them
         let stock: Vec<&nfs_formats::career::Part> = entry.stock_parts.iter().filter_map(|id| t.parts.iter().find(|p| p.id == *id)).collect();

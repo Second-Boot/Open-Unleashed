@@ -162,24 +162,30 @@ pub fn target_speed(dir: f32, race_dir: f32, reference_speed: f32, speed_factor:
     let mut v = BASE_SPEED;
     if dir != race_dir {
         let s = reference_speed.abs();
-        v = if s < 13.3333 {
-            16.5
-        } else if s < 26.6667 {
-            13.3333
-        } else if s < 40.0 {
-            8.8889
-        } else if s < 55.5556 {
-            4.4444
-        } else if s < 71.1111 {
-            2.2222
-        } else {
-            2.77
-        };
+        // the first bound the reference speed is under picks its rung, past them all the last one. The port had the
+        // constants as five-digit decimals: an oncoming spawn behind a car at 13.3…26.7 m/s took 13.3333 (0x41555532)
+        // and its `car+0xEB8` came out 9.3333092 for the original's 9.333333 (PHYS-SCEN3 night, traffic eden4 at 990)
+        v = ONCOMING_LADDER.iter().find(|&&(bound, _)| s < bound).map_or(ONCOMING_FASTEST, |&(_, rung)| rung);
     }
-    // x = max(max(v·factor, v − 13.4), 8.9), then max(x·1.0, 8.88889)
+    // x = max(max(v·factor, v − 13.4), 8.9) (`[0x5B2658]`, `[0x5B2654]`), then max(x·1.0, 8.888889) (`[0x5B2430]`)
     let x = (v * speed_factor).max(v - 13.4).max(8.9);
-    x.max(8.88889) * dir
+    x.max(MIN_TARGET_SPEED) * dir
 }
+
+/// The oncoming car's target-speed ladder of 0x40B1EB…0x40B2CC: `(bound, rung)` — the bounds `[0x5B2554]` 13.333333,
+/// `[0x5B2650]` 26.666666, `[0x5B2410]` 40, `[0x5B264C]` 55.555557, `[0x5B2648]` 71.111115, the rungs the image's `f32`
+/// 16.5, 13.333333 (0x41555555), 8.888889 (0x410E38E4), 4.4444447 (0x408E38E4), 2.2222223 (0x400E38E4).
+const ONCOMING_LADDER: [(f32, f32); 5] = [
+    (f32::from_bits(0x4155_5555), 16.5),
+    (f32::from_bits(0x41D5_5555), f32::from_bits(0x4155_5555)),
+    (40.0, f32::from_bits(0x410E_38E4)),
+    (f32::from_bits(0x425E_38E4), f32::from_bits(0x408E_38E4)),
+    (f32::from_bits(0x428E_38E4), f32::from_bits(0x400E_38E4)),
+];
+/// The ladder's last rung, past every bound: the `f32` 2.77 (0x403147AE).
+const ONCOMING_FASTEST: f32 = f32::from_bits(0x4031_47AE);
+/// `[0x5B2430]`, the `f32` 8.888889 (0x410E38E4): the floor of every traffic target speed.
+const MIN_TARGET_SPEED: f32 = f32::from_bits(0x410E_38E4);
 
 /// Longitudinal rate `0x4081B0(car, v)`. The speed-dependent curve `0.25 − |v|/56`, clamped to
 /// `0..0.25`, is applied **only to traffic** (`car+0x52C & 0x10`, tested at 0x4081FC); every other AI
@@ -190,7 +196,14 @@ pub fn target_speed(dir: f32, race_dir: f32, reference_speed: f32, speed_factor:
 /// because what each of them has to hand differs.
 /// (Read 2026-09-17 while porting the chase; `ai.md` §5.2.3 quotes only the traffic column.)
 pub fn accel_rate_for(is_traffic: bool, speed: f32, boost: f32) -> f32 {
-    let base = if is_traffic { (0.25 - speed.abs() / 56.0).clamp(0.0, 0.25) } else { 1.0 };
+    // 0x408203…0x408212: `|v| · [0x5B25EC]` (the f32 of 1/56, 0x3C924925) and `fsubr 0.25` in the register (control word
+    // 0x27F), one `fstp`; then the two bounds. The port divided by 56 and rounded twice: 2 ulp off in a spawned traffic
+    // car's `car+0xD4C` (PHYS-SCEN3 night, eden4 at 994)
+    let base = if is_traffic {
+        ((0.25 - f64::from(speed.abs()) * f64::from(f32::from_bits(0x3C92_4925))) as f32).clamp(0.0, 0.25)
+    } else {
+        1.0
+    };
     base * boost
 }
 
@@ -205,11 +218,24 @@ pub fn accel_rate(speed: f32) -> f32 {
 /// (`human+0xAF8 < car+0xAF8`). Then `1 + (opponents − car+0x10D0)·0.2`, where `car+0x10D0` is the
 /// car's ordinal among the flag-8 cars — 0 for traffic and cops, which never enter that loop
 /// (0x40B3EF), so they get the full `1 + opponents·0.2`.
-pub fn early_boost(opponents: u32, tick: u64, humans: u32, human_progress: f32, car_progress: f32, ordinal: u32) -> f32 {
+///
+/// The factor is the x87 register's (control word 0x27F): `fild (opponents − ordinal)`, `fmul [0x5B23F4]` (the f32 of
+/// 0.2), `fadd 1.0` and `ret` with no store (0x40AF41…0x40AF51), so it is returned wide; 0x4081B0 multiplies it into the
+/// stored rate in the register as well ([`boosted_rate`]).
+pub fn early_boost(opponents: u32, tick: u64, humans: u32, human_progress: f32, car_progress: f32, ordinal: u32) -> f64 {
     if opponents <= 1 || tick >= 0x780 || humans != 1 || !(human_progress < car_progress) {
         return 1.0;
     }
-    1.0 + (opponents as f32 - ordinal as f32) * 0.2
+    1.0 + f64::from(opponents as i32 - ordinal as i32) * f64::from(0.2f32)
+}
+
+/// 0x4082AB…0x4082D5, the tail of 0x4081B0: the stored rate as it is when the early-race boost is exactly 1.0
+/// (0x4082B2 `fcomp 1.0`, `test ah, 0x40`), else `boost · rate` left in the register for the caller, whose next rounding
+/// is the store of `car+0xD54` (0x40A18F; 0x409ACE multiplies by the gear sense ±1 first) — one rounding of the wide
+/// product. The port's `f32` factor 1.6 (0x3FCCCCCD) for three opponents put `car+0xD54` 1 ulp off (PHYS-SCEN3 night,
+/// traffic EAS3 at 1052).
+pub fn boosted_rate(rate: f32, boost: f64) -> f32 {
+    if boost == 1.0 { rate } else { (boost * f64::from(rate)) as f32 }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -342,6 +368,9 @@ pub struct TrafficCar {
     pub lateral: f32,
     /// `car+0xEF0`: lateral rate
     pub lateral_rate: f32,
+    /// `car+0x538`, the body's half extent across the road (`0x417680`, [`crate::lanes::road_half_span`]): written by
+    /// 0x417800 on even ticks and by the spawn (0x407802); the lane pass's span of this car
+    pub half_span: f32,
     /// `car+0x101C` — the "the lane layout changed, keep scanning" window (§23.4)
     scan: i32,
     /// `car+0xE3C` — the `scripts.bin` runner (§30)
@@ -455,6 +484,7 @@ impl TrafficCar {
             lateral_target: 0.0,
             lateral: 0.0,
             lateral_rate: 0.0,
+            half_span: spec.half_extents.x,
             scan: 0,
             // row 0 until [`TrafficSet::slot_personalities`] says otherwise ([`TrafficSet::ai_on`])
             script: ScriptRunner::new(0),
@@ -542,14 +572,12 @@ impl TrafficCar {
         LaneCar {
             slice: self.slice,
             lane: lane_of(sl, self.lateral),
-            lane_mask: lane_span(sl, self.lateral, self.half_extents.x),
+            lane_mask: lane_span(sl, self.lateral, self.half_span),
             speed: self.speed,
             speed_est: self.speed_estimate(),
             half_len: self.half_extents.z,
             lateral: self.lateral,
-            // a traffic car is always square to the slice, so its road-projected half width
-            // (`car+0x538`, 0x417680) is just its body half width
-            half_span: self.half_extents.x,
+            half_span: self.half_span,
             is_human: false,
             is_racer: false,
         }
@@ -708,9 +736,9 @@ pub struct TrafficSet {
     /// The racer slot array's `.PERSONALITY` words (`0x65808C + 0x580·i + 0x14C`, `i` = the car's
     /// registration index): `0x407EF0` (0x408086…0x4080BD) gives every car — traffic included — the
     /// `prsonal.bin` row `slot[i].PERSONALITY % 5` and the `scripts.bin` row of the same index
-    /// (`traffic.md` §23.10). Only the slots the race set-up filled are known here; a traffic car
-    /// whose registration index is past them (the original reads whatever the array last held there,
-    /// and past its ninth slot the bytes after it) takes row 0 — APPROXIMATION, as §23.10 allowed.
+    /// (`traffic.md` §23.10). The caller hands in the nine words as the launch stream leaves them (`fe.txt`'s
+    /// `car[k].personality`; the front end writes the id only into tournament / mission opponent slots, 0x4EC010 /
+    /// 0x4EC4AD); `NUMCARS ≤ 9` (0x4ED382…0x4ED399) keeps every registration index inside the array.
     pub slot_personalities: Vec<i32>,
     /// the spawn gate's no-spawn slice windows for this track ([`no_spawn_windows`], 0x40E0AD)
     pub no_spawn: &'static [(usize, usize)],
@@ -742,6 +770,10 @@ pub struct TrafficSet {
     /// for `0x40E860`'s fine step inside ±12 m (`lanes::gap_fine`). Shorter than `others` (the unit
     /// tests): the missing ones use the slice gap alone.
     pub other_positions: Vec<Vec3>,
+    /// `car+0x330` of the racers `0x5E8E2C[]` (the human, then the opponents) at this AI pass, for the
+    /// `car+0x78` a retiring car's parking placement measures ([`Self::park_at`]). Empty (the unit tests): no
+    /// measurement.
+    pub racer_positions: Vec<Vec3>,
     /// `car+0x528` of each car the caller passes as `others`, in the same order — the place
     /// `0x5E8B88[]` gave it at the end of the previous even tick ([`crate::race_order::RaceOrder`]).
     /// Shorter than `others` (the unit tests): the lane pass sorts the cars itself instead.
@@ -814,7 +846,7 @@ impl TrafficSet {
         // no draw here: the purgatory's delay is drawn by the first `AIHigh_Traffic::update` (tick 0's
         // AI pass, state 0 → 0x40DE10, [`TrafficCar::purgatory_pending`])
         let cars = models.iter().map(|&spec| TrafficCar::new(spec)).collect();
-        Self { cars, opponents: 0, cops_race: false, weather: false, scripts: nfs_formats::scripts::Scripts::default(), rng, one_way, race_dir, linear, cfg: nfs_formats::trafcfg::TrafficConfig::default(), phys: TrafficPhysics::default(), slot_base: 0, slot_personalities: Vec::new(), no_spawn: &[], time_mode: false, bodies: Vec::new(), specs: None, car_specs: Vec::new(), cops: Vec::new(), chase_targets: Vec::new(), other_positions: Vec::new(), other_places: Vec::new(), overtake_order: Vec::new(), swap_partner: Vec::new(), swap_tick: Vec::new(), overtake_base: 0, human_views: Vec::new(), lane_ctx: LanePassCtx::default(), lane_cap: 0.0, grid_init: None }
+        Self { cars, opponents: 0, cops_race: false, weather: false, scripts: nfs_formats::scripts::Scripts::default(), rng, one_way, race_dir, linear, cfg: nfs_formats::trafcfg::TrafficConfig::default(), phys: TrafficPhysics::default(), slot_base: 0, slot_personalities: Vec::new(), no_spawn: &[], time_mode: false, bodies: Vec::new(), specs: None, car_specs: Vec::new(), cops: Vec::new(), chase_targets: Vec::new(), other_positions: Vec::new(), racer_positions: Vec::new(), other_places: Vec::new(), overtake_order: Vec::new(), swap_partner: Vec::new(), swap_tick: Vec::new(), overtake_base: 0, human_views: Vec::new(), lane_ctx: LanePassCtx::default(), lane_cap: 0.0, grid_init: None }
     }
 
     /// The cars' bodies: `RigidBody_init` 0x49B510 for each traffic car, with `default.sim`'s
@@ -945,7 +977,9 @@ impl TrafficSet {
             // the placement's `Susp_update`s read `[0x606AC4]` (< 2: the compression block is skipped,
             // 0x499D15); the traffic bodies keep their own counter afterwards, as before
             let held = std::mem::replace(&mut b.game_tick, tick);
-            b.place_at_slice(grid, specs, table.frame(slice, true), off, false, false);
+            b.place_at_slice(grid, specs, table.frame(slice, false), off, false, false);
+            // `Car_reset`'s wheel clear after its placement (0x410B29…0x410C21)
+            b.clear_wheels();
             b.game_tick = held;
             Self::sync_out_one(&mut self.cars[i], &self.bodies[i]);
         }
@@ -1623,7 +1657,9 @@ impl TrafficSet {
             let road = aidrive::lane_extent(&sl);
             // 0x40AF24: `human+0xAF8` (laps counted) against this car's bare lap fraction
             let boost = if self.cops_race { 1.0 } else { early_boost(self.opponents, tick, 1, reference.laps as f32 + table.frac(reference.slice), c.progress, 0) };
-            let rate = accel_rate(st.speed) * burst * boost * if self.weather { 0.9 } else { 1.0 };
+            // 0x4081B0's order: the base, `× 0.9` under `WEATHER` (0x408268, stored), `× 1.5` for SPEED_BURST (0x40829B,
+            // stored), then the wide early-race boost (0x4082C2)
+            let rate = boosted_rate(accel_rate(st.speed) * if self.weather { 0.9 } else { 1.0 } * burst, boost);
             let bend = aidrive::road_bend(table, c.slice, c.dir);
             let cmd = if aidrive::out_of_control(&st, &self.cfg.out_of_control, err, road, bend) {
                 aidrive::out_of_control_command(&st, &self.cfg.out_of_control, err, rate, brake_force)
@@ -1642,7 +1678,8 @@ impl TrafficSet {
             // the controller's `car+0xD4C…` (lateral, 0, forward; 0x40A18F / 0x40A1B9) and
             // 0x40A1D0's `car+0xD40…` = that force in the world (0x40A236 / 0x40A27B)
             c.accel_local = Vec3::new(cmd.lateral, 0.0, cmd.forward);
-            c.accel_world = c.orientation.row(0) * cmd.lateral + c.orientation.row(2) * cmd.forward;
+            // (0x40A20F…0x40A258: three dots 0x532910 of `car+0xD4C` with the transposed rows, one `fstp` each)
+            c.accel_world = nfs_physics::x87::dot_cols_x87(c.accel_local, c.orientation);
             c.lateral_rate = c.velocity.dot(sl.lateral.normalize_or_zero());
             // 0x408750 at the end of the driven step (0x4086E6): `0x40F540(car, 1, 0)` — the two
             // damping exits above return before it (0x408529)
@@ -1738,7 +1775,7 @@ impl TrafficSet {
                 for w in &mut b.wheels {
                     *w = nfs_physics::vehicle::Wheel::default();
                 }
-                b.place_at_slice(g, specs, table.frame(s, true), Vec3::ZERO, false, dir < 0.0);
+                b.place_at_slice(g, specs, table.frame(s, false), Vec3::ZERO, false, dir < 0.0);
                 Self::sync_out_one(&mut self.cars[i], &self.bodies[i]);
                 // a fresh seat is a zone change: 0x499520 took the slice's vectors into the frame block
                 self.cars[i].frame = [sl.lateral, sl.up, sl.forward];
@@ -1801,8 +1838,7 @@ impl TrafficSet {
                 && t % 2 == 0
                 && c.frame != [Vec3::ZERO; 3]
             {
-                c.lateral = (c.position - table.slices[c.slice].centre).dot(c.frame[0]);
-                c.speed = c.velocity.dot(c.frame[2]);
+                (c.lateral, c.speed, c.half_span) = crate::lanes::road_frame_refresh(&c.frame, table.slices[c.slice].centre, c.position, c.velocity, c.orientation, c.half_extents);
             }
             c.position += c.velocity * dt;
             // 0x49B7A0 moves the four contacts `wheel+0x40` by the same `vel/64` as the body
@@ -1934,8 +1970,18 @@ impl TrafficSet {
         let in_world = self.cars[i].active;
         Self::sync_in_one(&self.cars[i], &mut self.bodies[i]);
         let b = &mut self.bodies[i];
-        b.place_at_slice_from(g, specs, s1.centre, nfs_physics::vehicle::SliceFrame { centre: s0.centre, forward: s1.forward.normalize_or_zero(), raw: [s0.lateral, s0.up, s0.forward], end: None }, Vec3::new(0.0, y, 0.0), nfs_physics::vehicle::PlaceFlags { opponent: false, flip: false, in_world });
+        b.place_at_slice_from(g, specs, s1.centre, nfs_physics::vehicle::SliceFrame { centre: s0.centre, forward: s1.forward, raw: [s0.lateral, s0.up, s0.forward], end: None }, Vec3::new(0.0, y, 0.0), nfs_physics::vehicle::PlaceFlags { opponent: false, flip: false, in_world });
         Self::sync_out_one(&mut self.cars[i], &self.bodies[i]);
+        // the placement's tracker 0x49AF70 (0x49B090 calls it, `car+0x7F` still set: the purgatory ctor clears it only
+        // after, 0x40DE60) runs 0x417190 (0x49AF99): `car+0x78` = the octagonal distance from the parked pose to the
+        // nearest racer, from 1000 — what the purgatory's AI-pass gate reads until the respawn. Live, PHYS-SCEN3 night:
+        // traffic eden4 retired at 1542 49 m from a racer, its `car+0x78` became 577.2 (the parked pose), its passes
+        // went to 4 Hz with a step of 8, and it respawned at 1606; the port kept the 49 m, stepped by 4 at 8 Hz and
+        // respawned at 1598
+        if in_world && !self.racer_positions.is_empty() {
+            let c = &mut self.cars[i];
+            c.racer_distance = self.racer_positions.iter().map(|&r| oct_distance(c.position, r)).fold(1000.0, f32::min);
+        }
     }
 
     fn retire(&mut self, i: usize, table: &SliceTable, grid: Option<&nfs_physics::collision::TriangleGrid>) {
@@ -1953,8 +1999,10 @@ impl TrafficSet {
         // `car+0x7F = 0` (0x40DE60), so 0x4169B0 stores `car+0xAF8 = 0` (0x416AAC)
         c.progress = 0.0;
         // the velocity `car+0x33C` is left as it was (live: car 1 parked at 1260 keeps its 7.16 m/s;
-        // nothing moves a car with `car+0x7F == 0`)
-        c.speed = 0.0;
+        // nothing moves a car with `car+0x7F == 0`), and so is `car+0xEC0`: no write of it is on the way
+        // (its writers are the spawns 0x407868…0x407B67, the drive 0x408B07…0x408D11, 0x417800's 0x4178E6 for a driven car
+        // and the AI's ctor 0x406DDA). Live: traffic eden4 parked at 1078 keeps its −8.708868 until its respawn
+        // (PHYS-SCEN3 night); the port zeroed it
         c.respawn_ticks = d;
         tracing::debug!(car = i, delay = d, "traffic retire");
     }
@@ -2057,7 +2105,7 @@ impl TrafficSet {
                 for w in &mut b.wheels {
                     *w = nfs_physics::vehicle::Wheel::default();
                 }
-                b.place_at_slice(g, specs, table.frame(slice, true), Vec3::new(lateral, 1.0, 0.0), false, dir < 0.0);
+                b.place_at_slice(g, specs, table.frame(slice, false), Vec3::new(lateral, 1.0, 0.0), false, dir < 0.0);
                 Self::sync_out_one(&mut self.cars[i], &self.bodies[i]);
                 let c = &mut self.cars[i];
                 c.velocity = c.orientation.row(2) * target;
@@ -2080,6 +2128,8 @@ impl TrafficSet {
         let lat = (c.position - sl.centre).dot(lat_axis);
         c.lateral = lat;
         c.lateral_target = lat;
+        // 0x407802: `car+0x538 = 0x417680(car)` against the placed rows and the frame block
+        c.half_span = crate::lanes::road_half_span(c.frame[0], c.orientation, c.half_extents);
         // 0x406CD0 (0x4077E4): the spin `car+0x388` zeroed, the gear `car+0x104C = 1` and its timers
         // `car+0x1050` / `car+0x1048` cleared (0x406CF9…0x406D2E) — `car+0x1080` is not touched. The
         // port kept a retired car's gear, so one that went to purgatory reversing came back reversing.
@@ -2135,7 +2185,7 @@ mod tests {
     fn the_early_race_boost_follows_rule_3() {
         // §5.2 rule 3 / 0x40AEF0: only with more than one opponent, one human, inside the first 30 s
         // and while the human is behind the car
-        assert_eq!(early_boost(5, 100, 1, 0.1, 0.5, 0), 2.0);
+        assert_eq!(early_boost(5, 100, 1, 0.1, 0.5, 0) as f32, 2.0);
         assert_eq!(early_boost(1, 100, 1, 0.1, 0.5, 0), 1.0, "a single opponent");
         assert_eq!(early_boost(5, 0x780, 1, 0.1, 0.5, 0), 1.0, "after 30 s");
         assert_eq!(early_boost(5, 100, 2, 0.1, 0.5, 0), 1.0, "two humans");

@@ -46,11 +46,6 @@ pub struct Lobby {
     pub ip_sel: usize,
     /// which row of the games list is selected
     pub sel: usize,
-    /// `Comms.Positional` / `Comms.Data(POSITIONALUPDATES)` — whether the `0xBE` car-state
-    /// broadcast of §5.2 is on. The host's screen has it as a slider and the joiner's as a watch,
-    /// so it is the host's setting; the port keeps it here and [`NetPlay::positional`] carries it
-    /// into the race.
-    pub positional: bool,
     last_probe: Instant,
     who: String,
     /// a send error has been reported already (once per screen is enough)
@@ -133,7 +128,6 @@ impl Lobby {
             history: comms_ip_list().0,
             ip_sel: comms_ip_list().1 as usize,
             sel: 0,
-            positional: true,
             last_probe: Instant::now() - Duration::from_secs(9),
             who: who.to_string(),
             warned: false,
@@ -312,7 +306,7 @@ impl Lobby {
     pub fn game_name(&self) -> String {
         match self.found.get(self.sel) {
             Some((_, d)) => nfs_net::comm::desc::split_name(&d.name).0.trim().to_string(),
-            None => format!("{}'S RACE", self.who.to_string()),
+            None => format!("{}'S RACE", self.who),
         }
     }
 

@@ -265,12 +265,10 @@ impl App {
                 let cur = if m.car_garage { garage_at } else { b_at.map(|r| a + r) };
                 Some((rows, cur))
             }
-            // the car tables — `(SHORT)` is the family name, the plain form the display name,
-            // exactly as the caption resolves them
             // `usedcars.lay`'s `ID_CHOOSEUSEDBOX` is a combo on `UsedCar.Car(SHORT)` — the market,
-            // one row per generated car, not the catalogue;
-            // the garage painter's rows, not the caption's family name (`market_rows`)
-            "UsedCar.Car" => self.market_rows(),
+            // one row per generated car, not the catalogue, drawn by the garage's own painter (the
+            // same class, vtable 0x5B7868: `App::used_rows`); `(SHORT)` is only the caption's form
+            "UsedCar.Car" => self.used_rows(),
             // **`OpponentCar.Car` is not a car list.** `FEOpponentCarAccessor`'s row text
             // (0x4F5720) is a jump table over five `FEStrings` ids — 640 `same car`, 642
             // `same era`, 643 `same class`, 644 `same era/class`, 641 `random car`, in that row
@@ -296,7 +294,7 @@ impl App {
             "OwnedCars.Car" => {
                 let c = self.career.as_ref()?;
                 let mut rows: Vec<ListRow> = Vec::new();
-                let at = self.garage_rows(&mut rows, c.car_sel.min(c.career.garage.len().saturating_sub(1)), true);
+                let at = self.garage_rows(&mut rows, garage_sel(c), true);
                 Some((rows, at))
             }
             // **The catalogue lists are grouped too**, by `FEGenericCarAccessor`'s own slot 26
@@ -422,7 +420,7 @@ impl App {
                     .map(|e| ListRow::Text(c.tables.track_name(e.track_id).to_string()))
                     .collect();
                 let at = self.fe.remaining_sel.min(rows.len().saturating_sub(1));
-                (!rows.is_empty()).then(|| (rows, Some(at)))
+                (!rows.is_empty()).then_some((rows, Some(at)))
             }
             // `Controller.AllControllers` and `Controller.AllPads` — two empty string lists
             // (0x4B8990 at 0x51E4AE and 0x51E4E1) that 0x511809 fills from the input layer's own
@@ -433,7 +431,7 @@ impl App {
                 let pads_only = base == "Controller.AllPads";
                 let rows: Vec<ListRow> = self.controller_list(pads_only).into_iter().map(ListRow::Text).collect();
                 let sel = if pads_only { self.fe.pads_sel } else { self.fe.controllers_sel }.min(rows.len().saturating_sub(1));
-                (!rows.is_empty()).then(|| (rows, Some(sel)))
+                (!rows.is_empty()).then_some((rows, Some(sel)))
             }
             // `Graphics.Resolutions` — real modes now ([`App::resolution_list`]), formatted the
             // same way 0x4BC710 does, `"%d x %d x %d"` (0x5D7574). §4.104.
@@ -441,7 +439,7 @@ impl App {
                 let modes = self.resolution_list();
                 let rows = modes.iter().map(|(w, h, d)| ListRow::Text(format!("{w} x {h} x {d}"))).collect();
                 let sel = self.fe.resolution_sel.min(modes.len().saturating_sub(1));
-                (!modes.is_empty()).then(|| (rows, Some(sel)))
+                (!modes.is_empty()).then_some((rows, Some(sel)))
             }
             // `Game.Damage` is the front end's one **boolean** accessor a layout names: class
             // 0x5B4C64, two rows, the row text from 0x4B8770 — index 1 is `FEStrings` 0x2C0 = 704
@@ -797,9 +795,15 @@ impl App {
     /// The record the HUD options are read from and written to: `Display.ScreenLayout`'s "Config N" at
     /// the race's resolution (0x41F7A0). The resolution is the one the Graphics screen picked
     /// ([`App::apply_resolution`], the launch's `[0x657A48/4C]`), 640×480 before any pick — the
-    /// shipped file's own records.
+    /// shipped file's own records. In a playback the layout is the recording's `SCREENLAYOUT`
+    /// ([`App::playback_display`]: `HUD_init` runs with the restored global, 0x424478), so the race HUD reads
+    /// that layout's record of the profile's tables.
     fn hud_cfg_key(&self) -> (usize, u32, u32) {
-        let layout = self.choices.get("screenlayout").copied().unwrap_or(0).min(3);
+        let layout = match self.playback_display() {
+            Some(d) => d[nfs_game::replay::DISPLAY_SCREENLAYOUT] as usize,
+            None => self.choices.get("screenlayout").copied().unwrap_or(0),
+        }
+        .min(3);
         let (w, h) = self.fe.resolution_race.unwrap_or((640, 480));
         (layout, w, h)
     }
@@ -1088,8 +1092,11 @@ pub(crate) const CHOICE_ACCESSORS: &[(&str, &str, &[u32])] = &[
     // Each one's sixth argument is a predicate — 0x4F1DA0, 0x4F1DF0 and 0x4F1E40 — that looks the
     // current car up through `CARSETTINGS.CAR` and, when the byte at `car+0x2E2` (ABS), `car+0x2E3`
     // (traction) or `car+0x1BF` (roof) is clear, forces the value to 0 and locks it. The roof's is
-    // applied where the race reads the value (`.CABRIODOWN`, the player's car upload); the other
-    // two, and the lock, are not.
+    // applied where the race reads the value (`.CABRIODOWN`, the player's car upload). The predicate
+    // is called from one place only, the accessor dump 0x4BC3D0 (0x4BC3F1…0x4BC40F): it forces the
+    // *dumped* copy, never the stored value, and the row's lock is 0x50CC30's, not the predicate's
+    // (`bind_settings_rows`). The race reads neither: `.ABS` is always 0 and `.TRACTION` the
+    // mission's flag (`physics.md` §5.4), so a stale "on" cannot reach it.
     // Three more the same walk turned up, each a `0x4BB680` call whose list this port had no row
     // for: `Car.Transmission` at 0x4F22B8 takes 0x5DAB5C, **560, 561** — "manual" and "automatic"
     // — and `fe.txt` names it `car[0].transmission`; `OwnedCar.PackageNum` at 0x4F1FD1 takes

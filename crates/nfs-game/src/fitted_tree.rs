@@ -325,93 +325,11 @@ impl FittedTree {
     }
 }
 
-/// The epsilon 0x5A0480 tests squared distances against (`[0x5C18E4]`, `1e-8f`).
-const HULL_EPS: f64 = 9.999_999_939_225_29e-9;
-
 /// 0x5A0480 (`count`, `points`, `out`): the convex hull of the points' `(x, z)`, built by adding
-/// each point in turn (the input order matters).
-///
-/// The first point starts the list; the first later point farther than `√1e-8` from it is the
-/// second (`0x5A04F0…0x5A0544`). Every later point is tested against each edge `j → j+1` of the
-/// list (wrapping): `flag[j] = bx·az − bz·ax ≥ 0` with `a = next − cur`, `b = point − cur`
-/// (`0x5A0563…0x5A0602`); with no false flag the point is inside and dropped; else the (circular)
-/// run of false flags starts at `s` (`0x5A0617…0x5A064E`) and the list becomes `point`, then the
-/// vertices from `s + m` round to `s` (`m` the number of false flags; `0x5A064F…0x5A06D2`), with
-/// each vertex less than `√1e-8` from the one before it dropped (`0x5A06D4…0x5A0769`). All the
-/// subtractions are stored as floats, the products and their sum kept at 53 bits.
+/// each point in turn (the input order matters) — [`nfs_physics::hull::convex_hull_of`], which
+/// the smackables' point clouds share.
 pub fn convex_hull(pts: &[(f32, f32)]) -> Vec<(f32, f32)> {
-    let Some(&first) = pts.first() else { return Vec::new() };
-    let mut out = vec![first];
-    let mut i = 1;
-    // 0x5A04F0: while the list holds one point
-    while i < pts.len() && out.len() == 1 {
-        let p = pts[i];
-        let dx = (p.0 as f64 - out[0].0 as f64) as f32;
-        let dz = (p.1 as f64 - out[0].1 as f64) as f32;
-        if dz as f64 * dz as f64 + dx as f64 * dx as f64 > HULL_EPS {
-            out.push(p);
-        }
-        i += 1;
-    }
-    for &p in &pts[i..] {
-        let h = out.len();
-        let mut flag = vec![false; h];
-        let mut m = 0usize;
-        for j in 0..h {
-            let (cur, nxt) = (out[j], out[(j + 1) % h]);
-            let ax = (nxt.0 as f64 - cur.0 as f64) as f32;
-            let az = (nxt.1 as f64 - cur.1 as f64) as f32;
-            let bx = (p.0 as f64 - cur.0 as f64) as f32;
-            let bz = (p.1 as f64 - cur.1 as f64) as f32;
-            let cross = bx as f64 * az as f64 - bz as f64 * ax as f64;
-            // `fcomp` then `test ah, 1`: C0 is set for less-than and for an unordered compare
-            flag[j] = !(cross < 0.0 || cross.is_nan());
-            if !flag[j] {
-                m += 1;
-            }
-        }
-        if m == 0 {
-            continue;
-        }
-        // the start of the circular run of false flags
-        let s = if flag[0] {
-            (1..h).find(|&k| !flag[k]).unwrap_or(1)
-        } else if flag[h - 1] {
-            0
-        } else {
-            let mut e = h - 1;
-            loop {
-                let b = flag[e - 1];
-                e -= 1;
-                if b {
-                    break;
-                }
-            }
-            e + 1
-        };
-        let c = h - m + 1;
-        let mut tmp = Vec::with_capacity(c + 1);
-        tmp.push(p);
-        for t in 0..c {
-            tmp.push(out[(s + m + t) % h]);
-        }
-        // 0x5A06D4…0x5A0769: drop a vertex within √eps of the one before it
-        let mut n_new = tmp.len();
-        let mut kept = vec![tmp[0]];
-        let mut k = 1;
-        while kept.len() < n_new && k < tmp.len() {
-            let dx = (tmp[k - 1].0 as f64 - tmp[k].0 as f64) as f32;
-            let dz = (tmp[k - 1].1 as f64 - tmp[k].1 as f64) as f32;
-            if dz as f64 * dz as f64 + dx as f64 * dx as f64 > HULL_EPS {
-                kept.push(tmp[k]);
-            } else {
-                n_new -= 1;
-            }
-            k += 1;
-        }
-        out = kept;
-    }
-    out
+    nfs_physics::hull::convex_hull_of(pts, |&p| p)
 }
 
 /// 0x5A0790 (`count`, `polygon`, `min`, `max`): does the polygon touch the rectangle `min..max`?

@@ -204,6 +204,12 @@ pub struct CarSpecs {
     pub applied_setup: Option<[f32; 17]>,
 }
 
+/// The grip column [`CarSpecs::from_sim`] takes for a `.sim` named `sim`: the race cars' (GT1 / GT2 / GT3 / 935, the names
+/// `gt*` and `935*`) or the road cars'.
+pub fn race_class(sim: &str) -> bool {
+    sim.to_lowercase().starts_with("gt") || sim.starts_with("935")
+}
+
 impl CarSpecs {
     /// Apply the loader's conversions to a parsed `.sim`. `race_class` selects the grip column
     /// (true for GT1/GT2/GT3/935 — decided by the game from the car family; HIGH).
@@ -354,6 +360,7 @@ impl CarSpecs {
     /// part's `+0xC0`, which holds a redline (5500…7300 in the file) that this arm never consumes.
     pub fn apply_parts(&mut self, parts: &[&nfs_formats::career::Part], family: &str) -> f32 {
         self.applied_part_ids = parts.iter().map(|p| p.id).collect();
+        let w = f64::from;
         let peak_before = self.torque.iter().copied().fold(0.0, f32::max);
         let grip_before = self.grip;
         if family == "959" {
@@ -364,9 +371,12 @@ impl CarSpecs {
                 if p.kind == 0 {
                     continue;
                 }
+                // every update below is one x87 register chain (53-bit), stored once as f32 (0x49CD2E…0x49D1E4)
                 self.mass += p.mass_delta;
-                self.top_speed /= p.top_speed_pct * 0.01 + 1.0;
+                // 0x49CD3F: `top / (pct·0.01f + 1)`
+                self.top_speed = (w(self.top_speed) / (w(p.top_speed_pct) * w(0.01) + 1.0)) as f32;
                 let (c0, c4) = (p.value_c0, p.boost);
+                let (c0w, c4w) = (w(c0), w(c4));
                 match p.kind {
                     1 => {
                         if p.kind_name == "Engine" {
@@ -377,12 +387,14 @@ impl CarSpecs {
                                 "Supercharged" => self.induction = 2,
                                 _ => {}
                             }
+                            // 0x49CE5E: `a·0.67f + t`
                             for (t, a) in self.torque.iter_mut().zip(p.torque_curve) {
-                                *t += a * 0.67;
+                                *t = (w(a) * w(0.67) + w(*t)) as f32;
                             }
                         }
                     }
-                    2 => self.brake_decel *= (c0 + 3.0) * 0.25,
+                    // 0x49CE81
+                    2 => self.brake_decel = ((c0w + 3.0) * 0.25 * w(self.brake_decel)) as f32,
                     3 => {
                         if p.kind_name == "Gear Box" {
                             self.shift_ticks = p.gearbox_param as u32;
@@ -393,33 +405,39 @@ impl CarSpecs {
                             self.shift_ticks = self.shift_ticks.wrapping_add(p.gearbox_param as u32);
                         }
                     }
+                    // 0x49CF68…0x49D012
                     4 => {
-                        self.transfer_div = (c0 + 4.0) * self.transfer_div * 0.2;
-                        self.lateral_div = (c0 + 4.0) * self.lateral_div * 0.2;
-                        self.grip = (c0 + 15.0) * self.grip * 0.0625;
-                        self.roll_gain /= (c0 + 3.0) * 0.25;
-                        self.probe_offset = c4 * 0.001;
+                        self.transfer_div = ((c0w + 4.0) * w(self.transfer_div) * w(0.2)) as f32;
+                        self.lateral_div = ((c0w + 4.0) * w(self.lateral_div) * w(0.2)) as f32;
+                        self.grip = ((c0w + 15.0) * w(self.grip) * 0.0625) as f32;
+                        self.roll_gain = (w(self.roll_gain) / ((c0w + 3.0) * 0.25)) as f32;
+                        self.probe_offset = (c4w * w(0.001)) as f32;
                     }
+                    // 0x49D023…0x49D08D
                     5 => {
-                        self.pitch_ret /= (c0 + 4.0) * 0.2;
-                        self.roll_ret /= (c0 + 4.0) * 0.2;
-                        self.grip = (c0 + 11.0) * self.grip * (1.0 / 12.0);
+                        self.pitch_ret = (w(self.pitch_ret) / ((c0w + 4.0) * w(0.2))) as f32;
+                        self.roll_ret = (w(self.roll_ret) / ((c0w + 4.0) * w(0.2))) as f32;
+                        self.grip = ((c0w + 11.0) * w(self.grip) * w(1.0 / 12.0)) as f32;
                     }
+                    // 0x49D09E…0x49D108
                     8 => {
-                        self.transfer_div = (c0 + 4.0) * self.transfer_div * 0.2;
-                        self.grip = (c0 + 11.0) * self.grip * (1.0 / 12.0);
-                        self.roll_gain /= (c0 + 3.0) * 0.25;
+                        self.transfer_div = ((c0w + 4.0) * w(self.transfer_div) * w(0.2)) as f32;
+                        self.grip = ((c0w + 11.0) * w(self.grip) * w(1.0 / 12.0)) as f32;
+                        self.roll_gain = (w(self.roll_gain) / ((c0w + 3.0) * 0.25)) as f32;
                     }
+                    // 0x49D119…0x49D155: both factors stay in registers
                     6 => {
-                        self.downforce_front *= c0 * 0.005 + 1.0;
-                        self.downforce_rear *= c4 * 0.005 + 1.0;
+                        let rear = c4w * w(0.005) + 1.0;
+                        self.downforce_front = ((c0w * w(0.005) + 1.0) * w(self.downforce_front)) as f32;
+                        self.downforce_rear = (rear * w(self.downforce_rear)) as f32;
                     }
+                    // 0x49D170…0x49D1FA: `u` is stored as f32 (0x49D194), `v` and `u + v` stay in registers
                     9 => {
-                        let g = self.grip * 3.0;
-                        let u = (g + c0) / (g + 1.0);
-                        let v = (g + c4) / (g + 1.0);
-                        self.grip = (u + v + 1.0) * self.grip * (1.0 / 3.0);
-                        self.front_weight *= (2.0 * u / (u + v) + 1.0) * 0.5;
+                        let g = w(self.grip) * 3.0;
+                        let u = ((g + c0w) / (g + 1.0)) as f32;
+                        let uv = (g + c4w) / (g + 1.0) + w(u);
+                        self.grip = ((uv + 1.0) * w(self.grip) * w(1.0 / 3.0)) as f32;
+                        self.front_weight = ((w(u) * 2.0 / uv + 1.0) * 0.5 * w(self.front_weight)) as f32;
                         self.class = p.grip_class as usize;
                     }
                     _ => {}
@@ -427,7 +445,8 @@ impl CarSpecs {
             }
         }
         let peak_after = self.torque.iter().copied().fold(0.0, f32::max);
-        self.top_speed *= (peak_after / peak_before + 3.0) * 0.25;
+        // 0x49D240: `(after / before + 3)·0.25·top`
+        self.top_speed = ((w(peak_after) / w(peak_before) + 3.0) * 0.25 * w(self.top_speed)) as f32;
         self.rebuild_tables(true);
         self.grip / grip_before
     }
@@ -492,7 +511,7 @@ impl CarSpecs {
         self.steer_offset += fixed16(setup[5]);
         // 0x49D3F3 — shock rate, read three times
         let shock = fx(setup[6]);
-        let c_third = f64::from(f32::from_bits(0x3EAA_AAAB)); // [0x5B2680]
+        let c_third = f64::from(crate::x87::ONE_THIRD_F32); // [0x5B2680]
         let c_tenth = f64::from(f32::from_bits(0x3DCC_CCCD)); // [0x5B49B4]
         self.transfer_div = ((shock + 2.0) * f64::from(self.transfer_div) * c_third) as f32;
         let td = f64::from(self.transfer_div);
@@ -572,10 +591,26 @@ impl CarSpecs {
             _ => return,
         }
         self.driver_cheat = true;
-        let top = self.gear_slots - 1;
-        let rpm_top = (self.ratio_rpm_per_mps[top] * self.top_speed).trunc().min(self.redline).max(0.0);
-        self.drag = torque_at(&self.torque, rpm_top) * self.accel_per_torque[top] / (self.top_speed * self.top_speed * self.top_speed);
+        self.drag = self.drag_term();
         self.inv_grip = 1.0 / self.grip;
+    }
+
+    /// The drag term `+0x1B0` of 0x49D87B…0x49D921, one register chain (control word 0x27F) and one `fstp`:
+    /// `r = _ftol(ratio'[top] · v_top)` of the unrounded product, `min(redline)`, `max(0)`; `idx = _ftol(r · 0.002)`;
+    /// `((r − 500·idx) · 0.002 · (T[idx+1] − T[idx]) + T[idx]) · accel_per_torque[top] / ((v_top · v_top) · v_top)`.
+    fn drag_term(&self) -> f32 {
+        let d = f64::from;
+        let top = self.gear_slots - 1;
+        let r0 = f64::from((d(self.ratio_rpm_per_mps[top]) * d(self.top_speed)) as i32);
+        // 0x49D89B…0x49D8C5: `redline > r` keeps `r`, else the redline; then `0 > r` gives 0
+        let r = if d(self.redline) > r0 { r0 } else { d(self.redline) };
+        let r = if 0.0 > r { 0.0 } else { r };
+        let k = d(0.002f32);
+        let idx = ((r * k) as i32).clamp(0, 19) as usize; // the clamp is the port's guard (as `torque_interp_wide`'s)
+        let (t0, t1) = (d(self.torque[idx]), d(self.torque[idx + 1]));
+        let num = ((r - (500 * idx) as f64) * k * (t1 - t0) + t0) * d(self.accel_per_torque[top]);
+        let v = d(self.top_speed);
+        (num / (v * v * v)) as f32
     }
 
     /// `.TINYCAR` (`carinfo+0x518`, the Gulliver code, cheat bit 1 — on every car but traffic,
@@ -608,8 +643,12 @@ impl CarSpecs {
     }
 
     pub fn rebuild_tables(&mut self, automatic: bool) {
+        // 0x49D643…0x49D659: `final · ratio · 60 / circumference` is one register chain (control word 0x27F)
+        // and one `fstp` — not three `f32` roundings (live, `RE/notes/REFERENCE-2026-12-08-PHYS-SCEN2.md`:
+        // the 356A's and the 928's third gear one ulp off)
         for i in 0..8 {
-            self.ratio_rpm_per_mps[i] = self.final_drive * self.gear_ratio[i] * 60.0 / self.circumference;
+            let d = f64::from;
+            self.ratio_rpm_per_mps[i] = (d(self.final_drive) * d(self.gear_ratio[i]) * 60.0 / d(self.circumference)) as f32;
         }
         for i in 0..self.gear_slots.min(8) {
             let r = self.ratio_rpm_per_mps[i];
@@ -620,9 +659,7 @@ impl CarSpecs {
             }
             self.accel_per_torque[i] = a;
         }
-        let top = self.gear_slots - 1;
-        let rpm_top = (self.ratio_rpm_per_mps[top] * self.top_speed).trunc().min(self.redline).max(0.0);
-        self.drag = torque_at(&self.torque, rpm_top) * self.accel_per_torque[top] / (self.top_speed * self.top_speed * self.top_speed);
+        self.drag = self.drag_term();
         self.yaw_lever = self.wheelbase * 0.5 * 0.025 * 256.0;
         self.inv_yaw_lever = 1.0 / self.yaw_lever;
         self.inv_grip = 1.0 / self.grip;

@@ -153,11 +153,8 @@ impl App {
             // with no room (0x4BBDE8)
             "Comms.PlayerList" => self.net_player_rows(),
             "Comms.Positional" => {
-                // with no session yet the answer is the accessor's own starting index, 1
-                let on = match self.net.session.as_ref() {
-                    Some(n) => n.positional,
-                    None => self.net.lobby.as_ref().map_or(true, |l| l.positional),
-                };
+                // the accessor's own row (slot 10 0x4BC4B0, `[this+0x18]`), never the room's mode
+                let on = self.net.comms_positional;
                 let rows = POSITIONAL_OPTIONS
                     .iter()
                     .map(|id| ListRow::Text(self.fe.strings.get(*id).unwrap_or_default().to_string()))
@@ -285,8 +282,8 @@ impl App {
             | "Parts.OwnedDamageRepairList"
             | "Parts.RepairShoppingList" => {
                 let c = self.career.as_ref()?;
-                let idx = c.car_sel.min(c.career.garage.len().saturating_sub(1));
-                let car = c.tables.car(c.career.garage.get(idx)?.car_id)?;
+                let idx = garage_sel(c);
+                let car = c.career.garage.get(idx)?.record(&c.tables)?;
                 let damage_list = matches!(
                     base,
                     "Parts.UsedDamageList"
@@ -570,8 +567,11 @@ impl App {
             return;
         }
         let owned = !self.owned_list().is_empty();
-        if let Some(m) = self.fe.menu.as_mut() {
-            m.car_garage = owned;
+        let changed = self.fe.menu.as_mut().is_some_and(|m| std::mem::replace(&mut m.car_garage, owned) != owned);
+        // `NFS5.CarLogo`'s update 0x4C1A63 asks the accessor for its car every tick and reloads
+        // when the pair differs (0x4C1A6A): the logo follows the half the list moved to
+        if changed {
+            self.bind_car_logos();
         }
     }
 
@@ -733,8 +733,7 @@ impl App {
     /// 0x50FAF9  else:    ID_REMOVEFMBUTTON hidden; ID_SELLCARBUTTON disabled, shown
     /// ```
     ///
-    /// "Game type 4" is the port's career (`car_settings_delegate` reads it the same way), and the
-    /// car on show is the career's selected garage car.
+    /// "Game type 4" is the port's career, and the car on show is the career's selected garage car.
     pub(crate) fn bind_garage(&mut self) {
         const NAMES: [&str; 10] = [
             "ID_CHOOSECARBOX",
@@ -855,24 +854,57 @@ impl App {
         l.set_disabled_flag(index, !circuit);
     }
 
-    /// `repair.lay`'s ten damage bars are **hidden** when their category has nothing in it.
-    ///
-    /// 0x50F4AD…0x50F609 is ten copies of one block:
+    /// **The settings rows of the same helper 0x50CC30** — `settings.lay` and `settingsMP.lay`, the only layouts that carry
+    /// `ID_DAMAGE`, `ID_ABS`, `ID_TRACTION`, `ID_ROOF` and (settingsMP alone) `ID_COLLISION`. Both have an empty `callbacklist`,
+    /// which the screen's slot 0x88 (0x4E0B30: `data.callbacklist` against `""` at 0x5E8E50) turns into `ID_NONE`, whose creator
+    /// 0x50C090 (registered at 0x50C045) builds the base `FECallBackList` (0x50C130, vtable 0x5B9684): its slot 1, the per-frame
+    /// tick, **is** 0x50CC30. Every frame, after the replay buttons:
     ///
     /// ```text
-    /// 0x50F4BC  ok = [this + 0x284 + 4k]->slot27(&[this + 0x2AC + 4k])   ; the category accessor
-    /// 0x50F4C1  sete al                                                  ; hide = !ok
+    /// 0x50CD42  edi = Game.GameType's selection (slot 10)
+    /// 0x50CD47  damage = 1; type 4 or 9 → 0; type 3 and not 0x48CAA0 (host) → 0
+    /// 0x50CD7B  0x50D880("ID_DAMAGE", damage)
+    /// 0x50CD92  car = [this+0x27C]->slot 0x90     ; CARSETTINGS.CAR (0x50C6AE), 0x4B88F0's car
+    /// 0x50CD9C  car != 0: ID_ABS ⇐ car+0x2E2, ID_TRACTION ⇐ car+0x2E3, ID_ROOF ⇐ car+0x1BF
+    /// 0x50CDDD  type 3 only: ID_COLLISION ⇐ Comms.Positional's row == 1 (slot 10, 0x50CE0B) and 0x48CAA0
+    /// ```
+    ///
+    /// `0x50D880(name, enable, 0)` is the enable setter the other screens' rules use (`set_disabled_flag`). `CARSETTINGS.CAR`
+    /// forwards by `Game.GameType` (0x4B88F0): 4 → `OwnedCars.Car`, 9 → `FactoryDriver.Car`, else `zMergedList.Car`; its slot
+    /// 0x90 is that accessor's car record, and with none the three car rows keep their last state. 0x48CAA0 is a session up with
+    /// this machine the room's first record (`NetPlay::established` and `has_authority`).
+    pub(crate) fn bind_settings_rows(&mut self) {
+        let Some(l) = self.fe.layout_preview.as_ref() else { return };
+        let want = l.widgets_named(&SETTINGS_ROWS);
+        if want.is_empty() {
+            return;
+        }
+        let gt = self.fe.game_type;
+        let car_name = self.car_settings_delegate();
+        let car = self.logo_car(Some(car_name), None).map(|e| [e.abs, e.traction, e.cabrio]);
+        let host = self.net.session.as_ref().is_some_and(|n| n.established() && n.has_authority());
+        let rules = settings_row_rules(gt, host, self.net.comms_positional, car);
+        let Some(l) = self.fe.layout_preview.as_mut() else { return };
+        for (index, which) in want {
+            if let Some(enable) = rules[which] {
+                l.set_disabled_flag(index, !enable);
+            }
+        }
+    }
+
+    /// The repair screen's red row bands, `ID_BAR<K>` (`0xCCC60000` rectangles behind each row). Its per-frame tick
+    /// **0x50F3F0** (the screen's vtable `0x5B9AB0`) shows a band only while its row is ticked: 0x50F4AD…0x50F609 is ten
+    /// copies of
+    ///
+    /// ```text
+    /// 0x50F4BC  ticked = [this + 0x284 + 4k]->slot 0x6C()   ; the row's QUICKFIX.<K> bool, as 0x50F110 reads it
+    /// 0x50F4C1  sete al                                     ; hide = !ticked
     /// 0x50F4CC  0x50D910(screen, "ID_BAR<K>", hide)
     /// ```
     ///
-    /// in the order ENGINE, BRAKES, TRANSMISSION, SUSPENSION, SHOCKS, BODYWORK, SWAYBARS, TIRES,
-    /// COSMETIC, OVERALL — the same order as [`QUICKFIX_NAMES`]. So a category the car has no
-    /// part of does not draw an empty bar in the original: **the bar is not there at all**. This
-    /// port had been drawing a full-length one for `BODYWORK` on a 356, which has no part of
-    /// category 6 — the one row `RE/AUDIT.md` §10 recorded as "blank with state". §4.112.
-    ///
-    /// `OVERALL` is the tenth and is never hidden here: 0x4EF960 combines the other categories
-    /// itself and always answers.
+    /// in the order ENGINE … OVERALL ([`QUICKFIX_NAMES`]), so the band is the tick's highlight
+    /// ([`repair_bar_shown`]). *(Until 2026-12-10 the port read the slot as "the category has a part" and drew the band
+    /// on every row the car had parts for, ticked or not.)*
     pub(crate) fn bind_repair_bars(&mut self) {
         let Some(l) = self.fe.layout_preview.as_ref() else { return };
         let names: Vec<String> = QUICKFIX_NAMES.iter().map(|k| format!("ID_BAR{k}")).collect();
@@ -881,27 +913,12 @@ impl App {
         if want.is_empty() {
             return;
         }
-        let has: Vec<bool> = QUICKFIX_NAMES
-            .iter()
-            .map(|k| *k == "OVERALL" || self.category_has_parts(*k))
-            .collect();
-        tracing::debug!(hidden = ?QUICKFIX_NAMES.iter().zip(&has).filter(|(_, h)| !**h).map(|(k, _)| *k).collect::<Vec<_>>(), "repair bars");
+        let shown: Vec<bool> = QUICKFIX_NAMES.iter().map(|k| repair_bar_shown(&self.fe.repair_ticks, k)).collect();
         if let Some(l) = self.fe.layout_preview.as_mut() {
             for (index, which) in want {
-                l.set_hidden_flag(index, !has[which]);
+                l.set_hidden_flag(index, !shown[which]);
             }
         }
-    }
-
-    /// Whether the garage car has any installed part of the category `<K>DAMAGE` names — what
-    /// decides whether 0x50F4BC's accessor answers at all (§4.112).
-    fn category_has_parts(&self, key: &str) -> bool {
-        let Some(c) = self.career.as_ref() else { return true };
-        let name = format!("{key}DAMAGE");
-        let Some(cat) = PART_DAMAGE_CATEGORY.iter().find(|(n, _)| *n == name).map(|(_, c)| *c) else { return true };
-        let idx = c.car_sel.min(c.career.garage.len().saturating_sub(1));
-        let Some(owned) = c.career.garage.get(idx) else { return true };
-        owned.part_state.iter().any(|(id, _)| c.tables.parts.iter().any(|p| p.id == *id && p.kind == cat))
     }
 }
 
@@ -920,6 +937,47 @@ pub(crate) fn server_cells(index: usize, name: String, games: Option<u16>, playe
         cells.push(cell("ID_PINGPOS", -4.0, format!("{}", p.min(9999))));
     }
     cells
+}
+
+/// The settings rows 0x50CC30 enables (`App::bind_settings_rows`), in the order [`settings_row_rules`] answers.
+pub(crate) const SETTINGS_ROWS: [&str; 5] = ["ID_DAMAGE", "ID_ABS", "ID_TRACTION", "ID_ROOF", "ID_COLLISION"];
+
+/// **0x50CD42…0x50CE2F**: each of [`SETTINGS_ROWS`] enabled or not, `None` where the helper leaves it as it is. `game_type` is
+/// `Game.GameType`'s selection, `host` 0x48CAA0, `positional` the `Comms.Positional` accessor's row and `car` the capability bytes
+/// `+0x2E2` (ABS), `+0x2E3` (traction), `+0x1BF` (convertible) of `CARSETTINGS.CAR`'s car record, `None` with none (0x50CD9C).
+pub(crate) fn settings_row_rules(game_type: u8, host: bool, positional: bool, car: Option<[bool; 3]>) -> [Option<bool>; 5] {
+    // 0x50CD47…0x50CD69: on, off in the Evolution (4) and the Factory Driver (9), off in a network game (3) for a machine that does
+    // not host
+    let damage = !(game_type == game_type::TOURNAMENT || game_type == game_type::MISSION) && !(game_type == game_type::NETWORK && !host);
+    let [abs, traction, roof] = car.map_or([None; 3], |c| c.map(Some));
+    // 0x50CDE1…0x50CE2F: only in a network game — row 1 (positional) and hosting
+    let collision = (game_type == game_type::NETWORK).then_some(positional && host);
+    [Some(damage), abs, traction, roof, collision]
+}
+
+#[cfg(test)]
+mod settings_row_tests {
+    use super::*;
+
+    /// 0x50CC30's settings rows: damage off in the Evolution / Factory Driver and for a network player, the three car rows from the
+    /// car's capability bytes, and `ID_COLLISION` (settingsMP) only for a network host whose `Comms.Positional` row is 1.
+    #[test]
+    fn the_settings_rows_follow_0x50cc30() {
+        let car = Some([true, false, true]);
+        // a quick race (0): damage on, the car rows as the car has them, collision untouched
+        assert_eq!(settings_row_rules(0, false, true, car), [Some(true), Some(true), Some(false), Some(true), None]);
+        // the Evolution and the Factory Driver: no damage switch
+        assert_eq!(settings_row_rules(game_type::TOURNAMENT, false, true, car)[0], Some(false));
+        assert_eq!(settings_row_rules(game_type::MISSION, false, true, car)[0], Some(false));
+        // a network game: the host has damage, and collision only in positional mode
+        assert_eq!(settings_row_rules(game_type::NETWORK, true, true, car)[0], Some(true));
+        assert_eq!(settings_row_rules(game_type::NETWORK, true, true, car)[4], Some(true));
+        assert_eq!(settings_row_rules(game_type::NETWORK, true, false, car)[4], Some(false), "input exchange: collision is fixed");
+        // a player: both off
+        assert_eq!(settings_row_rules(game_type::NETWORK, false, true, car), [Some(false), Some(true), Some(false), Some(true), Some(false)]);
+        // no car record: the three car rows are left as they are
+        assert_eq!(settings_row_rules(0, false, true, None)[1..4], [None, None, None]);
+    }
 }
 
 #[cfg(test)]

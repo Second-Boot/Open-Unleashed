@@ -127,11 +127,11 @@ impl Core {
     /// so sharing it between offscreen passes is the same as a fresh texture each); at most [`TARGET_CACHE_SIZES`] sizes are
     /// kept (a window being dragged asks for a new size every frame).
     pub(super) fn depth_for(&mut self, width: u32, height: u32) -> wgpu::TextureView {
-        if self.depth_cache.len() > TARGET_CACHE_SIZES && !self.depth_cache.contains_key(&(width, height)) {
-            self.depth_cache.clear();
+        if self.cache.depth.len() > TARGET_CACHE_SIZES && !self.cache.depth.contains_key(&(width, height)) {
+            self.cache.depth.clear();
         }
         let device = &self.device;
-        self.depth_cache.entry((width, height)).or_insert_with(|| Self::make_depth_sized(device, width, height)).clone()
+        self.cache.depth.entry((width, height)).or_insert_with(|| Self::make_depth_sized(device, width, height)).clone()
     }
 
     /// Render one frame into an offscreen RGBA8 image (for screenshots and automated checks).
@@ -172,7 +172,7 @@ impl Core {
         let far = depth_far.unwrap_or(VIEW_FAR);
         let clear = clear_colour.unwrap_or([0.0, 0.0, 0.0, 0.0]);
         if let Some(mode) = hdr {
-            let mut blit = match self.scale_blit_mirror.take() {
+            let mut blit = match self.up.scale_blit_mirror.take() {
                 Some(b) if b.key == ToneKey::float(mode) => b,
                 _ => ScaleBlit::new(&self.device, self.config.format, &self.layouts.sprite, ToneKey::float(mode), None, None),
             };
@@ -185,7 +185,7 @@ impl Core {
             let mut encoder = self.frame_cmds.take(&self.device);
             blit.draw(&mut encoder, &view, &[], None, None);
             self.frame_cmds.park(encoder);
-            self.scale_blit_mirror = Some(blit);
+            self.up.scale_blit_mirror = Some(blit);
             crate::prof::ctx("");
             return id;
         }
@@ -321,7 +321,7 @@ impl Core {
         self.enhancements = e;
         let r = self.render_to_image(scene, camera, w, h);
         self.enhancements = saved;
-        self.depth_cache.remove(&(w, h));
+        self.cache.depth.remove(&(w, h));
         r.map(|px| (w, h, px))
     }
 

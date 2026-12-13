@@ -14,6 +14,12 @@ pub struct StreamSource {
     /// Set by the owner when nobody will play this stream any more: the feeder
     /// thread stops decoding and drops its handle.
     cancelled: std::sync::atomic::AtomicBool,
+    /// Frames pushed by the feeder so far; with [`Self::queued_frames`] it gives the frames the
+    /// mixer has consumed (the status call's `played`, 0x566910 `[entry+0x14]`).
+    pushed: std::sync::atomic::AtomicU64,
+    /// The stream's length in frames (`[entry+0x18]` of 0x566910, the stream header's PT 0x85 sample
+    /// count); 0 while unknown.
+    total: std::sync::atomic::AtomicU64,
 }
 
 impl StreamSource {
@@ -24,6 +30,8 @@ impl StreamSource {
             queue: SampleRing::new(STREAM_QUEUE),
             finished: std::sync::atomic::AtomicBool::new(false),
             cancelled: std::sync::atomic::AtomicBool::new(false),
+            pushed: std::sync::atomic::AtomicU64::new(0),
+            total: std::sync::atomic::AtomicU64::new(0),
         })
     }
     /// The stream is not wanted any more: its feeder stops (the voice is stopped separately).
@@ -37,9 +45,25 @@ impl StreamSource {
     /// without waiting; the feeder keeps itself ~2 s ahead, far below its size.
     pub fn push(&self, samples: &[i16]) {
         let n = self.queue.push(samples);
+        self.pushed.fetch_add((n / self.channels.max(1) as usize) as u64, std::sync::atomic::Ordering::Relaxed);
         if n < samples.len() {
             tracing::warn!(dropped = samples.len() - n, "music stream queue full");
         }
+    }
+    /// The stream's length in frames, for [`Self::clock_ms`].
+    pub fn set_total_frames(&self, frames: u64) {
+        self.total.store(frames, std::sync::atomic::Ordering::Relaxed);
+    }
+    /// Frames the mixer has taken from the queue.
+    pub fn played_frames(&self) -> u64 {
+        self.pushed.load(std::sync::atomic::Ordering::Relaxed).saturating_sub(self.queued_frames() as u64)
+    }
+    /// What the sound library's status call 0x566910 reports for a stream, `(elapsed, remaining)` in
+    /// ms: `played * 1000 / rate` (`out[1]`, 0x5669B9…0x5669D5) and `(total - played) * 1000 / rate`
+    /// (`out[2]`, 0x5669D8…0x5669F9).
+    pub fn clock_ms(&self) -> (i32, i32) {
+        let total = self.total.load(std::sync::atomic::Ordering::Relaxed);
+        stream_clock_ms(self.played_frames(), total, self.rate)
     }
     pub fn queued_frames(&self) -> usize {
         self.queue.len() / self.channels.max(1) as usize
@@ -49,6 +73,14 @@ impl StreamSource {
     pub(crate) fn drain(&self) {
         while self.queue.pop_frame(self.channels.max(1) as usize).is_some() {}
     }
+}
+
+/// `(elapsed, remaining)` ms of a stream of `total` frames of which `played` were consumed, at
+/// `rate` Hz — the two outputs of the status call 0x566910 the music module keeps at `+0x9C` /
+/// `+0xA0` (0x4ADBCB…0x4ADBE6). Their sum is the stream's length, as the live original shows.
+pub fn stream_clock_ms(played: u64, total: u64, rate: u32) -> (i32, i32) {
+    let rate = rate.max(1) as u64;
+    ((played * 1000 / rate) as i32, (total.saturating_sub(played) * 1000 / rate) as i32)
 }
 
 impl AudioOutput {
@@ -206,5 +238,25 @@ mod fade_tests {
         // a negative goal stops the handle when the word goes below 0
         let mut f = Fade::new(1.0 / 127.0, 10, -1);
         assert!(f.tick());
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    #[test]
+    fn a_streams_clock_counts_what_the_mixer_took_from_the_queue() {
+        // 0x566910's out[1] / out[2]: played and (total - played) frames at `rate`; the two sum to the length
+        let src = StreamSource::new(1000, 1);
+        src.set_total_frames(4000);
+        assert_eq!(src.clock_ms(), (0, 4000));
+        src.push(&vec![1i16; 1500]);
+        assert_eq!(src.clock_ms(), (0, 4000), "queued, not yet played");
+        src.drain();
+        assert_eq!(src.clock_ms(), (1500, 2500));
+        src.push(&vec![1i16; 500]);
+        src.drain();
+        assert_eq!(src.clock_ms(), (2000, 2000));
     }
 }

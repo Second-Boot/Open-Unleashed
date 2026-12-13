@@ -18,8 +18,10 @@
 //! (within [`NEAR_CARS`], the mirror pass's own draw of them: the player's car is not queued, lamps and blob shadows are) are
 //! drawn over the same face for the player's own coat (`DrawItem::near_env`), so the opponents keep a reflection without cars
 //! and none reflects itself. The renderer reads the cube from the shading point through the covered box (`gpu::near_proxy`),
-//! and (REFL-DEPTH, a float cube) the player's coat finds the reflected point in each face's own distances, so a face drawn a few
+//! and (REFL-DEPTH) the player's coat finds the reflected point in each face's own distances, so a face drawn a few
 //! frames ago is read where the car's motion since then moved its picture (`gpu/refl.rs` `refl_dist`, `shader.wgsl` `near_hit`).
+//! REFL-SLOWCUBE: that lookup is the player's with E49 off too (E8's faces keep their distances and eyes,
+//! `Renderer::render_refl_face_depth`) and with an 8-bit cube (E7 off: the distances packed), so no set renews the cube in visible steps.
 
 use crate::*;
 
@@ -221,8 +223,10 @@ impl App {
                 }
             }
             None => {
+                // ENHANCEMENT E8 (REFL-SLOWCUBE): with E49 off the face keeps its distances and eye too, for the player's coat's
+                // depth lookup (without it the one face a frame showed as a reflection that held and then jumped)
                 if let Some(r) = self.renderer.as_mut() {
-                    r.render_refl_face(&scene, &cam, nfs_renderer::EnvFace { face, size, clear, depth_far: nfs_renderer::VIEW_FAR });
+                    r.render_refl_face_depth(&scene, &cam, nfs_renderer::EnvFace { face, size, clear, depth_far: nfs_renderer::VIEW_FAR });
                 }
             }
         }

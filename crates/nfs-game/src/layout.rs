@@ -123,9 +123,23 @@ pub fn load_strings(paths: &GamePaths) -> Strings {
         t.set_language(lang);
         Some(t)
     };
+    // TEST GLUE (ENHANCEMENT E53 open font, `NFS_STRINGS_CSV=<n>`): the front end's and the HUD's strings from
+    // `FEStrings.csv`'s language column `n` (0 = English, the column the Russian edition's `.loc` replaced) and its `hud` rows,
+    // for stills in another language than the install's; not the original's tables
+    if let Some(col) = crate::config::cfg().nfs_strings_csv.as_str().and_then(|v| v.trim().parse::<usize>().ok()) {
+        let csv = GamePaths::find_file(&paths.fe_data().join("Locale"), "FEStrings.csv").and_then(|p| std::fs::read(p).ok());
+        if let Some(b) = csv {
+            let s = Strings::parse(&b, col);
+            crate::text::note_strings(&s, true);
+            return s;
+        }
+    }
     let hud = table(paths.game_data().join("DashHud"), "hud.loc");
     if let Some(fe) = table(paths.fe_data().join("Locale"), "FEStrings.loc") {
-        return Strings::from_loc(&fe, hud.as_ref());
+        let s = Strings::from_loc(&fe, hud.as_ref());
+        // ENHANCEMENT E53 (open font): the tables' code page for the open font
+        crate::text::note_strings(&s, false);
+        return s;
     }
     tracing::warn!("no FEStrings.loc: falling back to FEStrings.csv");
     let csv = GamePaths::find_file(&paths.fe_data().join("Locale"), "FEStrings.csv").and_then(|p| std::fs::read(p).ok());
@@ -1180,6 +1194,41 @@ struct TaggedIcons {
 }
 
 impl LayoutScreen {
+    /// ENHANCEMENT E53: rebuild the screen's fonts whose atlas was made with E53 at the other setting ([`BitmapFont::refresh`]),
+    /// so turning the switch takes effect on the screen showing. Every screen keeps fonts of its own, so this goes through the
+    /// background screen and every embedded layout too (open or closed: the `NFS5.PANEL` / radio-group screens, among them the
+    /// options' tabs and the enhancement panel's page), or a switch made from the panel left those in the old letters until
+    /// they were loaded again (ENH-FONT-LIVE).
+    pub fn refresh_fonts(&mut self, r: &mut Renderer) {
+        for f in self.fonts.values_mut() {
+            f.refresh(r);
+        }
+        if let Some(b) = self.background.as_mut() {
+            b.refresh_fonts(r);
+        }
+        for g in self.groups.values_mut() {
+            g.refresh_fonts(r);
+        }
+        if let Some(e) = self.end_of_era.as_mut() {
+            e.refresh_fonts(r);
+        }
+        if let Some(t) = self.career_tabs.as_mut() {
+            t.refresh_fonts(r);
+        }
+    }
+
+    /// TEST GLUE (ENH-FONT-LIVE): the screen's fonts with its background's and its embedded layouts': how many there are and
+    /// how many draw E53's open font.
+    #[cfg(test)]
+    pub(crate) fn open_font_count(&self) -> (usize, usize) {
+        let mut n = (self.fonts.len(), self.fonts.values().filter(|f| f.open_px().is_some()).count());
+        for s in self.background.iter().chain(self.groups.values()) {
+            let (a, b) = s.open_font_count();
+            n = (n.0 + a, n.1 + b);
+        }
+        n
+    }
+
     /// Load `FEData/Layouts/<name>.lay`, the background screen it names, and every `.fsh` entry
     /// they reference.
     pub fn load(r: &mut Renderer, paths: &GamePaths, name: &str) -> anyhow::Result<Self> {
@@ -1801,7 +1850,8 @@ impl LayoutScreen {
             };
             match std::fs::read(&path).ok().and_then(|d| nfs_formats::fnt::Font::parse(&d).ok()) {
                 Some(f) => {
-                    fonts.insert(name, BitmapFont::upload(r, f));
+                    let font = BitmapFont::upload_named(r, f, &name);
+                    fonts.insert(name, font);
                 }
                 None => tracing::debug!(name, "layout font unreadable"),
             }
@@ -3305,8 +3355,13 @@ impl LayoutScreen {
             out.push(self.quad(aspect, bx, by, bw.max(1.0), bh.max(1.0), [0.0, 0.0, 0.0, a]));
         }
         let mut ly = y + 2.0;
+        // ENHANCEMENT E53 (alignment): a one-line tip centred in its box
+        let one = (lines.len() == 1).then_some((y, th + 4.0));
         for l in &lines {
-            self.text(out, aspect, f, l, x + 4.0, ly, 0.0, 0, [0.0, 0.0, 0.0, a]);
+            match one {
+                Some(bx) => self.text_in(out, aspect, f, l, x + 4.0, ly, bx, 0.0, 0, [0.0, 0.0, 0.0, a]),
+                None => self.text_wrapped(out, aspect, f, l, x + 4.0, ly, 0.0, 0, [0.0, 0.0, 0.0, a]),
+            }
             ly += pitch;
         }
     }

@@ -166,7 +166,7 @@ impl App {
         if base.starts_with("OwnedCar.")
             && let Some(c) = self.career.as_mut()
         {
-            let sel = c.car_sel.min(c.career.garage.len().saturating_sub(1));
+            let sel = garage_sel(c);
             if let Some(o) = c.career.garage.get_mut(sel) {
                 let k = owned_colour_slot(base);
                 o.custom[k] = pick.err();

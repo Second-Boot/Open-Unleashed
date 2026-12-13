@@ -334,7 +334,7 @@ impl App {
             .enumerate()
             .map(|(i, e)| {
                 let level = e.levels.get(s.shown_level(EnhancementSwitch(i as u8)) as usize).map_or("", |c| c[l]);
-                let idle = s.blocked(e.token).map(|b| nfs_game::photo::as_game_text(&enhanced::reason_text(&nfs_renderer::ENHANCEMENT_DEPENDS[b.dep], b.by, l == 1)));
+                let idle = s.blocked(EnhancementSwitch(i as u8)).map(|b| nfs_game::photo::as_game_text(&enhanced::reason_text(&nfs_renderer::ENHANCEMENT_DEPENDS[b.dep], b.by, l == 1)));
                 PanelRow { name: nfs_game::photo::as_game_text(e.name[l]), level: nfs_game::photo::as_game_text(level), idle }
             })
             .collect()

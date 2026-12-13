@@ -194,6 +194,11 @@ impl App {
                     ScriptedHudKey::Pad(k, true) => self.input.press(k),
                     ScriptedHudKey::Pad(k, false) => self.input.release(k),
                     ScriptedHudKey::Pointer(x, y) => self.fe.cursor = Some((x, y)),
+                    ScriptedHudKey::Space => {
+                        let answered = self.race_accept();
+                        tracing::info!(tick = self.tick, answered, "NFS_HUD_KEYS: space");
+                    }
+                    ScriptedHudKey::Esc => self.hud_state.scripted_hud.esc = true,
                 }
             }
         }
@@ -387,6 +392,7 @@ impl App {
             // slice in the same tick never swap), so the sort reads the values the previous even tick wrote. The port writes the opponents' progress in the AI pass
             // and in `tick_opponent_grounds`, before the sort — keep the values as the tick began.
             self.opp_sort_keys = self.road.opponents.iter().map(|o| o.progress.progress - o.progress.lap_times.len() as f32).collect();
+            self.refresh_racer_eds();
             self.tick_ai_opponents(&ctx, &mut st);
             self.tick_ai_police(&ctx);
             self.tick_ai_traffic(&ctx, &mut st);
@@ -412,6 +418,9 @@ impl App {
             self.tick_collide_smackables(&ctx, &ci, &mut ai_hits, &mut ground_event);
             self.tick_player_contact(&ctx, ground_event);
             self.tick_ai_sound_queues(&mut ai_hits);
+            // `Car_postImpact` 0x410280's loop producers (priority 0x32): their roof-scrape draws are on this even tick
+            let exch_humans_now = self.exch_human_order();
+            self.tick_loop_producers(exch_humans_now);
             self.ai_hits_buf = ai_hits;
             self.tick_ai_sparks();
             self.tick_player_reset(&ctx, &mut st);
@@ -419,16 +428,29 @@ impl App {
             self.tick_traffic_post_impact(&ctx);
             // `0x417800` runs after the whole Sc32 list of an even tick (the drive and `Car_simulate` at 0x1E, the collision
             // pass 0x28, the post-impact pass 0x32), so `car+0xED0` / `car+0xEC0` are measured with the position and velocity
-            // THOSE left, against the frame block and slice the priority-6 tracker had (`HumanEd`, refreshed before the step).
+            // THOSE left, against the frame block and slice the priority-6 tracker had (`RacerEd`, refreshed before the step).
             // Live, alps cop + traffic trace (PA-COPS 2026-10-24): taking both from the start of the tick left the tracker's
             // lateral difference 5e-4 off from tick 1042 (an airborne human, ed0 12 mm off at 1020) and the speed one pair
             // stale (a wall hit at 1256 reached the original's `car+0xEC0` in the same tick); after this the cop follows the
             // original within 6e-5 m/s over 30 s and `[0x5E6674]` matches on every tick
-            if self.tick % 2 == 0
-                && let (Some(_), Some(v)) = (self.road.human_ed.values, self.vehicle.as_ref())
-            {
-                let h = &self.road.human_ed;
-                self.road.human_ed.values = Some(((v.position - h.centre).dot(h.frame[0]), v.velocity.dot(h.frame[2])));
+            if self.tick % 2 == 0 {
+                if let Some(v) = self.vehicle.as_ref() {
+                    self.road.human_ed.measure(v);
+                }
+                for (e, o) in self.road.opp_ed.iter_mut().zip(&self.road.opponents) {
+                    e.measure(&o.vehicle);
+                }
+                // 0x4179C4…0x417A08, after 0x417710's sort and before 0x40B390: while the AI list `0x5E8AEC[]` holds any
+                // car (`[0x5E8E28]`, counted by 0x40F160 for every opponent, traffic car and cop), the shared word steps
+                // `[0x5E8C00]→car+0xD94 / 16` times (the steering, `cdq; and edx,0xF; add; sar 4` — toward zero), none
+                // at 0 or below: steering right burns draws (live, PHYS-SCEN2 `night` / `roll`: one draw more from the
+                // human's first steering tick)
+                let ai_cars = !self.road.opponents.is_empty() || self.road.traffic.as_ref().is_some_and(|t| !t.cars.is_empty()) || self.road.police.as_ref().is_some_and(|p| !p.cars.is_empty());
+                if ai_cars && let Some(v) = self.vehicle.as_ref() {
+                    for _ in 0..v.steer / 16 {
+                        nfs_game::rng::rand16();
+                    }
+                }
             }
             self.tick_race_order(&ctx);
             self.tick_quick_knockout(&st);
@@ -460,11 +482,7 @@ impl App {
             self.camera.position = eye;
             self.camera.target = target;
         }
-        // the same list from the session, for the odd tick's audio update (no latched samples then). Taken here, where it is
-        // used: it reads only the room's player list, `launch_index` / `in_race` and the opponent count, which nothing between
-        // the top of the tick and here writes on an odd tick (the receive runs in `net_step`; `NetPlay::apply` writes the seat arms)
-        let exch_humans_now: Vec<HumanCar> = self.exch_human_order();
-        self.simulate_audio(view, exch_humans_now);
+        self.simulate_audio(view);
         self.camera = render_camera;
         self.replay_tick();
     }
@@ -866,6 +884,19 @@ impl App {
         st.controls = controls;
     }
 
+    /// The racers' trackers of an even tick at the positions the tick began with ([`RacerEd::refresh`]): the human's
+    /// Sc32 priority-6 0x49AF70 (no car moves before it), each opponent's first call of 0x40CA20.
+    fn refresh_racer_eds(&mut self) {
+        let (Some(t), Some(w), Some(v)) = (self.slices.as_ref(), self.world.as_ref(), self.vehicle.as_ref()) else { return };
+        let slice = self.race.as_ref().map(|r| r.slice).unwrap_or(0);
+        self.road.human_ed.refresh(t, &w.collision, v.position, slice);
+        let n = self.road.opponents.len();
+        self.road.opp_ed.resize_with(n, RacerEd::default);
+        for (e, o) in self.road.opp_ed.iter_mut().zip(&self.road.opponents) {
+            e.refresh(t, &w.collision, o.vehicle.position, o.progress.slice);
+        }
+    }
+
     /// **The AI pass for the opponents** (see [`Self::simulate`]): each opponent's controller, `Car_simulate` and lap tracker, in slot order; the remote seats of a positional race are collected for their step later in the tick. Moved out of `simulate` unchanged; `st.ko_laps` and `st.remote_steps` are its outputs.
     fn tick_ai_opponents(&mut self, ctx: &TickCtx, st: &mut TickState) {
         let Some(v) = self.vehicle.as_mut() else { return };
@@ -1100,17 +1131,9 @@ impl App {
                 if let Controller::Ai(d) = &mut o.controller {
                     o.vehicle.shift_roll = d.shift_roll.take();
                 }
-                o.vehicle.draft = nfs_physics::vehicle::draft_factor(
-                    o.vehicle.position,
-                    o.vehicle.forward(),
-                    o.vehicle.v_long(),
-                    &racer_positions[..]
-                        .iter()
-                        .enumerate()
-                        .filter(|(k, _)| *k != oi + 1)
-                        .map(|(_, p)| *p)
-                        .collect::<Vec<_>>(),
-                );
+                // `DraftFactor` 0x49D9B0 runs inside the step (0x49E4E5) on these positions
+                o.vehicle.draft_others.clear();
+                o.vehicle.draft_others.extend(racer_positions.iter().enumerate().filter(|(k, _)| *k != oi + 1).map(|(_, p)| *p));
                 // `LoadTransfer`'s wet test, 0x4A191D…0x4A194D: `[0x606AE0]` and nothing overhead
                 o.vehicle.wet_track = self.track.name.eq_ignore_ascii_case(TrackId::Autobahn.name()) && w.overhead_flags(o.vehicle.position) == 0;
                 if net_seats.contains(&oi) {
@@ -1192,7 +1215,7 @@ impl App {
             // 0x403990 reads. The table is already reversed for a backwards race, so the sign
             // and the lane side flip together, as they do in the original (cb1ad65).
             let vl_live = v.velocity.dot(sl0.forward.normalize_or_zero());
-            // the stored `car+0xEC0` / `car+0xED0` (see [`HumanEd`]); the live ones before the first even tick
+            // the stored `car+0xEC0` / `car+0xED0` (see [`RacerEd`]); the live ones before the first even tick
             let (vl, lat_stored) = match self.road.human_ed.values {
                 Some((lat, spd)) => (spd, Some(lat)),
                 None => (vl_live, None),
@@ -1289,7 +1312,9 @@ impl App {
                     half_length: v.half_extents.z,
                     finished: self.race.as_ref().map(|r| r.finished).unwrap_or(false),
                 };
-                let mut others = vec![LaneCar {
+                // the lane scorers read the stored `car+0xED0` / `+0xEC0` / `+0x538` / `+0x1020` / `+0xEA8` (0x417800 →
+                // 0x417680 / 0x40EBB0, [`RacerEd`]); the live ones before the first even tick
+                let mut others = vec![self.road.human_ed.lane_car(t, slice, v.half_extents.z, v.speed(), true).unwrap_or(LaneCar {
                     slice,
                     lane: target.lane,
                     lane_mask: lane_span(sl, lat, v.half_extents.x),
@@ -1300,14 +1325,18 @@ impl App {
                     half_span: v.half_extents.x,
                     is_human: true,
                     is_racer: true,
-                }];
+                })];
                 // A cop's lane pass runs the same scorers as a traffic car's (`AIState_Normal`
                 // 0x40B5A0 / `AIState_Chase`, §27), and they walk every car in the world with
                 // `car+0x7F` set (0x401FD3 over `0x5E8B88[]`, 0x4026E4 over `0x5E8B34[]`) —
                 // the opponents and the traffic too, not only the player. `Police::lane_pass`
                 // adds the other cops itself.
-                others.extend(self.road.opponents.iter().map(|o| {
+                let opp_ed = &self.road.opp_ed;
+                others.extend(self.road.opponents.iter().enumerate().map(|(k, o)| {
                     let s = o.progress.slice;
+                    if let Some(c) = opp_ed.get(k).and_then(|e| e.lane_car(t, s, o.vehicle.half_extents.z, o.vehicle.speed(), false)) {
+                        return c;
+                    }
                     let osl = &t.slices[s];
                     let olat = (o.vehicle.position - osl.centre).dot(osl.lateral.normalize_or_zero());
                     LaneCar {
@@ -1342,18 +1371,6 @@ impl App {
                 let racers: Vec<Vec3> = std::iter::once(v.position).chain(self.road.opponents.iter().map(|o| o.vehicle.position)).collect();
                 pol.track_slices(t, Some(&w.collision));
                 pol.track_racers(&racers);
-                // `0x417800` for the human, after the Sc32 list of an even tick: its tracker (shadow) at this position,
-                // the frame block of the last zone change, then `car+0xED0` / `car+0xEC0` against it
-                if self.tick % 2 == 0 {
-                    let h = &mut self.road.human_ed;
-                    let cur = t.find_slice(v.position, slice);
-                    let sl = &t.slices[cur];
-                    if h.tracker.track(&w.collision, v.position) || h.frame == [Vec3::ZERO; 3] {
-                        h.frame = [sl.lateral, sl.up, sl.forward];
-                    }
-                    h.values = Some(((v.position - sl.centre).dot(h.frame[0]), v.velocity.dot(h.frame[2])));
-                    h.centre = sl.centre;
-                }
             }
         }
     }
@@ -1369,15 +1386,17 @@ impl App {
         let mut traffic_reference = None;
         if let (Some(tr), Some(t)) = (self.road.traffic.as_mut(), self.slices.as_ref()) {
             let slice = self.race.as_ref().map(|r| r.slice).unwrap_or(0);
-            // the player's own `car+0xEB0` (0x417800): −1 below −3 m/s, +1 from 0 up, otherwise
-            // the sign of the heading against the slice
-            let vl = v.v_long();
-            let dir = if vl <= -3.0 {
-                -1.0
-            } else if vl >= 0.0 {
-                1.0
-            } else {
-                v.forward().dot(t.slices[slice].forward).signum()
+            // the player's own `car+0xEC0` / `car+0xEB0` as 0x417800 stored them on the last even tick ([`RacerEd`]: the
+            // velocity along the frame block's forward, 0x4178BE…0x4178E6, and the direction from it) — what the traffic's
+            // `[car+0xED4]+0xEC0` / `+0xEB0` read (0x40B1D0's target-speed ladder, the spawn). Live, PHYS-SCEN3 night: after
+            // the human's wall hit at 1092 its heading speed was 8.99 against the stored 14.99, and traffic EAS3's target
+            // came out 16.5 for the original's 13.333333 at 1100. Before the first measurement: the live values, as before
+            // (−1 below −3 m/s, +1 from 0 up, otherwise the sign of the heading against the slice)
+            let (vl, dir) = match (self.road.human_ed.values, v.v_long()) {
+                (Some((_, spd)), _) => (spd, self.road.human_ed.dir),
+                (None, vl) if vl <= -3.0 => (vl, -1.0),
+                (None, vl) if vl >= 0.0 => (vl, 1.0),
+                (None, vl) => (vl, v.forward().dot(t.slices[slice].forward).signum()),
             };
             let laps = self.race.as_ref().map(|r| r.laps).unwrap_or(0);
             let mut reference = Reference {
@@ -1485,17 +1504,16 @@ impl App {
             let lateral_on = |pos: Vec3, s: usize| {
                 (pos - t.slices[s].centre).dot(t.slices[s].lateral.normalize_or_zero())
             };
-            let mut others = vec![lane_car(
-                slice,
-                lateral_on(v.position, slice),
-                self.car_half_width,
-                v.half_extents.z,
-                vl,
-                v.speed(),
-                true,
-            )];
-            others.extend(self.road.opponents.iter().map(|o| {
+            // the stored words of 0x417800 where they exist ([`RacerEd`]), the live ones before the first even tick
+            let mut others = vec![self.road.human_ed.lane_car(t, slice, v.half_extents.z, v.speed(), true).unwrap_or_else(|| {
+                lane_car(slice, lateral_on(v.position, slice), self.car_half_width, v.half_extents.z, vl, v.speed(), true)
+            })];
+            let opp_ed = &self.road.opp_ed;
+            others.extend(self.road.opponents.iter().enumerate().map(|(k, o)| {
                 let s = o.progress.slice;
+                if let Some(c) = opp_ed.get(k).and_then(|e| e.lane_car(t, s, o.vehicle.half_extents.z, o.vehicle.speed(), false)) {
+                    return c;
+                }
                 lane_car(
                     s,
                     lateral_on(o.vehicle.position, s),
@@ -1612,6 +1630,12 @@ impl App {
                     .map(|(r, h)| nfs_game::traffic::ChaseTarget { position: h.position, slice: h.slice, speed: h.vl, dir: h.dir, place: hum_place(r) })
                     .collect();
             }
+            // the racers `0x5E8E2C[]` for a retiring car's parking placement (its tracker's `car+0x78`, `TrafficSet::park_at`)
+            tr.racer_positions = if hum.is_empty() {
+                std::iter::once(v.position).chain(self.road.opponents.iter().map(|o| o.vehicle.position)).collect()
+            } else {
+                hum.iter().map(|h| h.position).collect()
+            };
             // `[0x5E6674]` is one global: the cops' passes (earlier in the registration order) leave
             // their cap for the traffic's honk gate (0x4011A7), and the traffic's for the next tick's cops
             if let Some(p) = self.road.police.as_ref() {
@@ -1689,9 +1713,8 @@ impl App {
             Self::exchange_seats_step(&mut self.road.opponents, SeatStep { seats: &early, local: v.position, tick: self.tick, flags: (rally_on, derby_on), wet: &|p| autobahn && w.overhead_flags(p) == 0, grid: &w.collision });
         }
         // `DraftFactor` 0x49D9B0: the racer array only — traffic and police do not draft
-        let racers: Vec<Vec3> = self.road.opponents.iter().map(|o| o.vehicle.position).collect();
-        v.draft =
-            nfs_physics::vehicle::draft_factor(v.position, v.forward(), v.v_long(), &racers);
+        v.draft_others.clear();
+        v.draft_others.extend(self.road.opponents.iter().map(|o| o.vehicle.position));
         // (the misfire draw is the car's own, in place in `Engine_update`, 0x49E496)
         // `LoadTransfer`'s wet test, 0x4A191D…0x4A194D: `[0x606AE0]` and nothing overhead
         v.wet_track = self.track.name.eq_ignore_ascii_case(TrackId::Autobahn.name()) && w.overhead_flags(v.position) == 0;
@@ -2020,7 +2043,20 @@ impl App {
             }
             drop(cars);
             // the bodies the props moved hold the kinematic state the cops' and the
-            // traffic's own records read back
+            // traffic's own records read back — every one in the list, touched or not: a prop's pair inside the broad
+            // phase rounds the car's spin through the 2π scale and back (0x499103…0x499149) without any contact
+            // (`orig_c4` cop 2 at tick 1424, next to a sign)
+            for key in keys.iter().flatten() {
+                match *key {
+                    AudioCar::Police(k) => touched_cops.push(k),
+                    AudioCar::Traffic(k) => touched_traffic.push(k),
+                    AudioCar::Opponent(_) => {}
+                }
+            }
+            touched_cops.sort_unstable();
+            touched_cops.dedup();
+            touched_traffic.sort_unstable();
+            touched_traffic.dedup();
             if let Some(pol) = self.road.police.as_mut() {
                 for k in touched_cops {
                     pol.cars[k].sync_body_out();
@@ -2146,9 +2182,11 @@ impl App {
                 if let Some(pol) = self.road.police.as_mut() {
                     for (pi, p) in pol.cars.iter_mut().enumerate().filter(|(_, p)| p.active) {
                         let p_mass = p.mass * tiny_k;
-                        if let Some((ea, eb)) = nfs_physics::vehicle::collide_pair_ordered(&mut p.body, p_mass, b, c.mass, &mut racer_walls) {
+                        let hit = nfs_physics::vehicle::collide_pair_ordered(&mut p.body, p_mass, b, c.mass, &mut racer_walls);
+                        // the broad phase's 2π round trip of the spin (0x499103…0x499149) happens without a contact too
+                        p.sync_body_out();
+                        if let Some((ea, eb)) = hit {
                             c.collisions += 1;
-                            p.sync_body_out();
                             ai_hits.push((AudioCar::Police(pi), nfs_audio::sfx::QueuedSfx::CarCar { effect: ea }));
                             ai_hits.push((AudioCar::Traffic(i), nfs_audio::sfx::QueuedSfx::CarCar { effect: eb }));
                         }
@@ -2157,10 +2195,12 @@ impl App {
                 // …and the traffic cars before it, whose bodies hold their own pass's state
                 let mut touched = Vec::new();
                 for (j, (dc, db)) in done_cars.iter_mut().zip(done_bodies.iter_mut()).enumerate().filter(|(_, (dc, _))| dc.active) {
+                    // every pair in the broad phase rounds both spins (0x499103…0x499149): the earlier car's record takes
+                    // its body back whether or not they touch
+                    touched.push(j);
                     if let Some((ea, eb)) = nfs_physics::vehicle::collide_pair_ordered(db, dc.mass, b, c.mass, &mut racer_walls) {
                         dc.collisions += 1;
                         c.collisions += 1;
-                        touched.push(j);
                         ai_hits.push((AudioCar::Traffic(j), nfs_audio::sfx::QueuedSfx::CarCar { effect: ea }));
                         ai_hits.push((AudioCar::Traffic(i), nfs_audio::sfx::QueuedSfx::CarCar { effect: eb }));
                     }
@@ -2239,8 +2279,11 @@ impl App {
                         // the earlier cop is the listed car (B of 0x4980D0, `collide_pair_ordered`); its body holds its
                         // kinematic state from its own pass
                         let d_mass = d.mass * tiny_k;
-                        if let Some((ea, eb)) = nfs_physics::vehicle::collide_pair_ordered(&mut d.body, d_mass, &mut c.body, cop_mass, &mut racer_walls) {
-                            d.sync_body_out();
+                        let hit = nfs_physics::vehicle::collide_pair_ordered(&mut d.body, d_mass, &mut c.body, cop_mass, &mut racer_walls);
+                        // a pair inside the broad phase rounds both spins through the 2π scale (0x499103…0x499149) even
+                        // without a contact, so the earlier cop's record takes its body back either way
+                        d.sync_body_out();
+                        if let Some((ea, eb)) = hit {
                             ai_hits.push((AudioCar::Police(di), nfs_audio::sfx::QueuedSfx::CarCar { effect: ea }));
                             ai_hits.push((AudioCar::Police(i), nfs_audio::sfx::QueuedSfx::CarCar { effect: eb }));
                         }
@@ -2823,8 +2866,14 @@ impl App {
         // every registered car (the human, the opponents, the cops, the traffic). What the AI,
         // the lane passes and the cops read during the next tick pair.
         if self.slices.is_some() {
-            let keys: Vec<f32> = std::iter::once(self.race.as_ref().map_or(0.0, |r| r.progress - r.lap_times.len() as f32))
-                .chain(self.road.opponents.iter().enumerate().map(|(i, o)| self.opp_sort_keys.get(i).copied().unwrap_or(o.progress.progress - o.progress.lap_times.len() as f32)))
+            // The racers' `car+0xAF8` is first written by the progress pass of tick 0 (0x416310: 0x416577 / 0x41660A), which
+            // runs after this sort; nothing writes it before (no other store to `+0xAF8` in the image but 0x416A30's traffic
+            // arm and the debug lap cheat 0x427A10), so tick 0's sort sees every racer at 0 and keeps the registration order.
+            // Live (alps, three opponents, the human last on the grid, `REFERENCE-2026-12-08-VYBLIP-AVOID.md`): the AI of
+            // tick 2 still reads `0x5E8B88` = 0, 1, 2, 3, tick 4 the sorted 0, 3, 2, 1.
+            let first = self.tick == 0;
+            let keys: Vec<f32> = std::iter::once(if first { 0.0 } else { self.race.as_ref().map_or(0.0, |r| r.progress - r.lap_times.len() as f32) })
+                .chain(self.road.opponents.iter().enumerate().map(|(i, o)| if first { 0.0 } else { self.opp_sort_keys.get(i).copied().unwrap_or(o.progress.progress - o.progress.lap_times.len() as f32) }))
                 .chain(self.road.police.iter().flat_map(|p| p.cars.iter().map(|c| if c.active { c.progress } else { 0.0 })))
                 .chain(self.road.traffic.iter().flat_map(|tr| tr.cars.iter().map(|c| if c.active { c.progress } else { 0.0 })))
                 .collect();
@@ -3267,29 +3316,96 @@ struct TickState {
     asked: bool,
 }
 
-/// Everyone else on the road, split out of [`App`] on 2026-09-21: the opponents, the traffic and
-/// the police, each with its models, bodies, previous poses and per-car sound set and paint.
-/// The fields kept their names, so `self.x` became `self.road.x`.
 /// The human's lateral `car+0xED0` and speed `car+0xEC0` as the original keeps them: `0x417800` (after the Sc32 list of an
 /// even tick, before the Sc64 integrators) measures them against the human's frame block `car+0x3B8…` (the slice vectors of
 /// the last patch-zone change, 0x499520) and the AI pass of the next even tick reads that value — two ticks stale. This
 /// keeps the frame with a shadow tracker run at the same position the human's own tracker 0x49AF70 sees (priority 6,
 /// before the step); the values themselves are measured after the tick's Sc32 list, with the position and velocity it left
 /// (`centre` is the tracker's slice of the refresh).
-pub(crate) struct HumanEd {
+///
+/// The opponents keep the same record (`RoadCars::opp_ed`): an opponent's tracker 0x49AF70 is the first call of its
+/// `AIState_Racing::update` 0x40CA20, at the position the tick began with, and 0x417800 measures it after the Sc32 list
+/// like the human's. `span` is `car+0x538` (0x41782F → 0x417680, [`nfs_game::lanes::road_half_span`]) of the same
+/// moment, `slice` the `car+8` 0x40EBB0 puts the lane (`car+0x1020`) and the lane mask (`car+0xEA8`) on.
+pub(crate) struct RacerEd {
     pub(crate) tracker: nfs_physics::collision::PatchTracker,
     pub(crate) frame: [Vec3; 3],
     pub(crate) values: Option<(f32, f32)>,
     /// the centre of the tracker's slice (`car+8`) of the last refresh
     pub(crate) centre: Vec3,
+    /// `car+8` of the last refresh
+    pub(crate) slice: usize,
+    /// `car+0x538` of the last measurement
+    pub(crate) span: f32,
+    /// the forward vector (record `+0x1C`) of the tracker's slice `car+8` of the last refresh
+    pub(crate) slice_fwd: Vec3,
+    /// `car+0xEB0` of the last measurement (0x417800 for a human, `car+0x52C & 4`; see [`Self::measure`])
+    pub(crate) dir: f32,
 }
 
-impl Default for HumanEd {
+impl Default for RacerEd {
     fn default() -> Self {
-        Self { tracker: nfs_physics::collision::PatchTracker::new(Vec3::ZERO), frame: [Vec3::ZERO; 3], values: None, centre: Vec3::ZERO }
+        Self { tracker: nfs_physics::collision::PatchTracker::new(Vec3::ZERO), frame: [Vec3::ZERO; 3], values: None, centre: Vec3::ZERO, slice: 0, span: 0.0, slice_fwd: Vec3::ZERO, dir: 1.0 }
     }
 }
 
+impl RacerEd {
+    /// The tracker 0x49AF70 at `pos` (the frame block refreshed with the slice's raw vectors on a zone change, 0x499520)
+    /// and `car+8`.
+    fn refresh(&mut self, t: &nfs_game::race::SliceTable, grid: &nfs_physics::collision::TriangleGrid, pos: Vec3, hint: usize) {
+        let cur = t.find_slice(pos, hint);
+        let sl = &t.slices[cur];
+        if self.tracker.track(grid, pos) || self.frame == [Vec3::ZERO; 3] {
+            self.frame = [sl.lateral, sl.up, sl.forward];
+        }
+        self.centre = sl.centre;
+        self.slice = cur;
+        self.slice_fwd = sl.forward;
+    }
+
+    /// `0x417800`'s measurement: `car+0xED0` (0x41788F `pos − centre` per component, the dot 0x532910), `car+0x538`
+    /// (0x417680 with the rows as they stand) and `car+0xEC0` (0x4178BE…0x4178E6), each one rounding.
+    fn measure(&mut self, v: &nfs_physics::vehicle::Vehicle) {
+        if self.frame == [Vec3::ZERO; 3] {
+            return;
+        }
+        let x = nfs_physics::x87::dot_x87;
+        let spd = x(self.frame[2], v.velocity);
+        self.values = Some((x(self.frame[0], v.position - self.centre), spd));
+        self.span = nfs_game::lanes::road_half_span(self.frame[0], v.orientation, v.half_extents);
+        // 0x41790B…0x417995 (a human's): `car+0xEB0` from the stored `car+0xEC0` — −1 at or below −3, +1 from 0 up, else
+        // the sign of `car+0x37C · slice(car+8)+0x1C` (0x417952, a dot ≤ 0 is −1)
+        self.dir = if spd <= -3.0 {
+            -1.0
+        } else if spd >= 0.0 || x(v.orientation.row(2), self.slice_fwd) > 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+    }
+
+    /// The lane scorers' view of this racer from the stored words, `None` before the first measurement.
+    fn lane_car(&self, t: &nfs_game::race::SliceTable, slice: usize, half_len: f32, speed_est: f32, is_human: bool) -> Option<LaneCar> {
+        let (lat, spd) = self.values?;
+        let sl = &t.slices[self.slice];
+        Some(LaneCar {
+            slice,
+            lane: lane_of(sl, lat),
+            lane_mask: lane_span(sl, lat, self.span),
+            speed: spd,
+            speed_est,
+            half_len,
+            lateral: lat,
+            half_span: self.span,
+            is_human,
+            is_racer: true,
+        })
+    }
+}
+
+/// Everyone else on the road, split out of [`App`] on 2026-09-21: the opponents, the traffic and
+/// the police, each with its models, bodies, previous poses and per-car sound set and paint.
+/// The fields kept their names, so `self.x` became `self.road.x`.
 pub(crate) struct RoadCars {
     /// opponents (parked until the AI rules are implemented) with their own models
     pub(crate) opponents: Vec<RaceCar>,
@@ -3325,7 +3441,9 @@ pub(crate) struct RoadCars {
     pub(crate) police_specs: Vec<CarSpecs>,
     pub(crate) police_prev: Vec<(Vec3, Quat)>,
     /// The human's `car+0xED0` / `car+0xEC0` as `0x417800` last left them (the cops' AI reads these, not the live pose)
-    pub(crate) human_ed: HumanEd,
+    pub(crate) human_ed: RacerEd,
+    /// the opponents' `car+0xED0` / `+0xEC0` / `+0x538` records, in opponent order (see [`RacerEd`])
+    pub(crate) opp_ed: Vec<RacerEd>,
     /// whether the race was set up with police at all (`COPS`)
     pub(crate) cops_enabled: bool,
     /// how many cop cars go on the road when `cops_enabled`: **4** for the cops race

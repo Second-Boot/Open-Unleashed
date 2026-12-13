@@ -94,6 +94,8 @@ impl App {
         self.photo_after_frame();
         self.mirror_sky_update();
         self.mirror_weather_step();
+        // ENHANCEMENT E55: the slot's own camera back before the simulation, the sound or the next frame reads it
+        self.orbit_restore();
         self.pace.frames += 1;
         // TEST GLUE NFS_FRAME_STATS=1: this frame's time, for the mean / p99 / max below
         if nfs_game::config::cfg().nfs_frame_stats.is_set() {
@@ -158,6 +160,8 @@ impl App {
             self.bind_carsetup_gearratio();
             // the same 0x50CC30 helper decides `ID_LAPSSELECTOR`'s disabled state every frame too
             self.bind_laps_selector();
+            // and, on `settings` / `settingsMP` (the base `FECallBackList`, whose tick it is), the damage, car and collision rows
+            self.bind_settings_rows();
             self.bind_player_buttons();
             // and the bottom bar's tick (0x4D8250) with its refresh (0x4D81C0) — the button states
             self.bind_bottom_bar();
@@ -172,6 +176,8 @@ impl App {
     /// The front end's music and speech: the CD player's advance, the end-of-era sting, the
     /// speech queue — none of it in a race.
     fn fe_frame_audio(&mut self) {
+        // the CD player's Title accessor update, 0x4BF0F0 -> the setter 0x4BEDC0: starts the shown title
+        self.cd_title_frame();
         // the front end's music, when the CD player started some: the end-of-stream advance
         // (0x4ADD6D) the race's audio update runs
         if self.vehicle.is_none()

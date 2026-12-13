@@ -485,6 +485,8 @@ pub(crate) enum Stage {
     Haze,
     LensTest,
     Overlay,
+    /// ENHANCEMENT E27: the motion blur's object pass (by mask, per-pixel motion)
+    BlurObjects,
     Sprites,
     TemporalPass,
     PostChain,
@@ -511,6 +513,7 @@ impl Stage {
             Stage::Haze => "E36 haze",
             Stage::LensTest => "lens test",
             Stage::Overlay => "overlay",
+            Stage::BlurObjects => "E27 blur objects",
             Stage::Sprites => "sprites",
             Stage::TemporalPass => "temporal pass",
             Stage::PostChain => "post chain",

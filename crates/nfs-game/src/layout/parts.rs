@@ -553,8 +553,29 @@ impl LayoutScreen {
             else {
                 continue;
             };
-            self.text(out, aspect, f, &text, x + px as f32, y + py as f32, 0.0, 0, tint(col));
+            let (tx, ty) = (x + px as f32, y + py as f32);
+            match self.box_under(e, state, frame, (x, y), (tx, ty), f.line_px()) {
+                Some(bx) => self.text_in(out, aspect, f, &text, tx, ty, bx, 0.0, 0, tint(col)),
+                None => self.text(out, aspect, f, &text, tx, ty, 0.0, 0, tint(col)),
+            }
         }
+    }
+
+    /// ENHANCEMENT E53 (alignment): the box a template's text sits in — the smallest of the state's `RECT` parts and art
+    /// (`SHAPE` parts) that holds the pen `(tx, ty)` and the middle of the line below it and is at most two and a half
+    /// lines tall (a bar, a button, a tab; not a panel). Its rows `(top, height)`; `None` when there is none.
+    fn box_under(&self, e: &nfs_formats::lay::Element, state: &str, frame: Option<usize>, (x, y): (f32, f32), (tx, ty): (f32, f32), line: f32) -> Option<(f32, f32)> {
+        let rects = self.state_rects(e, state).into_iter().map(|(px, py, pw, ph, _)| (x + px, y + py, pw, ph));
+        let art = self
+            .shape_parts_at(e, state, frame)
+            .into_iter()
+            .filter_map(|(px, py, file, index, _)| self.shapes.get(&(file, index)).map(|&(_, aw, ah)| (x + px, y + py, aw, ah)));
+        let mid = ty + line * 0.5;
+        rects
+            .chain(art)
+            .filter(|&(bx, by, bw, bh)| tx + 1.0 >= bx && tx + 1.0 <= bx + bw && ty >= by - 1.0 && mid <= by + bh && bh <= line * 2.5 && bh >= line * 0.75)
+            .min_by(|a, b| a.3.total_cmp(&b.3))
+            .map(|(_, by, _, bh)| (by, bh))
     }
 
     /// One attribute of one part, resolved the way the original does: the `.lay` block's value for

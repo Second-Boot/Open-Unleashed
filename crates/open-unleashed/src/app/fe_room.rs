@@ -52,7 +52,8 @@ impl App {
                 self.fe.room_obj = None;
             }
         }
-        if self.fe.room_obj.is_none() {
+        // 0x4D279A: not while the front end is closing (`[fe+0xF0]`, FE-EXITOUT)
+        if self.fe.room_obj.is_none() && !self.fe.closing {
             self.fe_room_create();
         }
     }
@@ -225,7 +226,12 @@ impl App {
                 let Some(r) = self.renderer.as_mut() else {
                     return;
                 };
-                let loaded = nfs_assets::car::CarAssets::load(&self.paths, &model)
+                // **A model with no `.crp` is the car under a sheet** (MOD-FE-EDEN2, read 2026-12-06): the 3D car
+                // widget's refresh 0x4BFFD0 asks the probe 0x4F09C0 (is `carmodel\<model>.crp` there?) and
+                // takes `postship` (0x5D7BAC, 0x4C004E) instead of the accessor's name when it says no,
+                // before 0x4D1160 loads anything - so `RCar::load`'s `eden2` fallback (0x442358) never comes
+                // up in the front end. The key keeps the car's own name.
+                let loaded = nfs_assets::car::CarAssets::load(&self.paths, nfs_assets::car::CarAssets::fe_widget_model(&self.paths, &model))
                     .map(|c| {
                         let mut c = c.with_style(variant).with_style_overlay(swaps);
                         // a garage car's race number, which the front end sets on the car info
@@ -304,6 +310,8 @@ impl App {
     /// 3D car shows the market car's own number — the one 0x4F8440 drew.
     pub(crate) fn fe_car_decal(&self, accessor: Option<&str>) -> Option<i8> {
         let base = accessor.map(|a| a.split_once('(').map_or(a, |(b, _)| b));
+        // `CarCompare.Data` slot 34 (0x50E750) forwards to `[0x699FE0]`'s (`compare_left_accessor`)
+        let base = if base == Some("CarCompare.Data") { Some(self.compare_left_accessor()) } else { base };
         match base {
             Some("OwnedCars.Car") => self.garage_car().map(|(_, o)| o.trim.decal),
             // `zMergedList.Car`'s garage half — the same owned record (`car_garage`, above)
@@ -327,8 +335,30 @@ impl App {
         Some(crate::career_ui::CareerUi::mission_livery_of(m))
     }
 
+    /// The car accessor `CarCompare.Data` stands for. `FECarCompareDataAccessor` (vtable built at
+    /// 0x50E6C0) forwards the car tail — slots 27…36 at 0x50E6E0…0x50E770, `jmp [eax+0x6C…0x90]`
+    /// — to the accessor in `[0x699FE0]`, which only the setter 0x50E6A0 writes: the opening
+    /// button's callback hands it the accessor **object** itself — `SHOWCASE.DEALERCAR` 0x50DB20
+    /// `DealerCar.Car`, `CARCOMPARE.MERGEDCAR` 0x50DCC0 `zMergedList.Car` (`USEDCAR` 0x50DC40
+    /// `UsedCar.Car`, no shipped button). So the left car's paint, decal and parts are that
+    /// accessor's own.
+    fn compare_left_accessor(&self) -> &'static str {
+        if self.fe.compare_dealer { "DealerCar.Car" } else { "zMergedList.Car" }
+    }
+
     fn fe_car_paint(&self, accessor: Option<&str>, car: &nfs_formats::fedata::CarCatalogEntry) -> Paint {
         let base = accessor.map(|a| a.split_once('(').map_or(a, |(b, _)| b));
+        if base == Some("CarCompare.Data") {
+            return self.fe_car_paint(Some(self.compare_left_accessor()), car);
+        }
+        // `GenericCar2.Car` is built (0x4F2114…0x4F2128, ctor 0x4F2EE0) with **no** colour
+        // accessor names (`[this+0x30]` / `[this+0x34]` = 0), so slot 29 0x4F3840 answers
+        // `record+0x3EC` and slot 30 `record+0x530`: paint set 0's exterior and stripes, interior
+        // 0, package 0 (0x508E70) — the compare screen's right car always wears its record's
+        // first paint set (the 356 1100's light green on the pristine profile).
+        if base == Some("GenericCar2.Car") && !car.paint_sets.is_empty() {
+            return Paint::from_catalogue(car, 0);
+        }
         // `FEFactoryDriverCarAccessor` slots 29…33 (0x519B00…0x519B40): `FECar+0x674…0x684` read
         // straight, the mission's own colours (controls.md §4.149)
         if base == Some("FactoryDriver.Car")
@@ -397,6 +427,8 @@ impl App {
     fn fe_car_swaps(&self, accessor: Option<&str>, car: &nfs_formats::fedata::CarCatalogEntry) -> Vec<[i16; 3]> {
         let Some(cu) = self.career.as_ref() else { return Vec::new() };
         let base = accessor.map(|a| a.split_once('(').map_or(a, |(b, _)| b));
+        // `CarCompare.Data` slot 35 (0x50E760, the car object) forwards to `[0x699FE0]`'s
+        let base = if base == Some("CarCompare.Data") { Some(self.compare_left_accessor()) } else { base };
         let ids: Vec<i16> = match base {
             Some("OwnedCars.Car") => cu.career.garage.get(cu.car_sel).map(|o| o.parts.clone()).unwrap_or_default(),
             // `zMergedList.Car`'s garage half — the owned record's own installed parts, not the
@@ -626,8 +658,7 @@ impl App {
             if self.fe.victory_movie.is_none()
                 && let Some(path) = nfs_assets::GamePaths::find_file(&self.paths.fe_data().join("Movies"), nfs_game::room::VICTORY_MOVIE)
                 && let Ok(data) = std::fs::read(&path)
-                && let Ok(tables) = nfs_formats::mad::MadTables::load(&self.paths.root)
-                && let Some(m) = nfs_game::room::VictoryMovie::open(tables, data)
+                && let Some(m) = nfs_game::room::VictoryMovie::open(nfs_formats::mad::MadTables::standard(), data)
             {
                 tracing::debug!(w = m.width, h = m.height, "victory room movie opened");
                 // the first frame, which 0x4E1EB0 decoded, is blitted on the first render
@@ -1250,7 +1281,7 @@ impl App {
                     // order was corrected (§4.67) they are actually drawn there. This line is the
                     // port's own key hint, not the original's.
                     v.extend(f.sprites(
-                        &format!("{}   {hint}", name.to_string()),
+                        &format!("{name}   {hint}"),
                         [0.02, 0.915],
                         0.025,
                         [0.6, 0.6, 0.6, 0.9],

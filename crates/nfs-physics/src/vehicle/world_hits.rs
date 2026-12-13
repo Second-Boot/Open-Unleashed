@@ -33,14 +33,19 @@ impl Vehicle {
         let m = self.orientation;
         let (hw, hh, hl) = (self.half_extents.x, self.half_extents.y, self.half_extents.z);
         let (bx, by, bz) = (m.row(0), m.row(1), m.row(2));
-        // z outer, x inner, the lower corner then the upper one — the order the hits are taken in
+        // the order the hits are taken in (0x4950E9…0x495263, the list at `[esp+0xC8]`, 8 entries of 12 bytes): the four lower
+        // corners `pos − up·hy ± fwd·hz ± right·hx` — front left, front right, back left, back right — then the four upper ones
+        // `pos + up·hy ± fwd·(hz·½) ± right·hx` in the same order; each step a component-wise `f32` add / subtract
+        // (0x532300 / 0x532330) of the `f32` products 0x532360. *(Until 2026-12-07 the port took them back-to-front, lower and
+        // upper interleaved: two corners hitting in one pass then pushed in the other order — `orig_c4` tick 1886.)*
         let mut corners = [Vec3::ZERO; 8];
         let mut k = 0;
-        for sz in [-1.0, 1.0] {
-            for sx in [-1.0, 1.0] {
-                corners[k] = self.position - by * hh + bz * (sz * hl) + bx * (sx * hw);
-                corners[k + 1] = self.position + by * hh + bz * (sz * hl * 0.5) + bx * (sx * hw);
-                k += 2;
+        for (sy, half) in [(-1.0, 1.0), (1.0, 0.5)] {
+            for sz in [1.0, -1.0] {
+                for sx in [-1.0, 1.0] {
+                    corners[k] = self.position + by * (sy * hh) + bz * (sz * hl * half) + bx * (sx * hw);
+                    k += 1;
+                }
             }
         }
         // `vel/32` once, before any impulse (0x49507D); the corners too (0x4950F7…0x495254)
@@ -88,7 +93,8 @@ impl Vehicle {
                 push = Vec3::ZERO;
             }
             let push = push * 1.05;
-            let j = -self.velocity.dot(n);
+            // 0x4940AE…0x4940BD: the dot 0x532910 in the register, `fchs`, one `fst` (the `j` the rest reads)
+            let j = -crate::x87::dot_x87(self.velocity, n);
             if j <= 0.0 {
                 // `WallImpulse` 0x494000 answers 0.0 (0x49438A…0x49439F) before it touches the
                 // event word, the velocity or the class: this contact adds nothing to the pass
@@ -331,8 +337,9 @@ impl Vehicle {
         if j >= 15.0 && self.v_local.z >= 20.0 {
             return;
         }
-        let nz = n.dot(self.frame.row(2));
-        let nx = n.dot(self.frame.row(0));
+        // 0x493F54 / 0x493F65: two dots 0x532910, each stored once (`fstp [esp+0x14]`, `fst [esp+0x24]`)
+        let nz = crate::x87::dot_x87(n, self.frame.row(2));
+        let nx = crate::x87::dot_x87(n, self.frame.row(0));
         let spin = 0.25 * nz.abs().min(nx.abs());
         self.angular_velocity.y = if nz < 0.0 {
             if nx < 0.0 { -spin } else { spin }

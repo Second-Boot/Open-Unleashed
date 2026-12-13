@@ -24,7 +24,7 @@ pub(crate) struct Ambient {
     /// ENHANCEMENT E23: the track's street lamps, classified once per race
     pub(crate) street_lamps: Option<Vec<street_lamps::LampSite>>,
     /// `GameData/Render/flare.dat` (0x4522B0) and a sprite for every texture its records name
-    pub(crate) flare_defs: Vec<nfs_formats::flare::FlareDef>,
+    pub(crate) flare_defs: nfs_formats::flare::FlareTable,
     /// ENHANCEMENT E9 (ENH-TUNPOOL): the track's covered boxes, built once per race
     pub(crate) cover: Option<std::sync::Arc<Vec<nfs_renderer::CoverBox>>>,
     /// the sun object's lens-flare state (0x460460), per race

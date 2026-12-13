@@ -269,6 +269,12 @@ fn contact_presence(world: vec3<f32>) -> f32 {
 
 // (`BYTE`, a colour channel's top value in bytes: `wgsl::BYTE`)
 
+// `nght`'s layout (0x452910, 0x452A50): 128 bytes a row, a column `c` (−62…62, −63 and 63 are outside) at `c + 64`, a row
+// `r` kept strictly inside 0…127 (the headlight's 1…126) or −127…127 (the beacon, by its absolute value)
+const NIGHT_ROW_LEN: i32 = 128;
+const NIGHT_COL_ORIGIN: i32 = 64;
+const NIGHT_ROW_MAX: i32 = 127;
+const NIGHT_COL_MAX: i32 = 63;
 fn night_byte(i: i32) -> f32 {
     let w = night_map[i / 16][(i / 4) % 4];
     return f32((w >> (8u * u32(i % 4))) & 0xFFu);
@@ -288,11 +294,11 @@ fn headlight_w(world: vec3<f32>) -> f32 {
     let p = globals.headlight * vec4<f32>(world, 1.0);
     let row = i32(round(p.z * HEAD_ROW_SCALE));
     let col = i32(round(p.x * HEAD_COL_SCALE));
-    if row <= 0 || row >= 127 || col <= -63 || col >= 63 {
+    if row <= 0 || row >= NIGHT_ROW_MAX || col <= -NIGHT_COL_MAX || col >= NIGHT_COL_MAX {
         return 0.0;
     }
     let y = abs(round(p.y * HEAD_Y_SCALE));
-    return max((night_byte(row * 128 + col + 64) - y) * HEAD_W_SCALE, 0.0);
+    return max((night_byte(row * NIGHT_ROW_LEN + col + NIGHT_COL_ORIGIN) - y) * HEAD_W_SCALE, 0.0);
 }
 
 fn headlit(world: vec3<f32>, c: vec4<f32>) -> vec4<f32> {
@@ -427,10 +433,10 @@ fn beaconlit(world: vec3<f32>, c: vec4<f32>) -> vec4<f32> {
     let p = globals.beacon * vec4<f32>(world, 1.0);
     let row = i32(round(p.z * BEACON_SCALE));
     let col = i32(round(p.x * BEACON_SCALE));
-    if row <= -127 || row >= 127 || col <= -63 || col >= 63 {
+    if row <= -NIGHT_ROW_MAX || row >= NIGHT_ROW_MAX || col <= -NIGHT_COL_MAX || col >= NIGHT_COL_MAX {
         return vec4<f32>(c.rgb, 1.0);
     }
-    let w = (night_byte(abs(row) * 128 + col + 64) - round(p.y * BEACON_Y_SCALE)) * BEACON_W_SCALE;
+    let w = (night_byte(abs(row) * NIGHT_ROW_LEN + col + NIGHT_COL_ORIGIN) - round(p.y * BEACON_Y_SCALE)) * BEACON_W_SCALE;
     if w <= 0.0 {
         return vec4<f32>(c.rgb, 1.0);
     }
@@ -1536,27 +1542,20 @@ fn coat_lod(alpha: f32) -> f32 {
 
 // ENHANCEMENT ENH-COAT: the environment at direction `d` at mip `lod` of the cube (mip m holds the radiance convolved with a GGX lobe
 // of alpha `COAT_MIP_ALPHA[m]`, `coat.rs`): the two integer mips around it blended (the face and its point picked once)
-fn refl_sample_lod(d: vec3<f32>, lod: f32) -> vec3<f32> {
-    let face = face_of(d);
-    let uv = face_uv(d, face);
+// The environment cube's layer `layer` at `uv`, between its whole mips about `lod` (one sample when `lod` sits on a mip)
+fn cube_lod(uv: vec2<f32>, layer: i32, lod: f32) -> vec4<f32> {
     let l0 = floor(lod);
-    let a = textureSampleLevel(t_refl, s_proj, uv, face, l0).rgb;
+    let a = textureSampleLevel(t_refl, s_proj, uv, layer, l0);
     if lod - l0 < MIN_LOD_STEP {
         return a;
     }
-    return mix(a, textureSampleLevel(t_refl, s_proj, uv, face, l0 + 1.0).rgb, lod - l0);
+    return mix(a, textureSampleLevel(t_refl, s_proj, uv, layer, l0 + 1.0), lod - l0);
 }
 
-//@if NEAR
-
-// ENHANCEMENT E49: the environment seen from the shading point `p` along `r`, at mip `lod`. Inside the proxy box (a covered
-// stretch's, `gpu::near_proxy`: walls, floor and ceiling) the ray is cut by the box and the face is read toward the hit from the
-// eye that face was drawn from (the faces are drawn a few a frame as the car moves), so the tunnel's walls, ceiling and lamp
-// rows stand where they are and slide over the body as it drives (a parallax-corrected, box-projected lookup); `globals.near.z`
-// (the box's weight at the eye, ramped over a portal's 6 m) blends it into the plain direction, and a point outside the box (a
-// car farther along) reads the plain direction. `own` (the player's car) reads layers 6..11, the faces with the near cars.
-fn near_env(p: vec3<f32>, r: vec3<f32>, lod: f32, own: bool) -> vec3<f32> {
-    return near_env4(p, r, lod, own).rgb;
+fn refl_sample_lod(d: vec3<f32>, lod: f32) -> vec3<f32> {
+    let face = face_of(d);
+    let uv = face_uv(d, face);
+    return cube_lod(uv, face, lod).rgb;
 }
 
 // ENHANCEMENT E49 (REFL-DEPTH): `globals.near_eye[0..6].w` when the distance layers are in
@@ -1565,6 +1564,10 @@ fn near_env(p: vec3<f32>, r: vec3<f32>, lod: f32, own: bool) -> vec3<f32> {
 // disocclusion (the stale face shows something else there) and the lookup stays the plain one. APPROXIMATION: the step count and
 // the tolerance by eye (coastal at 160 km/h, the rock wall 3-5 m off).
 const NEAR_EYE_DIST: f32 = 2.0;
+// ENHANCEMENT E8 (REFL-SLOWCUBE): `globals.near_eye[0..6].w` when the distances are packed into an 8-bit cube's two bytes
+// (`gpu/fill.rs` `NEAR_EYE_DIST_PACKED`), and the packing's scale (`gpu/refl.rs` `DIST_PACK_K`)
+const NEAR_EYE_DIST_PACKED: f32 = 3.0;
+const DIST_PACK_K: f32 = 16.0;
 const DIST_STEPS: i32 = 3;
 const DIST_SKY: f32 = 10000.0;
 const DIST_TOL: f32 = 0.15;
@@ -1574,7 +1577,13 @@ const DIST_TOL: f32 = 0.15;
 fn near_dist(v: vec3<f32>, face: i32) -> f32 {
     let n = vec2<i32>(textureDimensions(t_refl, 0));
     let px = clamp(vec2<i32>(face_uv(v, face) * vec2<f32>(n)), vec2<i32>(0), n - 1);
-    let z = textureLoad(t_refl, px, face + i32(NEAR_DIST_LAYER), 0).r;
+    let t = textureLoad(t_refl, px, face + i32(NEAR_DIST_LAYER), 0);
+    var z = t.r;
+    // ENHANCEMENT E8 (REFL-SLOWCUBE): an 8-bit cube's distance, packed into two bytes (`gpu/refl.rs` `refl_dist_source`)
+    if globals.near_eye[0].w > NEAR_EYE_DIST + 0.5 {
+        let u = (round(t.r * 255.0) * 256.0 + round(t.g * 255.0)) / 65535.0;
+        z = DIST_PACK_K * u / max(1.0 - u, MIN_DIV);
+    }
     return z / max(dot(v, face_fwd(face)), MIN_DIV);
 }
 
@@ -1627,6 +1636,37 @@ fn near_hit(p: vec3<f32>, r: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(p + rn * t, select(0.0, 1.0, change < DIST_TOL));
 }
 
+// ENHANCEMENT E8 (REFL-SLOWCUBE): the player's own coat (`own`) without E49: E8's faces read toward the reflected point their
+// distances give (`near_hit`, REFL-DEPTH), each from the eye it was drawn from, so the one face a frame the cube renews is not
+// seen holding and then jumping as the car drives; no distances in yet, a ray into the sky or a disocclusion: the plain lookup
+fn refl_env_depth(p: vec3<f32>, r: vec3<f32>, lod: f32, own: bool) -> vec3<f32> {
+    if !own || globals.near_eye[0].w < NEAR_EYE_DIST - 0.5 {
+        return refl_sample_lod(r, lod);
+    }
+    let hd = near_hit(p, r);
+    if hd.w < 0.5 {
+        return refl_sample_lod(r, lod);
+    }
+    var face = face_of(normalize(hd.xyz - globals.near_eye[6].xyz + r * RAY_NUDGE));
+    // the face that sees the hit from its own eye (the eyes of a stale face and the newest one can be metres apart)
+    face = face_of(hd.xyz - globals.near_eye[face].xyz);
+    let uv = face_uv(normalize(hd.xyz - globals.near_eye[face].xyz + r * RAY_NUDGE), face);
+    return cube_lod(uv, face, lod).rgb;
+}
+
+//@if NEAR
+
+// ENHANCEMENT E49: the environment seen from the shading point `p` along `r`, at mip `lod`. Inside the proxy box (a covered
+// stretch's, `gpu::near_proxy`: walls, floor and ceiling) the ray is cut by the box and the face is read toward the hit from the
+// eye that face was drawn from (the faces are drawn a few a frame as the car moves), so the tunnel's walls, ceiling and lamp
+// rows stand where they are and slide over the body as it drives (a parallax-corrected, box-projected lookup); `globals.near.z`
+// (the box's weight at the eye, ramped over a portal's 6 m) blends it into the plain direction, and a point outside the box (a
+// car farther along) reads the plain direction. `own` (the player's car) reads layers 6..11, the faces with the near cars.
+fn near_env(p: vec3<f32>, r: vec3<f32>, lod: f32, own: bool) -> vec3<f32> {
+    return near_env4(p, r, lod, own).rgb;
+}
+
+
 // ENHANCEMENT E49: `near_env` with the faces' alpha — NEAR-REFL2: the share of drawn geometry (not sky) in the lobe, the mask of
 // `gpu/refl.rs` `near_mask` filtered with the colour (`coat.wgsl`)
 fn near_env4(p: vec3<f32>, r: vec3<f32>, lod: f32, own: bool) -> vec4<f32> {
@@ -1673,12 +1713,7 @@ fn near_env4(p: vec3<f32>, r: vec3<f32>, lod: f32, own: bool) -> vec4<f32> {
     if own && globals.near.y > 0.5 {
         layer = face + i32(NEAR_OWN_LAYER);
     }
-    let l0 = floor(lod);
-    let a = textureSampleLevel(t_refl, s_proj, uv, layer, l0);
-    if lod - l0 < MIN_LOD_STEP {
-        return a;
-    }
-    return mix(a, textureSampleLevel(t_refl, s_proj, uv, layer, l0 + 1.0), lod - l0);
+    return cube_lod(uv, layer, lod);
 }
 //@endif
 
@@ -1720,6 +1755,22 @@ const COAT_ENV_MAX: f32 = 64.0;
 // whose centre stands for "how covered is the sky over the car" (alpha 0.45, a wide cone). APPROXIMATION: both by eye.
 const NEAR_OVER_LOD: f32 = 1.0;
 const NEAR_OVER_UP_MIP: i32 = 4;
+// ENHANCEMENT E49 (G3, ISS9-SMUDGE): the strength of the reflected geometry's layer on the player's car: the clear coat's own
+// reflectance at this `n.v`, E8's coat exactly (`shade_coat`'s `fc`: F0 0.04 through the split-sum fit at E8's lobe, glass at its own
+// lobe, times E8's strength `globals.refl.x`), so weak facing the eye and strong on grazing slopes. Not the `carcmn.fsh` texel's alpha
+// (the retail maps' is ~0 but for their light spots, a repack's a flat ~0.29), so the look is the same with either file. 0 on a
+// material outside the coat's classes (the coat does not lie there either).
+fn near_geo_k(nv: f32) -> f32 {
+    if object.refl.x < REFL_PAINT - 0.5 || object.refl.x > REFL_GLASS + 0.5 {
+        return 0.0;
+    }
+    var alpha_g = globals.refl.w;
+    if object.refl.x > REFL_GLASS - 0.5 {
+        alpha_g = COAT_GLASS_ALPHA;
+    }
+    let ab = env_brdf(sqrt(alpha_g), max(nv, COAT_MIN_NV));
+    return clamp((COAT_F0 * ab.x + ab.y) * globals.refl.x, 0.0, 1.0);
+}
 // ENHANCEMENT E49 (NEAR-REFL4): the painted sky's hue, the unit opponent-colour vector (r - (g + b) / 2, sqrt(3) / 2 (g - b)) of
 // `SPC2`'s alpha-weighted mean 55/68/77 (`carcmn.fsh`, measured in NEAR-REFL3): (-17.5, -7.79) / 19.16, 204 degrees
 const NEAR_SPC_HUE: vec2<f32> = vec2<f32>(-0.9135, -0.4069);
@@ -1942,7 +1993,8 @@ fn shade_coat(in: VsOut, layered: bool, n: vec3<f32>, tex: vec4<f32>, dwx: vec3<
         let down = smoothstep(0.0, COAT_OCC_N_END, n.y) * 0.5 + smoothstep(COAT_OCC_R.x, COAT_OCC_R.y, r.y) * COAT_OCC_R_SHARE;
         let occ = 1.0 - clamp(down, 0.0, COAT_OCC_MAX);
         //@if !NEAR
-        let env = min(refl_sample_lod(r, coat_lod(alpha_g)), vec3<f32>(COAT_ENV_MAX)) * horizon * occ;
+        // ENHANCEMENT E8 (REFL-SLOWCUBE): the player's own coat (`refl.w`) through the faces' distances
+        let env = min(refl_env_depth(in.world, r, coat_lod(alpha_g), object.refl.w > 0.5), vec3<f32>(COAT_ENV_MAX)) * horizon * occ;
         //@endif
         //@if NEAR
         // ENHANCEMENT E49: from the shading point (the box-projected lookup), the player's own car from the faces with the near cars
@@ -2290,6 +2342,11 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
     // `globals.ambient.z` is `[0x6115CC]+0x190`, set in the rear-view mirror's view: the layer
     // binds no texture there and skips its pass (0x445578 → 0x4455AE)
     var env_over = vec4<f32>(0.0);
+    //@if NEAR
+    // ENHANCEMENT E49 (G3): the reflected geometry's own layer over the player's paint, laid after the specular one: rgb the live colour, a its
+    // strength
+    var near_geo = vec4<f32>(0.0);
+    //@endif
     if object.env_mix.x > 0.0 && globals.ambient.z < 0.5 {
         // `R3DSpecularTextureLayer` 0x445520 (the layer class code 0x8100): the normal goes into
         // eye space through a matrix whose translation rows are zeroed (0x4456E6…0x445714), and
@@ -2298,7 +2355,7 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
         // ([0x5B38D8] / [0x5B38E0]), which this port takes exactly — the coordinates are
         // `u = x·r·0.5 + 0.5` and `v = y·r·0.5 + 0.5` (0x4457C5…0x445828, [0x5B23F0] = 0.5).
         // The texture is `SPC2` / `SPC3` of `carcmn.fsh` in a race, `FE  ` / `FESH` in the front end
-        // (`SPC1` / `FEDU` are not in the file), loaded with no state block of its own (0x44D2E9
+        // (`SPC1` / `FEDU` for a strength under 0.05; the retail file has all six at 64 x 64, a repacked one only four), loaded with no state block of its own (0x44D2E9
         // pushes 0, so 0x44D550 leaves it), so it keeps the texture constructor's default 0x5379D0
         // — `LINEAR`, mip filter `NONE` (0x535BC0 → 0x5379D0, `thrash.md` §7) — except the address
         // modes, which the binder 0x440940 sets to 1, `WRAP` (0x537A70(1)): `s_env` at level 0.
@@ -2310,26 +2367,39 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
         //@if NEAR
         // ENHANCEMENT E49 (NEAR-REFL2): on the player's own car (`refl.w`) the sphere map's sky gives way to what the live faces
         // see where that is not sky: the cube along the reflected view vector (box-projected, the faces with the near cars) at a
-        // soft mip, its geometry share `a` (the faces' mask: 1 track / objects / cars, 0 sky) the weight. The texel's alpha (the
-        // layer's strength) and the `x light` below stay the original's; where the faces see sky the overlay is the original's
+        // soft mip, its geometry share `a` (the faces' mask: 1 track / objects / cars, 0 sky) the weight (G3 below: as a layer of its
+        // own, at the coat's reflectance). The `x light` below stays the original's; where the faces see sky the overlay is the original's
         // exactly. Rays below the horizon (lower panels, which see the road) take the share of the sky that is covered over the
         // car instead (the up face's coarsest mip): in the open they keep the original's sky, under a roof they show the road.
-        if globals.near.x > 0.0 && object.refl.w > 0.5 && env_over.a > 0.0 {
-            let rv = reflect(normalize(in.world - globals.cam_pos.xyz), n);
+        //
+        // ISS9-SMUDGE (G3): the geometry share is a layer of its own, not the texel's. The retail `carcmn.fsh` (both discs:
+        // six 64 x 64 maps, `SPC2` a light-grey studio map whose alpha is ~0 except a few bright light spots, up to 0.93) and a
+        // repacked one (256 x 256 cloudy skies, alpha a flat ~0.29) give the texel's alpha very different meanings; laid at the
+        // texel's alpha, the reflected roadside showed only inside the retail map's light spots and at their full strength, so a
+        // white glint on the rear wings became a dark rock blotch. Now the texel keeps only its sky share, `a (1 - cover)` (what
+        // the faces see in front of the map's sky or light hides it), and the geometry is laid over it at the clear coat's own
+        // reflectance, `cover x near_geo_k(n.v)` (weak facing the eye, strong on grazing slopes), the same with either file and also
+        // where the texel fails its alpha test.
+        if globals.near.x > 0.0 && object.refl.w > 0.5 {
+            let vd = normalize(in.world - globals.cam_pos.xyz);
+            let rv = reflect(vd, n);
             let seen = near_env4(in.world, rv, NEAR_OVER_LOD, true);
             let up = textureSampleLevel(t_refl, s_proj, vec2<f32>(0.5, 0.5), select(NEAR_UP_FACE, NEAR_UP_FACE + i32(NEAR_OWN_LAYER), globals.near.y > 0.5), f32(NEAR_OVER_UP_MIP)).a;
             let cover = clamp(mix(up, seen.a, smoothstep(-0.25, 0.0, rv.y)), 0.0, 1.0);
             let live = clamp(seen.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-            if globals.near.x > NEAR_SKY_NIGHT - 0.5 && globals.near.x < NEAR_SKY_NIGHT + 0.5 {
+            near_geo = vec4<f32>(live, cover * near_geo_k(clamp(-dot(vd, n), 0.0, 1.0)));
+            if env_over.a <= 0.0 {
+                // no sky part (the texel failed its alpha test): the geometry alone
+            } else if globals.near.x > NEAR_SKY_NIGHT - 0.5 && globals.near.x < NEAR_SKY_NIGHT + 0.5 {
                 // NEAR-REFL3: on a night track (`Scene::near_sky` = `NearSky::Night`) the sphere map's day sky (`SPC2` / `SPC3` are the same
-                // cloudy day sky on every track, `carcmn.fsh` from `gamedata\carmodel\`, 0x4437BB…0x4437CC / 0x441AB2…0x441AEF) is
+                // maps on every track, a studio light map in the retail file, a cloudy day sky in a repacked one, `carcmn.fsh` from `gamedata\carmodel\`, 0x4437BB…0x4437CC / 0x441AB2…0x441AEF) is
                 // wrong in the sky parts too: they show the faces' own sky (the sky pass is in them) as well. Its colour is the
                 // live one; its strength is the texel's alpha scaled by how bright the live sky is against the painted texel
                 // (`lum(live) / lum(spc)`, at most 1): a black night sky lays no veil over the paint (it reflects nothing), a lit
-                // window, a lamp or the glowing sky of an industrial night as strongly as the original's sky. Geometry
-                // (`cover`) keeps NEAR-REFL2's full strength. APPROXIMATION: the luminance ratio as the strength (by eye).
+                // window, a lamp or the glowing sky of an industrial night as strongly as the original's sky. The geometry
+                // (`cover`) is G3's own layer (`near_geo`). APPROXIMATION: the luminance ratio as the strength (by eye).
                 let s = clamp(dot(live, LUMA) / max(dot(env_over.rgb, LUMA), NEAR_MIN_LUM), 0.0, 1.0);
-                env_over = vec4<f32>(live, env_over.a * mix(s, 1.0, cover));
+                env_over = vec4<f32>(live, env_over.a * s * (1.0 - cover));
             } else if globals.near.x > NEAR_SKY_HUE - 0.5 {
                 // NEAR-REFL4: on a day / dusk track (`Scene::near_sky` = `NearSky::Hue`) the sky parts take the faces' own sky's
                 // hue where it departs from the painted sky's: the opponent-colour hue of the live texel against the map's
@@ -2338,8 +2408,8 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
                 // blue / grey-blue / grey day skies (forest, canyon, autobahn) keep the original's overlay, a pink / orange /
                 // peach / lavender dusk tints it. The colour is the live chroma `live / lum(live)` at the texel's own
                 // luminance and the texel's alpha stays the strength: the paint is veiled exactly as much as by the original's
-                // sky, never brighter (the sun disc, white in the faces, has no hue and gives the texel). Geometry (`cover`)
-                // keeps NEAR-REFL2's rule. APPROXIMATION: the 20..45 degree fade, the 0.05..0.15 saturation gate and the
+                // sky, never brighter (the sun disc, white in the faces, has no hue and gives the texel). The geometry (`cover`)
+                // is G3's own layer. APPROXIMATION: the 20..45 degree fade, the 0.05..0.15 saturation gate and the
                 // 0.004..0.02 luminance fade (by eye).
                 let k = LUMA;
                 let ll = dot(live, k);
@@ -2348,13 +2418,14 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
                 let w = (1.0 - smoothstep(NEAR_HUE_COS.x, NEAR_HUE_COS.y, along)) * smoothstep(NEAR_SAT_GATE.x, NEAR_SAT_GATE.y, length(oc) / max(ll, NEAR_MIN_LUM))
                     * smoothstep(NEAR_MIN_LUM, NEAR_LUM_FADE_END, ll);
                 let hue = clamp(live * (dot(env_over.rgb, k) / max(ll, NEAR_MIN_LUM)), vec3<f32>(0.0), vec3<f32>(1.0));
-                env_over = vec4<f32>(mix(mix(env_over.rgb, hue, w), live, cover), env_over.a);
+                env_over = vec4<f32>(mix(env_over.rgb, hue, w), env_over.a * (1.0 - cover));
             } else {
-                env_over = vec4<f32>(mix(env_over.rgb, live, cover), env_over.a);
+                env_over = vec4<f32>(env_over.rgb, env_over.a * (1.0 - cover));
             }
             // TEST GLUE (`NFS_NEAR_DEBUG=5`): the overlay alone, red the weight, green the ray's own geometry share, blue the up face's
             if globals.near.w > NEAR_DEBUG_OVERLAY - 0.5 {
                 env_over = vec4<f32>(cover, seen.a, up, 1.0);
+                near_geo = vec4<f32>(0.0);
             }
         }
         //@endif
@@ -2376,6 +2447,16 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
     } else {
         lit = mix(lit, env_over.rgb * light, env_over.a);
     }
+    //@if NEAR
+    if near_geo.a > 0.0 {
+        if layered {
+            lit = lit * (1.0 - near_geo.a) + near_geo.rgb * light * near_geo.a;
+            cov = cov * (1.0 - near_geo.a) + near_geo.a;
+        } else {
+            lit = mix(lit, near_geo.rgb * light, near_geo.a);
+        }
+    }
+    //@endif
     // `R3DSkyMapTextureLayer`, pass 2 (option mask 2 on `CarExtEnv` / `CarExtEnvNS`, mask 0 on
     // `CarWindow`): the same three-op pass as the specular one — the `Rs` block `{1, 2, 0, 1, 0,
     // −1}` (`rmthpasses`: key 0x52730006), the layer and the draw — so the section map × the light

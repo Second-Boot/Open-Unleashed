@@ -427,6 +427,14 @@ impl MusicPlayer {
         self.front_end = on;
     }
 
+    /// What the CD player's counter reads, 0x4AD6F0 and 0x4ADBCB…0x4ADBE6: `None` when `[+4]` is 0
+    /// (no song chosen: `MusicStop` leaves `+0xC` at −1), else `Some(remaining ms)` — `+0xA0`, out[2] of
+    /// the status call 0x566910 over the playing stream (0 until a stream is open). The elapsed time
+    /// `+0x9C` is not read by the counter: its second view is `length - remaining`.
+    pub fn counter_remaining_ms(&self) -> Option<i32> {
+        self.cur_set.then(|| self.current.as_ref().map_or(0, |m| m.src.clock_ms().1))
+    }
+
     pub fn now_playing(&self) -> Option<&str> {
         self.current.as_ref().map(|m| m.title.as_str())
     }
@@ -942,6 +950,7 @@ impl Music {
         let stream = SchlStream::parse(&bytes)?;
         let (rate, channels) = (stream.header.sample_rate, stream.header.channels);
         let src = StreamSource::new(rate, channels);
+        src.set_total_frames(stream.header.sample_count.unwrap_or(0) as u64);
         let voice = out.play_stream(src.clone(), volume);
         let title = entry.name.clone();
         let feeder = src.clone();
@@ -1004,6 +1013,24 @@ mod tests {
             fade_ms: 0,
             shuffle_on: false,
         }
+    }
+
+    #[test]
+    fn the_counter_reads_the_status_calls_remaining_and_nothing_without_a_song() {
+        // 0x566910: out[1] = played * 1000 / rate, out[2] = (total - played) * 1000 / rate; their sum is
+        // the stream's length (live: +0x9C 101308 + +0xA0 46934 = 148242 for Activator, 32000 Hz)
+        let total = 148243 * 32;
+        assert_eq!(crate::mixer::stream_clock_ms(0, total, 32000), (0, 148243));
+        let (e, r) = crate::mixer::stream_clock_ms(101308 * 32, total, 32000);
+        assert_eq!((e, r), (101308, 46935));
+        assert_eq!(crate::mixer::stream_clock_ms(total + 5, total, 32000).1, 0);
+        // 0x4AD6F0 `[+4] == 0` (no song chosen, MusicStop sets +0xC to -1): no remaining at all
+        let m = bare(vec![0], vec![0]);
+        assert_eq!(m.counter_remaining_ms(), None);
+        // a song chosen but no stream open yet: remaining 0 (the last `+0xA0` written)
+        let mut m = bare(vec![0], vec![0]);
+        m.cur_set = true;
+        assert_eq!(m.counter_remaining_ms(), Some(0));
     }
 
     #[test]

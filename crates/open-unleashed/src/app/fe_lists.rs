@@ -32,12 +32,15 @@ impl App {
     /// `dealership.lay`'s `показ`/`carcompare` buttons (`callback=SHOWCASE.DEALERCAR`) and
     /// `QuickRace.lay`/`knockout.lay`/`quickknockout.lay`'s (`callback=CARCOMPARE.MERGEDCAR`) —
     /// are the *same two* the port already tracks as `self.fe.compare_dealer` (`:17585`); the
-    /// registration table at `0x50C257…` (walked with `RE/tools/fn.py`/a raw capstone scan, since
-    /// `SHOWCASE.DEALERCAR` turned out to be a per-screen vtable-slot-54 thunk at **0x50E5C0**, not
-    /// the flat `0x50DB20` this doc comment used to cite — that address is really registered under
-    /// the name `SHOWCASE.GENERICCAR`, and `CARCOMPARE.MERGEDCAR` is **0x50DC40**, not `0x50DCC0`
-    /// — `0x50DCC0` is `CHEATALLCARS`) confirms these are the only two names any shipped `.lay`
-    /// invokes. So `Showcase.Text`'s own car is the same one `self.fe.compare_dealer` already
+    /// registration table at `0x50C257…` (each block pushes the name, inserts it with 0x50E000 and
+    /// stores the handler into the returned slot: `SHOWCASE.DEALERCAR` 0x50C2AC → **0x50DB20**,
+    /// which hands `DealerCar.Car`'s record (accessor slot 36) to 0x508B70 and the accessor to
+    /// 0x50E6A0; `CARCOMPARE.MERGEDCAR` 0x50C49B → **0x50DCC0**, `zMergedList.Car` to 0x50E6A0
+    /// only — corrected 2026-12-04, the 2026-09-29 reading paired each name with the handler
+    /// stored before it) confirms these are the only two names any shipped `.lay` invokes. The
+    /// five `SHOWCASE.*` handlers 0x50DA30…0x50DBA2 are 0x508B70's only callers, so a car's `.loc`
+    /// and showcase pack are read for the dealership's car alone: no shipped screen reaches them
+    /// for a garage (mod) car. So `Showcase.Text`'s own car is the same one `self.fe.compare_dealer` already
     /// picks, and the fix is to read it through the same routing `compare_cars`/`CarCompare1`
     /// already implements, not `zMergedList.Car` unconditionally.
     pub(crate) fn showcase_text(&self, index: usize) -> Option<String> {
@@ -154,14 +157,14 @@ impl App {
     /// The garage's selected car and its catalogue record — what every `OwnedCar.*` accessor reads.
     pub(crate) fn garage_car(&self) -> Option<(&nfs_formats::fedata::CarCatalogEntry, &nfs_game::career::OwnedCar)> {
         let c = self.career.as_ref()?;
-        let o = c.career.garage.get(c.car_sel.min(c.career.garage.len().saturating_sub(1)))?;
-        Some((c.tables.car(o.car_id)?, o))
+        let o = c.career.garage.get(garage_sel(c))?;
+        Some((o.record(&c.tables)?, o))
     }
 
     /// The garage car `OwnedCars.Car` stands on (0x4F5A20), for the screens that edit it.
     pub(crate) fn garage_car_mut(&mut self) -> Option<&mut nfs_game::career::OwnedCar> {
         let c = self.career.as_mut()?;
-        let sel = c.car_sel.min(c.career.garage.len().saturating_sub(1));
+        let sel = garage_sel(c);
         c.career.garage.get_mut(sel)
     }
 
@@ -169,6 +172,8 @@ impl App {
     /// dealer offers this year (`Career::dealer_lists`), then 0x4F0F50's exchange sort — for each
     /// `i`, every later `j` that 0x4F1D40 puts first swaps with it — on era `+0x1B0`, then class
     /// `+0x1AC`, then first year `+0x1F8`, each ascending. Outside a career, `None`.
+    /// No model test (the original's append 0x4F4281 has none, and the dealer never offers the `+0x204 == 2`
+    /// bonus cars, the only records a shipped data set lacks the model of — PORT-DEVIATION D68).
     pub(crate) fn dealer_cars(&self) -> Option<Vec<&nfs_formats::fedata::CarCatalogEntry>> {
         let c = self.career.as_ref()?;
         let mut v: Vec<&nfs_formats::fedata::CarCatalogEntry> = c.tables.catalog.iter().filter(|e| c.career.dealer_lists(e)).collect();
@@ -194,7 +199,7 @@ impl App {
     /// row `i` as `begin[i] + 6` (0x4F5C5F) — the FE car object's `+4` record plus its `+2` name.
     fn garage_cars(&self) -> Vec<(usize, &nfs_formats::fedata::CarCatalogEntry)> {
         let Some(c) = self.career.as_ref() else { return Vec::new() };
-        self.owned_list().into_iter().filter_map(|i| Some((i, c.tables.car(c.career.garage.get(i)?.car_id)?))).collect()
+        self.owned_list().into_iter().filter_map(|i| Some((i, c.career.garage.get(i)?.record(&c.tables)?))).collect()
     }
 
     /// `OwnedCars.Car`'s list — **0x501AD0**'s `[0x691DFC]` (`Career::owned_list`): the garage,
@@ -257,7 +262,9 @@ impl App {
         let mut at = None;
         let mut prev: Option<(u32, u32)> = None;
         for (n, (i, e)) in cars.iter().enumerate() {
-            let swatch = c.career.garage.get(*i).map_or([0, 0, 0, 0], |o| owned_swatch(o, e));
+            let swatch = c.career.garage.get(*i).map_or([0, 0, 0, 0], |o| {
+                colour_rgba(o.custom[0].or_else(|| e.paint_sets.get(o.paint_set as usize).map(|p| p.packed[0])).unwrap_or(0))
+            });
             if *i == select {
                 at = Some(rows.len());
             }
@@ -267,20 +274,28 @@ impl App {
         at
     }
 
-    /// The used-car lot's drop-down rows. `UsedCar.Car` is an `FEOwnedCarAccessor` like the
-    /// garage's (registered at 0x4F221D), so its rows go through the same painter 0x4F5D10: the
-    /// year and the full name, the era and class headings, the exterior swatch. `(SHORT)` only
-    /// names the combo's caption, so every row reading the family ("356") was the port's.
-    pub(crate) fn market_rows(&self) -> Option<(Vec<ListRow>, Option<usize>)> {
+    /// The used-car lot's drop-down rows (ISS15-USEDCARS) — `UsedCar.Car` is the **same class** as
+    /// `OwnedCars.Car`: both are built by 0x4F5A60, which writes the vtable **0x5B7868** (0x4F5A9F;
+    /// `OwnedCars.Car` at 0x4F1EC9, `UsedCar.Car` at 0x4F222D — they differ only in the list thunk,
+    /// 0x501AC0 / 0x4F9010, the empty-list string 0x32 / 0x33 and the base's flag), so the drop-down
+    /// draws through the same slot 15 **0x4F5CD0** → slot 43 painter **0x4F5D10** (tail 1, 0x4F5CD4)
+    /// with the same row heights (slot 26 0x4F60F0): era / class headings, the exterior swatch
+    /// (`FECar+0x674`, the market car's paint set `k`, `career.md` §10.5a), the year and the name, as
+    /// [`App::garage_rows`] draws the garage. The port listed the family alone (`(SHORT)`, the
+    /// caption's form), so a 1950s lot read "356" on every row.
+    pub(crate) fn used_rows(&self) -> Option<(Vec<ListRow>, Option<usize>)> {
         let c = self.career.as_ref()?;
-        let cars: Vec<_> = self
-            .used_cars()
-            .into_iter()
-            .filter_map(|o| c.tables.car(o.car_id).map(|e| (e, owned_swatch(o, e))))
-            .collect();
-        let rows = owned_rows(&cars, true, &|id| self.fe.strings.get(id).unwrap_or_default().to_string());
-        let at = self.fe.usedcar_sel.min(rows.len().saturating_sub(1));
-        Some((rows, Some(at)))
+        let cars: Vec<(&nfs_game::career::OwnedCar, &nfs_formats::fedata::CarCatalogEntry)> =
+            self.used_cars().into_iter().filter_map(|o| Some((o, o.record(&c.tables)?))).collect();
+        let mut rows = Vec::new();
+        let mut prev: Option<(u32, u32)> = None;
+        for (n, (o, e)) in cars.iter().enumerate() {
+            let swatch = colour_rgba(o.custom[0].or_else(|| e.paint_sets.get(o.paint_set as usize).map(|p| p.packed[0])).unwrap_or(0));
+            let last = n + 1 == cars.len();
+            rows.push(self.car_list_row(e, &mut prev, CarRowKind::Owned { swatch }, !last, last));
+        }
+        let cur = self.fe.usedcar_sel.min(rows.len().saturating_sub(1));
+        Some((rows, Some(cur)))
     }
 
     /// A catalogue's drop-down rows — `FEGenericCarAccessor` (`GenericCar.Car`, `GenericCar2.Car`,
@@ -310,48 +325,24 @@ impl App {
     /// (the 3-byte copy at 0x4F5FAA…0x4F5FC4 / 0x4F3754…0x4F377A) — and the name from its fifth
     /// (`+4`, 0x4F6022 / 0x4F37DD). The `(SHORT)` modifier plays no part: it is the caption's.
     fn car_list_row(&self, e: &nfs_formats::fedata::CarCatalogEntry, prev: &mut Option<(u32, u32)>, kind: CarRowKind, rule_joins: bool, rule_tail: bool) -> ListRow {
-        car_row(e, prev, kind, rule_joins, rule_tail, &|id| self.fe.strings.get(id).unwrap_or_default().to_string())
+        let key = (e.era_string_id, e.class_string_id);
+        let s = |id: u32| self.fe.strings.get(id).unwrap_or_default().to_string();
+        let headings = match *prev {
+            Some(p) if p.0 == key.0 && p.1 == key.1 => vec![],
+            Some(p) if p.0 == key.0 => vec![s(key.1)],
+            _ => vec![s(key.0), s(key.1)],
+        };
+        *prev = Some(key);
+        ListRow::Car(Box::new(CarRow {
+            kind,
+            banner: None,
+            headings,
+            year: e.display_name.chars().take(3).collect(),
+            name: e.display_name.chars().skip(4).collect(),
+            rule_joins,
+            rule_tail,
+        }))
     }
-}
-
-/// One car's row of either painter (`App::car_list_row`), with the front end's strings passed in.
-fn car_row(e: &nfs_formats::fedata::CarCatalogEntry, prev: &mut Option<(u32, u32)>, kind: CarRowKind, rule_joins: bool, rule_tail: bool, strings: &dyn Fn(u32) -> String) -> ListRow {
-    let key = (e.era_string_id, e.class_string_id);
-    let headings = match *prev {
-        Some(p) if p.0 == key.0 && p.1 == key.1 => vec![],
-        Some(p) if p.0 == key.0 => vec![strings(key.1)],
-        _ => vec![strings(key.0), strings(key.1)],
-    };
-    *prev = Some(key);
-    ListRow::Car(Box::new(CarRow {
-        kind,
-        banner: None,
-        headings,
-        year: e.display_name.chars().take(3).collect(),
-        name: e.display_name.chars().skip(4).collect(),
-        rule_joins,
-        rule_tail,
-    }))
-}
-
-/// The rows an `FEOwnedCarAccessor` paints (0x4F5D10) for `cars` in list order: the column rule
-/// joins the next row on every row but the last (0x4F6049…0x4F6070), and runs on past the last
-/// when `tail` is set.
-fn owned_rows(cars: &[(&nfs_formats::fedata::CarCatalogEntry, [u8; 4])], tail: bool, strings: &dyn Fn(u32) -> String) -> Vec<ListRow> {
-    let mut prev = None;
-    cars.iter()
-        .enumerate()
-        .map(|(n, (e, swatch))| {
-            let last = n + 1 == cars.len();
-            car_row(e, &mut prev, CarRowKind::Owned { swatch: *swatch }, !last, last && tail, strings)
-        })
-        .collect()
-}
-
-/// An owned car's swatch, `FECar+0x674` (0x4F5F57): its saved custom colour, else colour 0 of
-/// its paint set.
-fn owned_swatch(o: &nfs_game::career::OwnedCar, e: &nfs_formats::fedata::CarCatalogEntry) -> [u8; 4] {
-    colour_rgba(o.custom[0].or_else(|| e.paint_sets.get(o.paint_set as usize).map(|p| p.packed[0])).unwrap_or(0))
 }
 
 /// The dealership's current car, paint set and interior rows (`DealerCar.Car`, `.Colour`,
@@ -480,13 +471,51 @@ fn dealer_flag_admitted(flag: u16, game_type: u8, all_cars: bool) -> bool {
     }
 }
 
+/// The garage index `OwnedCars.Car` stands on (0x4F5A20): the career's selection clamped to the garage, 0 for an empty
+/// one (whose `garage.get` then answers nothing).
+pub(crate) fn garage_sel(c: &CareerUi) -> usize {
+    c.car_sel.min(c.career.garage.len().saturating_sub(1))
+}
+
+/// **The car's model is on disk**: `"<GameData/CarModel/><record+0x7F>.crp"` exists — 0x4F3E40's own
+/// test, `sprintf("%s%s.crp", [0x65B300], record+0x7F)` (format 0x5DA754) then the file probe 0x59DC30, at
+/// 0x4F40D1…0x4F40FA (career arm) and 0x4F41B7…0x4F41E6 (every other arm). The original lets a record
+/// into the opponent candidates `[0x6919F0]` (and, outside the career, `GenericCar2.Car`'s `[0x6919F4]`)
+/// only when it passes, and **0x4F4450** — "the car is in `[0x6919F0]`" — is what `PLAYGAME` (0x4D5730)
+/// tests the picked car with at 0x4D5808 before a quick race / knockout starts: a car without its model
+/// raises **825** ("You selected the %s. You will need to download this car to Race.", 0x4D5828) and the
+/// race does not start. The sim is not tested: a missing `.sim` falls back to `default.sim` (0x49C7D4).
+pub(crate) fn model_on_disk(model_dir: &std::path::Path, c: &nfs_formats::fedata::CarCatalogEntry) -> bool {
+    nfs_assets::GamePaths::find_file(model_dir, &format!("{}.crp", c.model)).is_some()
+}
+
 /// `GenericCar.Car`'s own list, `[0x6919EC]` — kind-0 records the current `Game.GameType` admits
 /// ([`dealer_flag_admitted`]), 0x4F0F50-sorted. Shared by [`FeCatalogues::set_cars`] and the initial
 /// `FeCatalogues` construction, which needs the filtered/sorted vector before a `FeCatalogues` exists yet (to
 /// resolve `NFS_FE_CAR`'s starting index).
-pub(crate) fn generic_car_list(catalog: &[nfs_formats::fedata::CarCatalogEntry], game_type: u8) -> Vec<nfs_formats::fedata::CarCatalogEntry> {
+///
+/// PORT-DEVIATION D68: a record whose model is not on disk ([`model_on_disk`]) is left out. The original
+/// appends to `[0x6919EC]` before its model test (0x4F418D…0x4F41B3, the test follows at 0x4F41B7) and
+/// lists such a car — on the retail disc the four bonus cars (`+0x204 == 2`: 959, 928 GTS, GT2, GT3, whose
+/// `.crp` EA left for a download) — then refuses the start with 825 (0x4D5808 → 0x4D5864). The port moves
+/// that same 0x4F4450 test into the list. On data that has every model (the repack) the list is unchanged.
+pub(crate) fn generic_car_list(catalog: &[nfs_formats::fedata::CarCatalogEntry], game_type: u8, model_dir: &std::path::Path) -> Vec<nfs_formats::fedata::CarCatalogEntry> {
     let all_cars = nfs_game::config::cfg().nfs_all_cars.is_on();
-    let mut v: Vec<_> = catalog.iter().filter(|c| c.kind == 0 && dealer_flag_admitted(c.dealer_flag_204, game_type, all_cars)).cloned().collect();
+    let mut v: Vec<_> = catalog
+        .iter()
+        .filter(|c| c.kind == 0 && dealer_flag_admitted(c.dealer_flag_204, game_type, all_cars) && model_on_disk(model_dir, c))
+        .cloned()
+        .collect();
+    era_class_year_sort(&mut v, era_class_year_key);
+    v
+}
+
+/// `GenericCar2.Car`'s own list `[0x6919F4]` for the chronicle `year`: kind-0 records released by `year`
+/// (0x4F4126…0x4F4156, `chronicle_year >= record+0x1F8`), 0x4F0F50-sorted. PORT-DEVIATION D68: only those
+/// whose model is on disk ([`model_on_disk`]). The original's career arm appends here past the model test
+/// (0x4F40FA jumps over the `[0x6919F0]` append only), its other arm only after it (0x4F41E6).
+pub(crate) fn generic_car2_list(catalog: &[nfs_formats::fedata::CarCatalogEntry], year: i32, model_dir: &std::path::Path) -> Vec<nfs_formats::fedata::CarCatalogEntry> {
+    let mut v: Vec<_> = catalog.iter().filter(|c| c.kind == 0 && c.year as i32 <= year && model_on_disk(model_dir, c)).cloned().collect();
     era_class_year_sort(&mut v, era_class_year_key);
     v
 }
@@ -633,14 +662,55 @@ mod dealer_flag_tests {
         let Ok(paths) = GamePaths::locate() else { return };
         let Ok(bytes) = std::fs::read(paths.fe_data().join("Data").join("nfs5.car")) else { return };
         let Ok(catalog) = nfs_formats::fedata::parse_car_catalog(&bytes) else { return };
-        let cars = generic_car_list(&catalog, 0);
-        assert_eq!(cars.len(), 15);
+        let dir = paths.car_model_dir();
+        let cars = generic_car_list(&catalog, 0, &dir);
+        // the retail disc lacks the four bonus cars' models (PORT-DEVIATION D68): 11 there
+        let bonus_models = catalog.iter().filter(|c| c.kind == 0 && c.dealer_flag_204 == 2 && super::model_on_disk(&dir, c)).count();
+        assert_eq!(cars.len(), 11 + bonus_models);
         assert_eq!(cars[0].display_name, "'59 356 A 1600 Super Convertible D");
         // the three shipped display-name duplicates (a flag-0/1 racing car and its flag-3 Factory
         // Driver twin) never both show through this arm — at most one of each pair survives
         for name in ["'73 911 Carrera RS 2.7 Coupe", "'97 Boxster", "'00 911 Turbo (996)"] {
             assert!(cars.iter().filter(|c| c.display_name == name).count() <= 1, "{name}");
         }
+    }
+
+    /// PORT-DEVIATION D68: a model directory holding every kind-0 `.crp` but the bonus cars' (the retail
+    /// disc's case) — `GenericCar.Car` and `GenericCar2.Car` lose exactly those four records, and a
+    /// directory with all of them keeps every list as it was. The names are matched ignoring case
+    /// (`GT2` → `gt2.crp` on the repack).
+    #[test]
+    fn a_car_without_its_model_is_not_listed() {
+        let Ok(paths) = GamePaths::locate() else { return };
+        let Ok(bytes) = std::fs::read(paths.fe_data().join("Data").join("nfs5.car")) else { return };
+        let Ok(catalog) = nfs_formats::fedata::parse_car_catalog(&bytes) else { return };
+        let dir = std::env::temp_dir().join(format!("ou-d68-models-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for c in catalog.iter().filter(|c| c.kind == 0) {
+            std::fs::write(dir.join(format!("{}.crp", c.model.to_ascii_lowercase())), b"").unwrap();
+        }
+        let full = generic_car_list(&catalog, 0, &dir);
+        let full2 = super::generic_car2_list(&catalog, 2100, &dir);
+        assert_eq!(full.len(), 15);
+        assert_eq!(full2.len(), 87);
+        for c in catalog.iter().filter(|c| c.kind == 0 && c.dealer_flag_204 == 2) {
+            std::fs::remove_file(dir.join(format!("{}.crp", c.model.to_ascii_lowercase()))).unwrap();
+        }
+        let cut = generic_car_list(&catalog, 0, &dir);
+        let cut2 = super::generic_car2_list(&catalog, 2100, &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let names = |v: &[nfs_formats::fedata::CarCatalogEntry]| v.iter().map(|c| c.display_name.clone()).collect::<Vec<_>>();
+        let keep = |v: &[nfs_formats::fedata::CarCatalogEntry]| v.iter().filter(|c| c.dealer_flag_204 != 2).map(|c| c.display_name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&cut), keep(&full), "the bonus cars leave, the order of the rest stays");
+        assert_eq!(cut.len(), 11);
+        // the same records; 0x4F0F50's exchange sort is not stable, so a shorter input may order the
+        // equal-key ones differently, as the original's own sort after its filter does
+        let (mut a, mut b) = (names(&cut2), keep(&full2));
+        a.sort();
+        b.sort();
+        assert_eq!(a, b);
+        assert_eq!(cut2.len(), 83);
     }
 }
 
@@ -667,53 +737,5 @@ mod dealer_sel_tests {
         d.paint = 1;
         d.slot11(0, 0);
         assert_eq!((d.car, d.paint), (0, 1), "already on row 0: nothing moves");
-    }
-}
-
-#[cfg(test)]
-mod owned_row_tests {
-    use super::{owned_rows, ListRow};
-    use nfs_formats::fedata::{parse_car_catalog, CarCatalogEntry, CAR_RECORD_SIZE};
-
-    fn car(name: &str, family: &str, era: u32, class: u32) -> CarCatalogEntry {
-        let mut e = parse_car_catalog(&[0u8; CAR_RECORD_SIZE]).unwrap().remove(0);
-        e.display_name = name.to_string();
-        e.family = family.to_string();
-        e.era_string_id = era;
-        e.class_string_id = class;
-        e
-    }
-
-    fn strings(id: u32) -> String {
-        format!("s{id}")
-    }
-
-    /// The used-car lot lists three cars, two of them 356s: each row carries its own year and
-    /// name, never the family, with the headings only where the era or class changes.
-    #[test]
-    fn each_row_names_its_own_car() {
-        let a = car("'56 356 A 1600 Coupé", "356", 521, 501);
-        let b = car("'56 356 A 1600 Cabriolet", "356", 521, 501);
-        let c = car("'65 911 2.0 Coupé", "911", 522, 502);
-        let cars = [(&a, [1, 2, 3, 255]), (&b, [0, 0, 0, 0]), (&c, [9, 9, 9, 255])];
-        let rows: Vec<_> = owned_rows(&cars, true, &strings)
-            .into_iter()
-            .map(|r| match r {
-                ListRow::Car(c) => *c,
-                other => panic!("not a car row: {other:?}"),
-            })
-            .collect();
-        let names: Vec<_> = rows.iter().map(|r| (r.year.as_str(), r.name.as_str())).collect();
-        assert_eq!(names, [("'56", "356 A 1600 Coupé"), ("'56", "356 A 1600 Cabriolet"), ("'65", "911 2.0 Coupé")]);
-        assert_eq!(rows[0].headings, ["s521", "s501"]);
-        assert!(rows[1].headings.is_empty());
-        assert_eq!(rows[2].headings, ["s522", "s502"]);
-        assert_eq!(rows.iter().map(|r| (r.rule_joins, r.rule_tail)).collect::<Vec<_>>(), [(true, false), (true, false), (false, true)]);
-        assert!(matches!(rows[0].kind, nfs_game::layout::CarRowKind::Owned { swatch: [1, 2, 3, 255] }));
-    }
-
-    #[test]
-    fn an_empty_lot_has_no_rows() {
-        assert!(owned_rows(&[], true, &strings).is_empty());
     }
 }

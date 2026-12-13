@@ -740,6 +740,9 @@ pub struct CopCar {
     pub requested_dir: f32,
     pub lateral: f32,
     pub lateral_target: f32,
+    /// `car+0x538`, the body's half extent across the road (`0x417680`, [`crate::lanes::road_half_span`]), written by
+    /// 0x417800 on even ticks and by the placement (0x407802)
+    pub half_span: f32,
     /// `car+0xEC0` signed along the route
     pub speed: f32,
     pub target_speed: f32,
@@ -907,6 +910,7 @@ impl CopCar {
             requested_dir: 1.0,
             lateral: 0.0,
             lateral_target: 0.0,
+            half_span: half_extents.x,
             speed: 0.0,
             target_speed: 0.0,
             position: Vec3::ZERO,
@@ -1003,12 +1007,12 @@ impl CopCar {
         LaneCar {
             slice: self.slice,
             lane: lane_of(sl, self.lateral),
-            lane_mask: lane_span(sl, self.lateral, self.half_extents.x),
+            lane_mask: lane_span(sl, self.lateral, self.half_span),
             speed: self.speed,
             speed_est: self.speed_estimate(),
             half_len: self.half_extents.z,
             lateral: self.lateral,
-            half_span: self.half_extents.x,
+            half_span: self.half_span,
             is_human: false,
             is_racer: false,
         }
@@ -1097,17 +1101,30 @@ impl ChaseTracker {
 
     /// `0x4036F0` — one step (0x40CD79, the head of `0x40CD70`).
     pub fn step(&mut self, table: &SliceTable, cop: &CopCar, tgt: &ChaseTarget) {
-        let k = self.k;
-        self.gap += (track_distance(table, tgt.slice, cop.slice) - self.gap) * k;
-        // `gap · [0x5B2420] (1/6)`, `fistp` (round to nearest), then 0x4817D0 along the race
-        let n = (self.gap * (1.0 / 6.0)).round_ties_even() as i32;
+        // Each filter is one register chain `(raw − x)·k + x` and one `fstp` (0x403707…0x403718, 0x403772…0x40379E,
+        // 0x4037AC…0x4037C0, 0x4037E5…0x4037F4).
+        let d = f64::from;
+        let k = d(self.k);
+        let gap = (d(track_distance(table, tgt.slice, cop.slice)) - d(self.gap)) * k + d(self.gap);
+        self.gap = gap as f32;
+        // `gap · [0x5B2420]` (the `f32` 1/6) on the unrounded gap (`fst`, 0x403718), stored, `fistp` (round to nearest), then
+        // 0x4817D0 along the race
+        let n = ((gap * d(nfs_physics::x87::ONE_SIXTH_F32)) as f32).round_ties_even() as i32;
         self.slice = table.add(cop.slice, n);
-        self.rel += ((tgt.position - cop.position) - self.rel) * k;
+        // 0x40375A / 0x40376D: `target − cop`, then `− rel` (0x532330, `f32` each)
+        let dr = (tgt.position - cop.position) - self.rel;
+        self.rel = Vec3::new(
+            (d(dr.x) * k + d(self.rel.x)) as f32,
+            (d(dr.y) * k + d(self.rel.y)) as f32,
+            (d(dr.z) * k + d(self.rel.z)) as f32,
+        );
         self.point = cop.position + self.rel;
-        self.lat_diff += ((tgt.lateral - cop.lateral) - self.lat_diff) * k;
-        self.lateral = cop.lateral + self.lat_diff;
+        // 0x4037AC…0x4037D2: `lat_diff` stored with `fst`, the register copy `+ cop+0xED0` stored as the lateral
+        let ld = ((d(tgt.lateral) - d(cop.lateral)) - d(self.lat_diff)) * k + d(self.lat_diff);
+        self.lat_diff = ld as f32;
+        self.lateral = (ld + d(cop.lateral)) as f32;
         self.lane = lane_of(&table.slices[self.slice.min(table.slices.len() - 1)], self.lateral);
-        self.speed += (tgt.speed - self.speed) * k;
+        self.speed = ((d(tgt.speed) - d(self.speed)) * k + d(self.speed)) as f32;
     }
 }
 
@@ -1230,7 +1247,9 @@ impl Police {
             let c = &mut self.cars[i];
             c.sync_body_in();
             let held = std::mem::replace(&mut c.body.game_tick, tick);
-            c.body.place_at_slice(grid, &c.specs, table.frame(slice, true), off, false, false);
+            c.body.place_at_slice(grid, &c.specs, table.frame(slice, false), off, false, false);
+            // `Car_reset`'s wheel clear after its placement (0x410B29…0x410C21)
+            c.body.clear_wheels();
             c.body.game_tick = held;
             c.sync_body_out();
         }
@@ -1254,7 +1273,7 @@ impl Police {
             let slot = (self.slot_base + i) as f32;
             let c = &mut self.cars[i];
             c.sync_body_in();
-            c.body.place_at_slice_from(g, &c.specs, s1.centre, nfs_physics::vehicle::SliceFrame { centre: s0.centre, forward: s1.forward.normalize_or_zero(), raw: [s0.lateral, s0.up, s0.forward], end: Some((table, 0)) }, Vec3::new(0.0, slot * 10.0, 0.0), nfs_physics::vehicle::PlaceFlags { opponent: false, flip: false, in_world: false });
+            c.body.place_at_slice_from(g, &c.specs, s1.centre, nfs_physics::vehicle::SliceFrame { centre: s0.centre, forward: s1.forward, raw: [s0.lateral, s0.up, s0.forward], end: Some((table, 0)) }, Vec3::new(0.0, slot * 10.0, 0.0), nfs_physics::vehicle::PlaceFlags { opponent: false, flip: false, in_world: false });
             c.sync_body_out();
         }
         // (the table's entry only scales the draw: `1 + (rand16 * table[n]) >> 16`)
@@ -1659,7 +1678,7 @@ impl Police {
         let sl = &table.slices[s];
         c.slice = s;
         c.sync_body_in();
-        c.body.place_at_slice(grid, &c.specs, table.frame(s, true), Vec3::ZERO, false, c.requested_dir < 0.0);
+        c.body.place_at_slice(grid, &c.specs, table.frame(s, false), Vec3::ZERO, false, c.requested_dir < 0.0);
         c.sync_body_out();
         c.frame = [sl.lateral, sl.up, sl.forward];
         c.body.point_rows = None;
@@ -2229,11 +2248,14 @@ impl Police {
         {
             let c = &self.cars[i];
             let rows = c.orientation;
+            // each push `M[i].y · c + force` is one register chain, one `fstp`; the gate's `vL.x` is `car+0xD58`, the dot
+            // 0x408F20 stored
+            let push = |f: f32, y: f32, c: f32| (f64::from(y) * f64::from(c) + f64::from(f)) as f32;
             if aidrive::brake_light(c.brake_light, cmd.braking, n_ticks as u8) < 0x40 {
-                cmd.forward += -4.9 * rows.row(2).y;
+                cmd.forward = push(cmd.forward, rows.row(2).y, -4.9);
             }
-            if st.velocity.dot(rows.row(0)).abs() > 1.0 || rows.row(1).y < 0.833 {
-                cmd.lateral += -19.6 * rows.row(0).y;
+            if nfs_physics::x87::dot_x87(st.velocity, rows.row(0)).abs() > 1.0 || rows.row(1).y < 0.833 {
+                cmd.lateral = push(cmd.lateral, rows.row(0).y, -19.6);
             }
         }
         {
@@ -2250,7 +2272,8 @@ impl Police {
         // the controller's `car+0xD4C…` (lateral, 0, forward; 0x40A18F / 0x40A1B9) and 0x40A1D0's
         // `car+0xD40…` = that force in the world (0x40A236 / 0x40A27B; `car+0xD70…` is 0)
         c.accel_local = Vec3::new(cmd.lateral, 0.0, cmd.forward);
-        c.accel_world = c.orientation.row(0) * cmd.lateral + c.orientation.row(2) * cmd.forward;
+        // (0x40A20F…0x40A258: three dots 0x532910 of `car+0xD4C` with the transposed rows, one `fstp` each)
+        c.accel_world = nfs_physics::x87::dot_cols_x87(c.accel_local, c.orientation);
         // 0x408750 at the end of every driving tick (0x4086E6), read to the instruction
         // (0x408750…0x408800): `car+0x344` (`vel.z`) above 115 (`[0x5B25FC]`), or `car+0x33C`
         // (`vel.x`) above 115, or the speed estimate `car+0x35C` above 115 with `car+0x7E == 0`
@@ -2546,8 +2569,7 @@ impl Police {
                 && t % 2 == 0
                 && c.frame != [Vec3::ZERO; 3]
             {
-                c.lateral = (c.position - table.slices[c.slice].centre).dot(c.frame[0]);
-                c.speed = c.velocity.dot(c.frame[2]);
+                (c.lateral, c.speed, c.half_span) = crate::lanes::road_frame_refresh(&c.frame, table.slices[c.slice].centre, c.position, c.velocity, c.orientation, c.half_extents);
             }
             c.position += c.velocity * dt;
             // 0x49B7A0 moves the four contacts `wheel+0x40` by the same `vel/64` as the body
@@ -2628,11 +2650,13 @@ impl Police {
                     *w = nfs_physics::vehicle::Wheel::default();
                 }
                 c.sync_body_in();
-                c.body.place_at_slice(g, &c.specs, table.frame(slice.min(table.slices.len() - 1), true), Vec3::new(lateral, 1.0, 0.0), false, dir < 0.0);
+                c.body.place_at_slice(g, &c.specs, table.frame(slice.min(table.slices.len() - 1), false), Vec3::new(lateral, 1.0, 0.0), false, dir < 0.0);
                 c.sync_body_out();
                 c.frame = [sl.lateral, sl.up, sl.forward];
                 c.lateral = (c.position - sl.centre).dot(sl.lateral.normalize_or_zero());
                 c.lateral_target = c.lateral;
+                // 0x407802: `car+0x538 = 0x417680(car)` against the placed rows and the frame block
+                c.half_span = crate::lanes::road_half_span(c.frame[0], c.orientation, c.half_extents);
             }
             None => {
                 c.position = sl.centre + sl.lateral.normalize_or_zero() * lateral + Vec3::Y * (c.rest_height() / up.y.max(0.1));

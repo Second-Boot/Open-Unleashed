@@ -1,18 +1,17 @@
 //! `.mad` — EA's MAD video (`RE/notes/mad.md`).
 //!
-//! An intra-only MPEG-1-style DCT codec: the MPEG-1 default intra quantiser matrix, the MPEG-1
-//! zig-zag scan (transposed), an AAN inverse transform, and EA's own variable-length code tables.
-//! Everything here is transcribed from `nfs5.exe`; nothing is invented.
+//! An MPEG-1-style DCT codec: the MPEG-1 default intra quantiser matrix, the MPEG-1 zig-zag scan
+//! (transposed), MPEG-1's DCT coefficient codes (ISO/IEC 11172-2 Table B.14) with EA's own escape,
+//! and an AAN inverse transform. The decoder is read from `nfs5.exe`; nothing is invented.
 //!
-//! The VLC tables are 222 sixteen-byte records in the executable's `.rdata` and are **not** copied
-//! into this repository — [`MadTables::from_exe`] reads them out of the player's own `nfs5.exe`,
-//! the same installation every other asset comes from.
+//! Its tables are all the standard's: [`MadTables::standard`] builds them from the standard's own
+//! definitions, so no movie needs the executable. [`MadTables::from_exe`] reads the original's
+//! copies, and a test checks the two are byte-equal.
 //!
 //! **State.** The container and the intra (`MADk`) decoder are confirmed against the original's own
 //! data: `chunks` walks every shipped `.mad` exactly to its last byte, and every keyframe's
-//! bitstream is consumed to **exactly** its payload length — `examples/madcheck.rs` checks that.
-//! The inter (`MADm`) path, which needs the mode mask, the motion vectors and a reference frame, is
-//! not written yet.
+//! bitstream is consumed to its payload length — `examples/madcheck.rs` checks that. The inter
+//! (`MADm`) path is decoded too (`RE/notes/mad.md` §9, §10).
 
 use crate::error::FormatError;
 use crate::bytes::{get_u16, read_i16, read_i32, read_u32};
@@ -139,11 +138,67 @@ impl MadHeader {
 }
 
 // -------------------------------------------------------------------------------------------
-// the tables the executable carries
+// the tables
 // -------------------------------------------------------------------------------------------
 
-/// Where each table the decoder needs lives in the **patched** `nfs5.exe` this project reads
-/// (Verok 1.0.6 of EA v3.5). See `RE/notes/mad.md` §3 and §5.
+/// **ISO/IEC 11172-2 Table B.14**, the MPEG-1 DCT coefficient VLC, as the standard prints it:
+/// `(run, level, code, length)`, the code **without** its trailing sign bit `s` and the length not
+/// counting it. Only the 111 run / level codes: the table's end-of-block (`10`), escape (`0000 01`)
+/// and first-coefficient `1s` rows are not records here — the decoder recognises the first two by
+/// hand ([`MadTables::standard`]) and codes the DC separately, so every `run 0, level 1` is the
+/// table's other form, `11s`.
+///
+/// These are exactly the 222 records of the original's two arrays (0x5BDF90, 0x5BE570), one per
+/// code and sign: `madtables_standard_match_the_image` checks it against `nfs5.exe`.
+#[rustfmt::skip]
+const B14: [(u8, u8, u16, u8); 111] = [
+    (0, 1, 0b11, 2), (1, 1, 0b011, 3), (0, 2, 0b0100, 4), (2, 1, 0b0101, 4),
+    (0, 3, 0b00101, 5), (3, 1, 0b00111, 5), (4, 1, 0b00110, 5), (1, 2, 0b000110, 6),
+    (5, 1, 0b000111, 6), (6, 1, 0b000101, 6), (7, 1, 0b000100, 6), (0, 4, 0b0000110, 7),
+    (2, 2, 0b0000100, 7), (8, 1, 0b0000111, 7), (9, 1, 0b0000101, 7), (0, 5, 0b00100110, 8),
+    (0, 6, 0b00100001, 8), (1, 3, 0b00100101, 8), (3, 2, 0b00100100, 8), (10, 1, 0b00100111, 8),
+    (11, 1, 0b00100011, 8), (12, 1, 0b00100010, 8), (13, 1, 0b00100000, 8), (0, 7, 0b0000001010, 10),
+    (1, 4, 0b0000001100, 10), (2, 3, 0b0000001011, 10), (4, 2, 0b0000001111, 10), (5, 2, 0b0000001001, 10),
+    (14, 1, 0b0000001110, 10), (15, 1, 0b0000001101, 10), (16, 1, 0b0000001000, 10), (0, 8, 0b000000011101, 12),
+    (0, 9, 0b000000011000, 12), (0, 10, 0b000000010011, 12), (0, 11, 0b000000010000, 12), (1, 5, 0b000000011011, 12),
+    (2, 4, 0b000000010100, 12), (3, 3, 0b000000011100, 12), (4, 3, 0b000000010010, 12), (6, 2, 0b000000011110, 12),
+    (7, 2, 0b000000010101, 12), (8, 2, 0b000000010001, 12), (17, 1, 0b000000011111, 12), (18, 1, 0b000000011010, 12),
+    (19, 1, 0b000000011001, 12), (20, 1, 0b000000010111, 12), (21, 1, 0b000000010110, 12), (0, 12, 0b0000000011010, 13),
+    (0, 13, 0b0000000011001, 13), (0, 14, 0b0000000011000, 13), (0, 15, 0b0000000010111, 13), (1, 6, 0b0000000010110, 13),
+    (1, 7, 0b0000000010101, 13), (2, 5, 0b0000000010100, 13), (3, 4, 0b0000000010011, 13), (5, 3, 0b0000000010010, 13),
+    (9, 2, 0b0000000010001, 13), (10, 2, 0b0000000010000, 13), (22, 1, 0b0000000011111, 13), (23, 1, 0b0000000011110, 13),
+    (24, 1, 0b0000000011101, 13), (25, 1, 0b0000000011100, 13), (26, 1, 0b0000000011011, 13), (0, 16, 0b00000000011111, 14),
+    (0, 17, 0b00000000011110, 14), (0, 18, 0b00000000011101, 14), (0, 19, 0b00000000011100, 14), (0, 20, 0b00000000011011, 14),
+    (0, 21, 0b00000000011010, 14), (0, 22, 0b00000000011001, 14), (0, 23, 0b00000000011000, 14), (0, 24, 0b00000000010111, 14),
+    (0, 25, 0b00000000010110, 14), (0, 26, 0b00000000010101, 14), (0, 27, 0b00000000010100, 14), (0, 28, 0b00000000010011, 14),
+    (0, 29, 0b00000000010010, 14), (0, 30, 0b00000000010001, 14), (0, 31, 0b00000000010000, 14), (0, 32, 0b000000000011000, 15),
+    (0, 33, 0b000000000010111, 15), (0, 34, 0b000000000010110, 15), (0, 35, 0b000000000010101, 15), (0, 36, 0b000000000010100, 15),
+    (0, 37, 0b000000000010011, 15), (0, 38, 0b000000000010010, 15), (0, 39, 0b000000000010001, 15), (0, 40, 0b000000000010000, 15),
+    (1, 8, 0b000000000011111, 15), (1, 9, 0b000000000011110, 15), (1, 10, 0b000000000011101, 15), (1, 11, 0b000000000011100, 15),
+    (1, 12, 0b000000000011011, 15), (1, 13, 0b000000000011010, 15), (1, 14, 0b000000000011001, 15), (1, 15, 0b0000000000010011, 16),
+    (1, 16, 0b0000000000010010, 16), (1, 17, 0b0000000000010001, 16), (1, 18, 0b0000000000010000, 16), (6, 3, 0b0000000000010100, 16),
+    (11, 2, 0b0000000000011010, 16), (12, 2, 0b0000000000011001, 16), (13, 2, 0b0000000000011000, 16), (14, 2, 0b0000000000010111, 16),
+    (15, 2, 0b0000000000010110, 16), (16, 2, 0b0000000000010101, 16), (27, 1, 0b0000000000011111, 16), (28, 1, 0b0000000000011110, 16),
+    (29, 1, 0b0000000000011101, 16), (30, 1, 0b0000000000011100, 16), (31, 1, 0b0000000000011011, 16),
+];
+
+/// The MPEG-1 default intra quantiser matrix (ISO/IEC 11172-2, §2.4.3.2 `intra_quantizer_matrix`),
+/// row-major as the standard prints it — the form the original keeps at 0x5BED70.
+#[rustfmt::skip]
+const MPEG1_INTRA: [i32; 64] = [
+     8, 16, 19, 22, 26, 27, 29, 34,
+    16, 16, 22, 24, 27, 29, 34, 37,
+    19, 22, 26, 27, 29, 34, 34, 38,
+    22, 22, 26, 27, 29, 34, 37, 40,
+    22, 26, 27, 29, 32, 35, 40, 48,
+    26, 27, 29, 32, 35, 40, 48, 58,
+    26, 27, 29, 34, 38, 46, 56, 69,
+    27, 29, 35, 38, 46, 56, 69, 83,
+];
+
+/// Where each table lives in the **patched** `nfs5.exe` this project reads (Verok 1.0.6 of EA
+/// v3.5). Only [`MadTables::from_exe`] reads them — the cross-check of [`MadTables::standard`]
+/// and the tools. See `RE/notes/mad.md` §3 and §5.
 mod va {
     /// the MPEG-1 default intra quantiser matrix, row-major (`0x56CAA4`, `0x56CABC`)
     pub const QUANT: u32 = 0x5B_ED70;
@@ -159,8 +214,7 @@ mod va {
     pub const VLC_B_END: u32 = 0x5B_ED70;
 }
 
-/// A minimal PE virtual-address → file-offset map, so the tables can be read out of the player's
-/// own executable rather than transcribed into this repository.
+/// A minimal PE virtual-address → file-offset map, for [`MadTables::from_exe`].
 pub struct PeImage<'a> {
     data: &'a [u8],
     /// `(virtual address, virtual size, file offset)` per section
@@ -210,6 +264,11 @@ impl<'a> PeImage<'a> {
 }
 
 /// One record of a VLC array: `{i32 bits, i32 code, i32 0, i32 index}` (`RE/notes/mad.md` §5).
+///
+/// It is one B.14 code with its sign bit: `code` = `run << 10 | (±level & 0x3FF)`, and `index` the
+/// codeword (sign included) left-aligned in sixteen bits. A code of up to 13 bits is a record of the
+/// first array with `bits` its length; a longer one — all of them start `0000 0000` — is a record of
+/// the second, with those eight zeros dropped from both `index` and `bits`.
 #[derive(Debug, Clone, Copy)]
 struct VlcRecord {
     bits: i32,
@@ -266,7 +325,56 @@ impl MadTables {
         self.flat[tbl::MOTION + idx as usize]
     }
 
-    /// Read them out of the player's own `nfs5.exe`.
+    /// The tables, built from the MPEG-1 standard's own definitions — what the decoder uses. No
+    /// data from the executable: B.14 for the codes, the default intra matrix, the zig-zag and the
+    /// AAN scale factors, put through the same builder 0x56CB00 runs. Byte-equal to what
+    /// [`Self::from_exe`] reads out of `nfs5.exe` (`madtables_standard_match_the_image`).
+    pub fn standard() -> Self {
+        // B.14's codes as the original's two record arrays (see [`VlcRecord`]): each code twice,
+        // `s` = 0 for +level and 1 for −level
+        let mut a = Vec::with_capacity(94);
+        let mut b = Vec::with_capacity(128);
+        for &(run, level, code, len) in &B14 {
+            for s in 0..2i32 {
+                let bits = len as i32 + 1;
+                let word = ((code as i32) << 1) | s;
+                let lv = if s == 0 { level as i32 } else { -(level as i32) };
+                let code = ((run as i32) << 10) | (lv & 0x3FF);
+                if bits <= 13 {
+                    a.push(VlcRecord { bits, code, index: (word << (16 - bits)) & 0xFFFF });
+                } else {
+                    b.push(VlcRecord { bits: bits - 8, code, index: (word << (24 - bits)) & 0xFFFF });
+                }
+            }
+        }
+
+        // the AAN prescale (0x5E283C): 2^13 / (s(u)·s(v)) with s(0) = 1, s(k) = √2·cos(kπ/16),
+        // rounded to nearest. Every entry lies at least 0.04 from a half, so no libm's last bit can
+        // move one.
+        let s = |k: usize| if k == 0 { 1.0 } else { std::f64::consts::SQRT_2 * (k as f64 * std::f64::consts::PI / 16.0).cos() };
+        let mut prescale = [0i32; 64];
+        for (i, p) in prescale.iter_mut().enumerate() {
+            *p = (8192.0 / (s(i / 8) * s(i % 8))).round() as i32;
+        }
+
+        // ISO/IEC 11172-2's zig-zag scanning order, transposed as the original keeps it (0x5E2940,
+        // `RE/notes/mad.md` §7): anti-diagonal d (row + col) runs down-left when odd, up-right when
+        // even, and position (row, col) is stored as element col·8 + row
+        let mut scan = [0usize; 64];
+        let mut k = 0;
+        for d in 0..15usize {
+            let (lo, hi) = (d.saturating_sub(7), d.min(7));
+            for t in 0..=hi - lo {
+                let row = if d % 2 == 1 { lo + t } else { hi - t };
+                scan[k] = (d - row) * 8 + row;
+                k += 1;
+            }
+        }
+
+        Self { flat: Self::expand(&a, &b), quant: MPEG1_INTRA, prescale, scan }
+    }
+
+    /// Read them out of a `nfs5.exe` instead — the cross-check of [`Self::standard`] and the tools.
     pub fn from_exe(exe: &[u8]) -> Result<Self, FormatError> {
         let what = "nfs5.exe";
         let pe = PeImage::parse(exe)?;
@@ -277,7 +385,7 @@ impl MadTables {
         let scan_v = pe.i32s(va::SCAN, 64).ok_or_else(|| miss(va::SCAN))?;
         // the one sanity check that the addresses still point at what the note says they do: the
         // matrix starts with the MPEG-1 default intra matrix's first row
-        if quant_v[..8] != [8, 16, 19, 22, 26, 27, 29, 34] {
+        if quant_v[..8] != MPEG1_INTRA[..8] {
             return Err(FormatError::UnexpectedValue {
                 what,
                 offset: va::QUANT as usize,
@@ -301,11 +409,18 @@ impl MadTables {
         };
         let a = read(va::VLC_A, va::VLC_A_END)?;
         let b = read(va::VLC_B, va::VLC_B_END)?;
+        Ok(Self { flat: Self::expand(&a, &b), quant, prescale, scan })
+    }
 
+    /// **0x56CB00**: the escape markers, the two record arrays expanded into the lookup tables, and
+    /// the motion-vector table written by hand.
+    fn expand(a: &[VlcRecord], b: &[VlcRecord]) -> Vec<u32> {
         let mut flat = vec![0u32; tbl::LEN];
 
         // the escape markers, written before the records are expanded (0x56CB37 … 0x56CB77): their
-        // length fields 0x0F, 0x1F, 0x2F and 0x3F are longer than any real code
+        // length fields 0x0F, 0x1F, 0x2F and 0x3F are longer than any real code. In B.14's terms the
+        // nine-bit prefixes 0000 0000 0 and 0000 0000 1 / 0000 001 / 0000 0001 lead to the long
+        // codes, 0000 01 is the escape and 10 the end of block (0x593260, `RE/notes/mad.md` §7).
         flat[0] = 0x0F;
         flat[1..8].fill(0x1F);
         flat[8..16].fill(0x2F);
@@ -329,7 +444,7 @@ impl MadTables {
         };
 
         // array A → the 9-bit primary, or the second-level table for the long codes
-        for r in &a {
+        for r in a {
             if r.index & 0xFC00 != 0 {
                 fill(&mut flat, tbl::PRIMARY.saturating_add((r.index >> 7) as usize), 9i32.wrapping_sub(r.bits), pack(r.code, r.bits));
             } else {
@@ -340,7 +455,7 @@ impl MadTables {
         }
         // array B → the two escape tables; the record's length counts the prefix, which the entry
         // does not (0x56CC2E subtracts 9, 0x56CC62 subtracts 6)
-        for r in &b {
+        for r in b {
             let total = r.bits.wrapping_add(8);
             if r.index & 0x8000 != 0 {
                 fill(&mut flat, tbl::ESCAPE_B.saturating_add((r.index >> 10) as usize), 0xEi32.wrapping_sub(total), pack(r.code, total.wrapping_sub(6)));
@@ -349,64 +464,25 @@ impl MadTables {
             }
         }
 
-        // the motion-vector table, written by hand at 0x56CC91 and 0x56CCAB
+        // the motion-vector table, written by hand at 0x56CC91 and 0x56CCAB: `0` → 0, `10xxxx` →
+        // +1 … +16, `11xxxx` → −16 … −1
         flat[tbl::MOTION..tbl::MOTION + 32].fill(1);
         for i in 0..16u32 {
             flat[tbl::MOTION + 32 + i as usize] = 0xFC00_0000u32.wrapping_add(i * 0x40_0000).wrapping_add(0x440_0000) | 6;
             flat[tbl::MOTION + 48 + i as usize] = 0xFC00_0000u32.wrapping_add(i * 0x40_0000) | 6;
         }
-
-        Ok(Self { flat, quant, prescale, scan })
+        flat
     }
 
-    /// The name of the small table file a self-contained app bundle carries instead of the whole
-    /// executable (`packaging/make_app.sh --with-data`, written by the `extract_mad_tables` example).
-    pub const FILE: &'static str = "madtables.bin";
-    const MAGIC: &'static [u8; 8] = b"NFSMADT1";
-
-    /// These tables as the [`Self::FILE`] blob: the magic, then `flat`, `quant`, `prescale` and
-    /// `scan` as little-endian dwords. Only derived data — what [`Self::from_exe`] built — so a
-    /// bundle can drop `nfs5.exe`.
+    /// All four tables as little-endian dwords (`flat`, `quant`, `prescale`, `scan`), for comparing
+    /// two sets byte for byte.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(8 + 4 * (tbl::LEN + 3 * 64));
-        out.extend_from_slice(Self::MAGIC);
+        let mut out = Vec::with_capacity(4 * (tbl::LEN + 3 * 64));
         out.extend(self.flat.iter().flat_map(|v| v.to_le_bytes()));
         out.extend(self.quant.iter().flat_map(|v| v.to_le_bytes()));
         out.extend(self.prescale.iter().flat_map(|v| v.to_le_bytes()));
         out.extend(self.scan.iter().flat_map(|v| (*v as u32).to_le_bytes()));
         out
-    }
-
-    /// The inverse of [`Self::to_bytes`].
-    pub fn from_bytes(d: &[u8]) -> Result<Self, FormatError> {
-        let what = Self::FILE;
-        let need = 8 + 4 * (tbl::LEN + 3 * 64);
-        if d.len() != need {
-            return Err(FormatError::Truncated { what, offset: 0, needed: need });
-        }
-        if &d[..8] != Self::MAGIC {
-            return Err(FormatError::UnknownMagic { what, offset: 0, expected: Self::MAGIC.to_vec(), found: d[..8].to_vec() });
-        }
-        let mut words = d[8..].chunks_exact(4).map(|c| read_u32(c, 0));
-        let flat: Vec<u32> = words.by_ref().take(tbl::LEN).collect();
-        let mut quant = [0i32; 64];
-        let mut prescale = [0i32; 64];
-        let mut scan = [0usize; 64];
-        quant.iter_mut().for_each(|q| *q = words.next().unwrap_or(0) as i32);
-        prescale.iter_mut().for_each(|p| *p = words.next().unwrap_or(0) as i32);
-        scan.iter_mut().for_each(|s| *s = words.next().unwrap_or(0) as usize);
-        Ok(Self { flat, quant, prescale, scan })
-    }
-
-    /// The tables for the game at `root`: [`Self::FILE`] when a bundle carries it, otherwise read
-    /// out of the installation's own `nfs5.exe`.
-    pub fn load(root: &std::path::Path) -> Result<Self, FormatError> {
-        if let Ok(d) = std::fs::read(root.join(Self::FILE)) {
-            return Self::from_bytes(&d);
-        }
-        let exe = std::fs::read(root.join("nfs5.exe"))
-            .map_err(|_| FormatError::Truncated { what: "nfs5.exe", offset: 0, needed: 1 })?;
-        Self::from_exe(&exe)
     }
 }
 
