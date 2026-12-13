@@ -778,8 +778,9 @@ impl App {
                     // left half, `pos=175`) stands at x = −2.4 while type 3 (`usedcardamage`'s
                     // box on the right, `pos=288`) stands at +2.4. *(Until 2026-10-18 the table had
                     // types 1 and 2 swapped and the port negated x to compensate, which put type 3
-                    // on the left, under the damage panel; type 3's widget `ID_Used3DCar` is hidden by 0x4F71E2…0x4F726D
-                    // and 0x4F7384 in every state, so nothing shipped draws it.)*
+                    // on the left, under the damage panel.)* Type 3's widget `ID_Used3DCar` is hidden by
+                    // 0x4F71E2…0x4F726D and 0x4F7384 in every state, but its car is drawn all the same: slot
+                    // 25 (0x4C0A90) queues it with no hidden test (`draws_when_hidden`).
                     let position_type = widget.map_or(0, |w| w.position_type);
                     let m = Mat4::from_rotation_translation(boxed_car_rotation(self.fe.ms, position_type), Vec3::new(p[0], p[1], p[2]));
                     // **The widget lights its own car**, not the room: `FECar3DControl` slot 25
