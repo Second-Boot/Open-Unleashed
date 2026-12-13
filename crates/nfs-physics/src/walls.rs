@@ -220,13 +220,24 @@ impl WallSet {
                 // equal-key `best`).
                 let key = (w.y_mid - (p0.y + p1.y) * 0.5).abs();
                 if best.as_ref().map(|b| key < b.0).unwrap_or(true) {
-                    let n = Vec2::new(-d.y, d.x).normalize_or_zero();
+                    // 0x495442…0x4954E9: `(−d.z, 0, d.x)` of the 3-D edge `0x532330`, normalised by 0x5328D0 (the reciprocal in the
+                    // register) unless all three are zero
+                    let n3 = crate::x87::normalize_x87(glam::Vec3::new(-d.y, 0.0, d.x));
+                    let n = Vec2::new(n3.x, n3.z);
                     // 0x489F10 projects onto the edge's infinite **line** — `t = (p − e0)·d /
                     // d·d` with no clamp (0x489F43…0x489F84) — so near a joint the push stays
                     // perpendicular to the wall. The port clamped `t` to the segment until
                     // 2026-09-26, which there turned the push along the wall and let a car
                     // scraping it at speed work through the wall line (monaco5, skidpad)
-                    let proj = w.a + d * ((b - w.a).dot(d) / d.length_squared());
+                    // (0x489F15…0x489F84: `dx = e1.x − e0.x` stays in the register, `dz` is stored (`fst`) and used rounded in
+                    // the dot and the result, unrounded in `dx² + dz²`; `t = ((p.z − e0.z)·dz' + (p.x − e0.x)·dx) / (dz² + dx²)`
+                    // stored; `q.x = dx·t' + e0.x`, `q.z = dz'·t' + e0.z`, one rounding each)
+                    let wd = crate::x87::wide;
+                    let dx = wd(w.b.x) - wd(w.a.x);
+                    let dz = wd(w.b.y) - wd(w.a.y);
+                    let dz_f = wd(dz as f32);
+                    let t = wd((((wd(b.y) - wd(w.a.y)) * dz_f + (wd(b.x) - wd(w.a.x)) * dx) / (dz * dz + dx * dx)) as f32);
+                    let proj = Vec2::new((dx * t + wd(w.a.x)) as f32, (dz_f * t + wd(w.a.y)) as f32);
                     best = Some((key, n, proj, w.class));
                 }
             }

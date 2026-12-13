@@ -19,7 +19,8 @@ use super::*;
 /// How far outside the view volume (m) a reader may sample the map (a particle's centre off the screen, see the module doc).
 pub(super) const VIEW_SLACK: f32 = 30.0;
 /// How many of a cascade's texels round a receiver its lookup may read: the normal offset (up to 2.2), the corners' 1 and the
-/// bilinear compare's footprint, with room for the moon's / the focus kernel (not culled anyway).
+/// bilinear compare's footprint, with room for the moon's disc (ENHANCEMENT E50: `MOON_SOFT` texels round the point, culled since
+/// E50-PERF) and the focus kernel (not culled).
 pub(super) const TAP_TEXELS: f32 = 8.0;
 /// Room round a measured car (m) beyond its body's reach and its outer ring: the ring's height and the tap spacing.
 const CAR_SLACK: f32 = carsun::RING_HEIGHT + 2.0 * carsun::TAP_SPACING + 1.0;

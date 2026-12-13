@@ -186,7 +186,8 @@ impl Hud {
             let (x, y) = (cell.0, frame.1 - 16.0);
             let w = (self.text_width(tip, FONT_SMALL) + 8.0).trunc();
             out.push(self.quad(aspect, x, y, w, 14.0, [1.0, 1.0, 1.0, 0x40 as f32 / 255.0]));
-            self.text(out, aspect, tip, (x + 4.0, ((14.0 - EXT_SMALL) * 0.5 + y).trunc()), FONT_SMALL, [0.0, 0.0, 0.0, 1.0]);
+            let ty = self.top_in(tip, FONT_SMALL, ((14.0 - EXT_SMALL) * 0.5 + y).trunc(), (y, y + 14.0));
+            self.text(out, aspect, tip, (x + 4.0, ty), FONT_SMALL, [0.0, 0.0, 0.0, 1.0]);
         }
     }
 
@@ -379,11 +380,15 @@ impl Hud {
         color: [f32; 4],
     ) {
         self.tray(out, aspect, x, y, w, h);
-        self.tray_rule(out, aspect, x, y, w, (h / 2.0).trunc());
+        let mid = (h / 2.0).trunc();
+        self.tray_rule(out, aspect, x, y, w, mid);
         let th = FONT_MAIN;
         let vw = self.text_width(value, th);
-        self.text(out, aspect, value, (x + w - 5.0 - vw, y + 2.0), th, color);
-        self.text(out, aspect, label, (x + 5.0, y + h - 2.0 - EXT_MAIN), th, HUD_GREY);
+        // ENHANCEMENT E53 (alignment): the value centred above the rule, the label below it
+        let vy = self.top_in(value, th, y + 2.0, (y, y + mid));
+        self.text(out, aspect, value, (x + w - 5.0 - vw, vy), th, color);
+        let ly = self.top_in(label, th, y + h - 2.0 - EXT_MAIN, (y + mid + 1.0, y + h));
+        self.text(out, aspect, label, (x + 5.0, ly), th, HUD_GREY);
     }
 
     /// `HWrongWay` (layout 0x437360, draw 0x436FCB…0x437345): FE 18159 with its top-left at
@@ -475,7 +480,10 @@ impl Hud {
             s.uv_max = [0.75, 0.5];
         }
         let colour = self.damage_title(over_limit);
-        self.text(out, aspect, labels[2], (tx + 5.0, ty + th - 2.0 - EXT_MAIN), FONT_MAIN, colour);
+        // ENHANCEMENT E53 (alignment): the title centred under the rule
+        let rule = ty + th - 2.0 - EXT_MAIN - 1.0;
+        let ly = self.top_in(labels[2], FONT_MAIN, ty + th - 2.0 - EXT_MAIN, (rule + 1.0, ty + th));
+        self.text(out, aspect, labels[2], (tx + 5.0, ly), FONT_MAIN, colour);
     }
 
     /// `HTextDamage` (ctor 0x42F900, positions 0x430870, draw 0x430150) — `DAMAGEDISPLAY` 2 "bar graph"
@@ -536,7 +544,9 @@ impl Hud {
             }
         }
         let colour = self.damage_title(over_limit);
-        self.text(out, aspect, labels[4], (x + 5.0, y + h - 2.0 - EXT_MAIN), th, colour);
+        // ENHANCEMENT E53 (alignment): the title centred under the rule
+        let ly = self.top_in(labels[4], th, y + h - 2.0 - EXT_MAIN, (y + h - 2.0 - EXT_MAIN, y + h));
+        self.text(out, aspect, labels[4], (x + 5.0, ly), th, colour);
     }
 
     /// `HPosition` (ctor 0x42A790, layout 0x42B650, draw 0x42B000): the opponent list. A tray
@@ -576,17 +586,22 @@ impl Hud {
             while !name.is_empty() && self.text_width(&name, FONT_SMALL) > 55.0 {
                 name.pop();
             }
-            self.text(out, aspect, &name, (x + 18.0, ry), FONT_SMALL, HUD_GREY);
+            // ENHANCEMENT E53 (alignment): the row's texts centred on its swatch
+            let sbox = (swatch, swatch + 8.0);
+            self.text(out, aspect, &name, (x + 18.0, self.top_in_row(&name, FONT_SMALL, ry, sbox)), FONT_SMALL, HUD_GREY);
             let link = links.get(k).and_then(|l| l.as_ref());
             if let Some(LinkBadge { dnf: Some(dnf), .. }) = link {
-                // game type 3, state 3 or 1 (0x42B279…0x42B2D0): FE 18191 in the display colour and
-                // `UniversC12b` (`+0x118`, ctor 0x42AC05…0x42AC48: alignment 0), moved to the gap
-                // visual's own position (0x42B29D…0x42B2AA) — the anchor `x + w − 13` the gap
-                // draws right-aligned to, so this one runs **left** from it
-                self.text(out, aspect, dnf, (x + w - 13.0, ry), FONT_MAIN, self.display());
+                // game type 3, state 3 or 1 (0x42B279…0x42B2D0): FE 18191 drawn by `+0x118`, moved to
+                // the gap visual's own position (0x42B29D…0x42B2AA), the anchor `x + w − 13`. `+0x118`
+                // is the visual built at 0x42ABCA…0x42ABFC (stored at 0x42AC07): font 0x420600
+                // `unviers9b`, colour 0x4204F0 (the display colour), alignment `+0x18` = 1 (0x42ABE0)
+                // — right-aligned like the gap, so the text ends at the anchor (0x4312CF…0x43131C:
+                // `x = ftol(x − width)`) inside the tray
+                let dw = self.text_width(dnf, FONT_SMALL);
+                self.text(out, aspect, dnf, ((x + w - 13.0 - dw).trunc(), self.top_in_row(dnf, FONT_SMALL, ry, sbox)), FONT_SMALL, self.display());
             } else {
                 let vw = self.text_width(value, FONT_ITALIC);
-                self.text(out, aspect, value, ((x + w - 13.0 - vw).trunc(), ry), FONT_ITALIC, self.display());
+                self.text(out, aspect, value, ((x + w - 13.0 - vw).trunc(), self.top_in_row(value, FONT_ITALIC, ry, sbox)), FONT_ITALIC, self.display());
             }
             // the link badge (0x42B4D1…0x42B536, game type 3 only): the 5 × 5 `pingmeter` dot tinted
             // 0x5B2D90[0x490140(race index)] on all four corners (0x423D70), at the gap visual's
@@ -602,6 +617,9 @@ impl Hud {
         // `unviers9b`, all three left-aligned on one top; the port had put the count 3 px lower and
         // right-aligned both values on their own widths
         let fy = y + h - (2.0 + EXT_MAIN).trunc();
+        // ENHANCEMENT E53 (alignment): the footer's line (the label and the place together) centred under the rule; the
+        // count keeps its top level with the place's
+        let fy = self.top_in(&format!("{label} {place}/"), FONT_MAIN, fy, (y + 2.0 + rh * rows.len() as f32 + 1.0, y + h));
         self.text(out, aspect, label, (x + 5.0, fy), FONT_MAIN, HUD_GREY);
         // `DERBY [0x657400]` (the Smash Up code) stops after the label: 0x42B5A4…0x42B5AB jumps
         // past the place and the count to the return 0x42B63E
@@ -625,7 +643,9 @@ impl Hud {
         let (w, h) = (59.0, 85.0);
         self.tray(out, aspect, x, y, w, h);
         out.push(self.image(aspect, tex, x + 2.0, y + 2.0, 54.0, 64.0));
-        self.text(out, aspect, label, (x + 5.0, (y + h - 2.0 - EXT_MAIN).trunc()), FONT_MAIN, HUD_GREY);
+        // ENHANCEMENT E53 (alignment): centred between the picture and the tray's bottom
+        let ly = self.top_in(label, FONT_MAIN, (y + h - 2.0 - EXT_MAIN).trunc(), (y + 2.0 + 64.0, y + h));
+        self.text(out, aspect, label, (x + 5.0, ly), FONT_MAIN, HUD_GREY);
     }
 
     /// A dial: the 128 px face centred on `centre` (design pixels) with its needle on top.

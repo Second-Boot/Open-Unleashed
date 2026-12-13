@@ -2,19 +2,37 @@
 
 use crate::*;
 
+/// The original's `MusicStop(1500)`: every song change it makes fades the old song out over 1.5 s (the options screen
+/// 0x511611, the screen's `musicfile` swap 0x4D1DB8, `AudioLoadTrack` 0x4A88A0, the front end's launch 0x4D529A and quit
+/// 0x4D56ED), in ms.
+pub(crate) const MUSIC_STOP_FADE_MS: u32 = 1500;
+
 impl App {
     /// The song names, from the live player in a race and from the files in the front end.
     pub(crate) fn cd_names(&self) -> Vec<String> {
+        self.cd_names_ref().to_vec()
+    }
+
+    /// [`Self::cd_names`] without the copy, for the per-frame readers.
+    fn cd_names_ref(&self) -> &[String] {
         match self.snd.music.as_ref() {
-            Some(m) => m.names.clone(),
-            None => self.snd.music_names.clone(),
+            Some(m) => &m.names,
+            None => &self.snd.music_names,
         }
+    }
+
+    /// The shown title's record of the song table, `(title index clamped to the table, stream index, name)` -
+    /// `CDPlayer.Title`'s own index through 0x4BC240 - without building the table; `None` for an empty one.
+    pub(crate) fn cd_shown(&self) -> Option<(usize, usize, &str)> {
+        let names = self.cd_names_ref();
+        let title = self.fe.cd_title.min(names.iter().filter(|n| cd_is_song(n)).count().checked_sub(1)?);
+        names.iter().enumerate().filter(|(_, n)| cd_is_song(n)).nth(title).map(|(i, n)| (title, i, n.as_str()))
     }
 
     /// The song table `[0x65B628]` (0x4ADE20 with `game*`): each matching stream's index and name,
     /// in stream order.
     pub(crate) fn cd_table(names: &[String]) -> Vec<(usize, String)> {
-        names.iter().enumerate().filter(|(_, n)| nfs_audio::music::pattern_match(n, "game*")).map(|(i, n)| (i, n.clone())).collect()
+        names.iter().enumerate().filter(|(_, n)| cd_is_song(n)).map(|(i, n)| (i, n.clone())).collect()
     }
 
     /// The playlist `[0x65B62C]` as stream indices.
@@ -28,7 +46,7 @@ impl App {
     /// music was chosen the play list read the menu streams, none of them in the `game*` table,
     /// and `cdplayer.lay`'s `ID_PLAYLIST` came up empty.
     pub(crate) fn cd_playlist(&self) -> Vec<usize> {
-        self.snd.audio_settings.playlist.iter().map(|i| *i as usize).collect()
+        self.snd.audio_settings.playlist.clone()
     }
 
     pub(crate) fn set_cd_playlist(&mut self, list: Vec<usize>) {
@@ -79,22 +97,16 @@ impl App {
             }
             // the transport (`audioreal.lay`)
             "PLAYSONG" => {
-                // 0x5120D0: `MusicStop(0)`, then `MusicPlay(0x4BEB40(), eax)` where `eax` is
-                // 0x4BEB40()'s return: 0 (`xor eax, eax`, 0x4beb6d/0x4beb4e) when `[0x65B628]`
-                // (the CD player's own entry list, a different structure from the music globals'
-                // `[0x656AB4]`) is empty or names no entry equal to the sentinel `[0x5D7938]`, else
-                // a found entry's `+8` field. `MusicPlay`'s pattern argument here is the literal 0
-                // pushed at 0x5120e1 (`push eax` after `push 0` is not popped — the earlier `push 0`
-                // for 0x4BEB40's own dummy argument becomes `MusicPlay`'s first argument), so the
-                // pattern is always NULL and mode dispatches to 0x4AE709/0x4AE736 (mode 0's
-                // "no-repeat" pick over `[0x656AB4]`'s candidates as they stand) unless the mode
-                // equals 1 or 2 — which a "no current song" 0 cannot. So with no current song this
-                // is exactly the resume's `MusicPlay(NULL, 0)` (0x4AB222, `play_next`): a fresh pick
-                // from the list **as it stands**, nothing when the candidate pool is exhausted or
-                // the volume is 0 — no `MusicSetPlaylist`, no reset to the saved list.
-                // *(Until this port pass, `None` called `start_race`, which resets the list to the
-                // saved one — recorded 2026-09-27 as a divergence, now matched.)*
-                let name = table.iter().find(|(i, _)| *i as i32 == self.fe.cd_current).map(|(_, n)| n.clone());
+                // 0x5120D0: `MusicStop(0)` (0x5120D7), then `MusicPlay(0x4BEB40(), 0)` (0x5120E7);
+                // 0x4BEB40 answers the song-table record name whose `+0x24` equals the current song
+                // `[0x5D7938]`, NULL when there is none. At run time that is the shown title's name
+                // — the Title setter 0x4BEDC0 made it current when the screen opened (`cd_title_frame`)
+                // — so PLAY restarts the shown title (live original, 2026-12-12, RE/notes/controls.md
+                // CDPlayer; the earlier reading "the pattern is always NULL" was wrong: the 0 pushed
+                // at 0x5120DA is 0x4BEB40's own dummy argument, its result is `MusicPlay`'s pattern).
+                // With no current song (-1) NULL is `MusicPlay(NULL, 0)`, the fresh pick of
+                // `play_next` (nothing when the candidate pool is exhausted).
+                let name = cd_play_name(&table, self.fe.cd_current);
                 self.fe_music(|m, a, draw| {
                     m.stop(a);
                     match &name {
@@ -124,7 +136,7 @@ impl App {
             }
             "CLEARALL" => list.clear(),
             "RESETLIST" => {
-                list = table.iter().filter(|(_, n)| n.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("game"))).map(|(i, _)| *i).collect();
+                list = table.iter().filter(|(_, n)| cd_is_song(n)).map(|(i, _)| *i).collect();
             }
             _ => return false,
         }
@@ -145,12 +157,10 @@ impl App {
     /// `Options` are never the screen.)
     pub(crate) fn cd_set_title(&mut self, index: usize) {
         let table = Self::cd_table(&self.cd_names());
-        let Some((id, name)) = table.get(index.min(table.len().saturating_sub(1))).cloned() else { return };
-        self.fe.cd_title = index.min(table.len() - 1);
-        if id as i32 == self.fe.cd_current {
-            return;
-        }
-        self.fe.cd_current = id as i32;
+        let Some((title, play)) = cd_title_step(&table, index, self.fe.cd_current) else { return };
+        self.fe.cd_title = title;
+        let Some((id, name)) = play else { return };
+        self.fe.cd_current = id;
         // `[[0x65B928]+0xE0]`, the bottom layer's list
         let cd_screen = self.fe_list_is("ID_OPTIONSSCREEN");
         if cd_screen {
@@ -160,6 +170,25 @@ impl App {
             });
         }
         self.bind_lists();
+    }
+
+    /// **0x4BF0F0**, the `CDPlayer.Title` accessor's per-frame update (it runs while the Options
+    /// screen shows the accessor): slot 0x2C with `[0x65B630]` (the index the combo holds, 0x4BF0FE),
+    /// then slot 0x60 (0x4BF10D) - the setter 0x4BEDC0 over the index. When the index's song is not
+    /// the current one `[0x5D7938]` (the screen's constructor set it to -1, 0x511762) the setter makes
+    /// it current and plays it (`MusicStop(0)`, `MusicPlay(name, 0)`), so the shown title starts by
+    /// itself right after the screen opens, no button needed (live original, 2026-12-12: trace
+    /// `MusicStop(0)` ret 0x4BEE5D, `MusicPlay("game13-Activator-Morphadron", 0)` ret 0x4BEE65 one
+    /// frame after the constructor). Equal: nothing.
+    pub(crate) fn cd_title_frame(&mut self) {
+        if self.vehicle.is_some() || !self.fe_list_is("ID_OPTIONSSCREEN") {
+            return;
+        }
+        // the usual frame: the shown title is the current song, nothing to do (no table is built for that)
+        let Some((title, id, _)) = self.cd_shown() else { return };
+        if title != self.fe.cd_title || id as i32 != self.fe.cd_current {
+            self.cd_set_title(self.fe.cd_title);
+        }
     }
 
     /// **0x4D1BD0**'s music half — run by the front end on every screen it opens (0x4D23DA, the
@@ -219,7 +248,7 @@ impl App {
             self.fe_list_gone(&old);
             match list.as_str() {
                 "ID_OPTIONSSCREEN" => {
-                    self.fe_music(|m, a, _| m.stop_fade(a, 1500));
+                    self.fe_music(|m, a, _| m.stop_fade(a, MUSIC_STOP_FADE_MS));
                     // 0x51175D: `0x4BEAC0(-1)` — `CDPlayer.Current` `[0x5D7938]` back to −1
                     self.fe.cd_current = -1;
                 }
@@ -249,7 +278,7 @@ impl App {
             let p = pattern.clone();
             self.fe_music(|m, a, draw| {
                 m.set_front_end(true);
-                m.stop_fade(a, 1500);
+                m.stop_fade(a, MUSIC_STOP_FADE_MS);
                 if play {
                     m.play_pattern(a, &p, 0, draw);
                 }
@@ -629,4 +658,64 @@ pub(crate) fn crowding_factor(distances: impl IntoIterator<Item = f32>) -> u8 {
 /// 0x538040's draw, `|sum| % n`).
 pub(crate) fn tick_count_ms() -> u32 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u32)
+}
+
+/// A song-table record (0x4ADE20 with `game*`): the name starts with `game`, any case - [`nfs_audio::music::pattern_match`]
+/// `(name, "game*")` without its allocations.
+pub(crate) fn cd_is_song(name: &str) -> bool {
+    name.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("game"))
+}
+
+/// The Title setter's decision (0x4BEDC0): the index clamped (0x4BC240) to the table, and - when the
+/// record's stream index (`+0x24`) differs from the current song `[0x5D7938]` - that record's
+/// `(stream index, name)` (`+8`) to make current and play. `None` for an empty table.
+pub(crate) fn cd_title_step(table: &[(usize, String)], index: usize, current: i32) -> Option<(usize, Option<(i32, String)>)> {
+    let title = index.min(table.len().checked_sub(1)?);
+    let (id, name) = &table[title];
+    Some((title, (*id as i32 != current).then(|| (*id as i32, name.clone()))))
+}
+
+/// 0x4BEB40: the name of the song-table record whose stream index (`+0x24`) is the current song
+/// `[0x5D7938]` - what `PLAYSONG` (0x5120D0) plays - `None` (NULL) when no record has it.
+pub(crate) fn cd_play_name(table: &[(usize, String)], current: i32) -> Option<String> {
+    table.iter().find(|(i, _)| *i as i32 == current).map(|(_, n)| n.clone())
+}
+
+#[cfg(test)]
+mod cd_tests {
+    use super::*;
+
+    fn table() -> Vec<(usize, String)> {
+        vec![(3, "game13-Activator-Morphadron".into()), (5, "game03-Choose Your Enemy-Cypher".into())]
+    }
+
+    #[test]
+    fn the_title_setter_plays_the_shown_title_when_the_current_song_is_minus_one() {
+        // entry: 0x511762 sets -1, then the per-frame setter with index 0 plays record 0
+        assert_eq!(cd_title_step(&table(), 0, -1), Some((0, Some((3, "game13-Activator-Morphadron".into())))));
+        // once current, the frames after change nothing
+        assert_eq!(cd_title_step(&table(), 0, 3), Some((0, None)));
+        // NEXT: index + 1 plays the next
+        assert_eq!(cd_title_step(&table(), 1, 3), Some((1, Some((5, "game03-Choose Your Enemy-Cypher".into())))));
+        // an index past the table is clamped; an empty table does nothing
+        assert_eq!(cd_title_step(&table(), 9, 5), Some((1, None)));
+        assert_eq!(cd_title_step(&[], 0, -1), None);
+    }
+
+    #[test]
+    fn the_song_table_takes_the_game_names_in_any_case() {
+        for (n, song) in [("game13-Activator", true), ("GAME01-x", true), ("menu1-x", false), ("gam", false), ("gaméx", false), ("", false)] {
+            assert_eq!(cd_is_song(n), song, "{n}");
+            assert_eq!(nfs_audio::music::pattern_match(n, "game*"), song, "{n}");
+        }
+    }
+
+    #[test]
+    fn play_restarts_the_shown_title() {
+        // 0x4BEB40 over the current song; after the entry auto-play it is the shown title
+        assert_eq!(cd_play_name(&table(), 3).as_deref(), Some("game13-Activator-Morphadron"));
+        assert_eq!(cd_play_name(&table(), 5).as_deref(), Some("game03-Choose Your Enemy-Cypher"));
+        // nothing current: NULL pattern
+        assert_eq!(cd_play_name(&table(), -1), None);
+    }
 }

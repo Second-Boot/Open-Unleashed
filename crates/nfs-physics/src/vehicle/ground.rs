@@ -20,12 +20,15 @@ impl Vehicle {
         if self.cos_tilt < 0.86 {
             return 0.0;
         }
-        let (amp, period) = match self.wheels[i].surface & 0xF {
+        // the amplitude is the `f32` `[esp+4]` (0x3DCCCCCD = 0.1f, 0x3CF5C28F = 0.03f, 0x4997A0 / 0x4997C4), the period the
+        // `f32` constants `[0x5B2464]` 2.5 / `[0x5B2468]` 0.25 / `[0x5B23F0]` 0.5 (exact)
+        let (amp, period): (f32, f64) = match self.wheels[i].surface & 0xF {
             3 | 5 | 9 => (0.1, 2.5),
             2 | 7 => (0.03, 0.25),
             4 | 10 => (0.03, 0.5),
             _ => (0.0, 0.5),
         };
+        let amp = f64::from(amp);
         let speed_est = self.speed_est;
         let w = &mut self.wheels[i];
         // `phase += car+0x35C · 1/32` (0x4997CC…0x4997DE): the held-over speed estimate
@@ -34,7 +37,7 @@ impl Vehicle {
         // (`test ah,0x41; jne` keeps it at `phase <= period`) and positive, and also on every
         // tick of a smooth surface (amp < 0.01) — which keeps `prev`/`target` at ~0 there, so
         // a wheel leaving a rough patch does not carry a stale offset.
-        if (w.rough_phase > period && w.rough_phase > 0.0) || amp < 0.01 {
+        if (f64::from(w.rough_phase) > period && w.rough_phase > 0.0) || amp < 0.01 {
             w.rough_phase = 0.0;
             w.rough_prev = w.rough_target;
             let r = self.rand16() as f32;
@@ -42,130 +45,195 @@ impl Vehicle {
             // `amp · [0x5B49D4] − r16 · amp · [0x5B253C]` (1/6, 2⁻¹⁶), in that order
             // (0x49982D…0x499864)
             // one register chain, one `fstp [ecx+0x830]`
-            w.rough_target = (amp * f64::from(f32::from_bits(0x3E2A_AAAB)) - f64::from(r) * amp * f64::from(1.525_878_9e-5f32)) as f32;
+            w.rough_target = (amp * f64::from(x87::ONE_SIXTH_F32) - f64::from(r) * amp * f64::from(1.525_878_9e-5f32)) as f32;
         }
         let w = &self.wheels[i];
         let (prev, target) = (f64::from(w.rough_prev), f64::from(w.rough_target));
-        prev + (target - prev) * (f64::from(w.rough_phase) / f64::from(period))
+        prev + (target - prev) * (f64::from(w.rough_phase) / period)
     }
 
     /// `BodyGroundCollide` 0x496610 + `GroundImpulse` 0x495F30 (`RE/notes/suspension-collision.md`
-    /// §6.3, read to the instruction 2026-09-26 — CONFIRMED): body corners below the contact plane
-    /// take a normal impulse with surface friction `k`. `mass` is in kg; `invM = 1/m`, `invI =
-    /// 1/(6m)` with `m = mass / 128`, `car+0x354` (`Car_physInit` 0x49B510, CONFIRMED). The stored
-    /// angular velocity is in turns/s and is converted to rad/s the way the original does.
-    /// `car+0x428` is [`Self::min_height`] from [`Self::body_height_on`].
+    /// §6.3, read to the instruction 2026-09-26 — CONFIRMED; every register chain re-read 2026-12-08,
+    /// `REFERENCE-2026-12-08-VYBLIP-GROUND.md`): body points below the contact plane take a normal
+    /// impulse with surface friction `k`. `mass` is in kg; `invM = 1/m`, `invI = 1/(6m)` with
+    /// `m = mass / 128`, `car+0x354` (`Car_physInit` 0x49B510, CONFIRMED). `car+0x428` is
+    /// [`Self::min_height`] from [`Self::body_height_on`].
+    ///
+    /// Control word 0x27F: an unrounded register value is `f64`, every `fstp dword` one rounding to `f32`. The vector helpers
+    /// round per component: 0x532360 (`s·v[i]`), 0x532300 / 0x532330 (`a[i] ± b[i]`), 0x532880 ([`cross_x87`]); the dot
+    /// 0x532910 ([`dot_x87_wide`]) is left in the register.
     ///
     /// Answers the effect `car+0x430 = 4·|vel·n|` it leaves (0x496807…0x496844), `None` when no
     /// point is under the plane (no impulse, nothing written).
     pub(crate) fn body_ground_collide_mass(&mut self, mass: f32, n: Vec3, plane_pt: Vec3, k: f32) -> Option<f32> {
+        let w = x87::wide;
+        let scale = |v: Vec3, s: f32| Vec3::new(s * v.x, s * v.y, s * v.z);
         let m = self.orientation;
         let (hw, hh, hl) = (self.half_extents.x, self.half_extents.y, self.half_extents.z);
-        let (bx, by, bz) = (m.row(0), m.row(1), m.row(2));
-        let (mut count, mut depth, mut centroid) = (0u32, 0.0f32, Vec3::ZERO);
-        let contact = |p: Vec3, count: &mut u32, depth: &mut f32, centroid: &mut Vec3| {
-            let d = (p - plane_pt).dot(n);
-            if d < 0.01 {
-                *count += 1;
-                *centroid += p;
-                *depth = depth.min(d);
+        // 0x496623…0x496645: the deepest penetration `[esp+0x10] = −1`, the count `[esp+0x14] = 0` (an `f32`), the sum 0
+        let (mut count, mut deepest, mut sum) = (0.0f32, -1.0f32, Vec3::ZERO);
+        let mut contact = |p: Vec3| {
+            // 0x49665D…0x49668A: `d = p − q` (0x532330), `−(d·n)` in the register (0x532910, `fchs`) above −0.01 (`[0x5B49C4]`)
+            let neg = -dot_x87_wide(p - plane_pt, n);
+            if neg > f64::from(-0.01f32) {
+                count += 1.0;
+                // 0x49669A…0x4966A9: the larger `−(d·n)` is kept, rounded at its `fstp`
+                if neg > f64::from(deepest) {
+                    deepest = neg as f32;
+                }
+                sum += p;
             }
         };
         if self.body_points.is_empty() {
+            // port fallback: a body without points (the port's scenarios) measures its box corners
+            let (bx, by, bz) = (m.row(0), m.row(1), m.row(2));
             for sz in [-1.0, 1.0] {
                 for sx in [-1.0, 1.0] {
                     for sy in [-1.0, 1.0] {
-                        contact(self.position + by * (sy * hh) + bz * (sz * hl) + bx * (sx * hw), &mut count, &mut depth, &mut centroid);
+                        contact(self.position + by * (sy * hh) + bz * (sz * hl) + bx * (sx * hw));
                     }
                 }
             }
         } else {
-            let mt = m.transpose();
+            // the stored world points `car+0x1DC` (0x49AE30: `f32(dot(p, row) + pos)`), the same [`Self::body_height_on`] measured
+            let mt = self.point_rows.unwrap_or(m).transpose();
             for p in &self.body_points {
-                contact(self.position + mt * *p, &mut count, &mut depth, &mut centroid);
+                contact(Vec3::new(
+                    (dot_x87_wide(*p, mt.row(0)) + w(self.position.x)) as f32,
+                    (dot_x87_wide(*p, mt.row(1)) + w(self.position.y)) as f32,
+                    (dot_x87_wide(*p, mt.row(2)) + w(self.position.z)) as f32,
+                ));
             }
         }
-        if count == 0 {
+        // 0x4966E3…0x4966F2: nothing when the count is not above 0
+        if count <= 0.0 {
             return None;
         }
-        let c = centroid / count as f32;
+        // 0x4966F8…0x496709: a negative deepest value becomes 0
+        if deepest < 0.0 {
+            deepest = 0.0;
+        }
+        // 0x496711…0x49672B: `C = Σp · f32(1/count)`
+        let c = scale(sum, (1.0 / f64::from(count)) as f32);
+        // 0x496730…0x49673F: the spin to rad/s by the `f32` 0x40C90FD0 (6.28318, not the `f32` 2π), stored per component
+        let mut omega = scale(self.angular_velocity, x87::RAD_PER_TURN_F32);
+        let pos = self.position;
+        // 0x496744…0x49677F: `r = C − pos`, `v_c = (ω × r) + vel`
+        let v_c = cross_x87(omega, c - pos) + self.velocity;
+
+        // ---- GroundImpulse 0x495F30 (car, C, v_c, n, k) ----
+        // 0x495F70…0x495F92: `vn = n·vel`, stored over the argument `n`'s slot
+        let vn = dot_x87(n, self.velocity);
+        // 0x495F87…0x495FBB: `r = C − pos`, `rn = r × n`
+        let r = c - pos;
+        let rn = cross_x87(r, n);
+        // `car+0x358 = 1/m` (0x49B635…0x49B652: `fld 1.0; fdiv [car+0x354]`, one `fstp`), `car+0x398 = 1/(6m)` (0x49B658…
+        // 0x49B672: `m·6` in the register, one `fstp`); `m = car+0x354` is the mass in the original's units, kg / 128
+        // (0x4107CD / 0x4A12B5): the velocity changes do not depend on the unit, but `j` is compared with 0.001 and 10 below
+        let mu = f64::from(mass.max(1e-6) / 128.0);
+        let inv_m = (1.0 / mu) as f32;
+        let inv_i = (1.0 / (mu * 6.0)) as f32;
+        // 0x495FD4…0x495FFC: `q = f32(invM·0.5·0.5)`; `vrel = f32(ω·rn + vn)` (the dot unrounded)
+        let q = (w(inv_m) * 0.5 * 0.5) as f32;
+        let vrel = (dot_x87_wide(omega, rn) + w(vn)) as f32;
+        // 0x496003…0x49602E: `j = −(vrel / (|rn|·(invI + invI)·0.5 + q))`, the length 0x532B20 unrounded (the length, not
+        // its square)
+        let len_rn = dot_x87_wide(rn, rn).sqrt();
+        let jw = -(w(vrel) / (len_rn * (w(inv_i) + w(inv_i)) * 0.5 + w(q)));
+        // 0x496010…0x4960B2: `test al, 0x80; je 0x4960AC` — a body **without** the smackable bit takes `j · 0.3` (`[0x5B25F0]`);
+        // a smackable takes `(j · 0.6) / m` (`[0x5B49B8]`, one rounding) when the **largest** half extent `m` (`fcom`,
+        // `test ah, 0x41; je` keeps the larger, 0x496038…0x496079) is above 1.5 (`[0x5B246C]`), else `j · 0.4` (`[0x5B261C]`).
+        // *(Corrected 2026-12-08, `REFERENCE-2026-12-08-VYBLIP-PROPS.md`: the port had the branch inverted and took the smallest
+        // extent.)* `j` is stored `f32` (`[esp+0x80]`) and read back from there.
+        let j = if !self.smackable {
+            (jw * w(0.3f32)) as f32
+        } else {
+            let mut mx = hw;
+            if mx <= hh {
+                mx = hh;
+            }
+            if mx <= hl {
+                mx = hl;
+            }
+            if mx > 1.5 {
+                (jw * w(0.6f32) / w(mx)) as f32
+            } else {
+                (jw * w(0.4f32)) as f32
+            }
+        };
+        // 0x4960B9…0x4960E6: `car+0x430 = |vn|` (the caller writes its own value over it at 0x496844)
+        self.impact = self.impact.max(vn.abs());
         // `GroundImpulse` 0x4960FE: `car+0x440 = C`
         self.last_contact = c;
-        // `car+0x358 = 1/m`, `car+0x398 = 1/(6m)` with `m = car+0x354`, the mass in the original's
-        // units, kg / 128 (0x4107CD / 0x4A12B5, `RigidBody_init` 0x49B652…0x49B672): the velocity
-        // changes do not depend on the unit, but `j` is compared with 0.001 and 10 below
-        let mu = mass.max(1e-6) / 128.0;
-        let inv_m = 1.0 / mu;
-        let inv_i = 1.0 / (6.0 * mu);
-        let mut w = self.angular_velocity * TAU; // rad/s
-        let r = c - self.position;
-        let v_c = self.velocity + w.cross(r);
-        let vrel = v_c.dot(n);
-        // GroundImpulse 0x495F30: `j = −vrel / (0.25·invM + invI·|r × n|)` — the length, not its
-        // square (0x495FD4…0x49602E)
-        let denom = 0.25 * inv_m + inv_i * r.cross(n).length();
-        let mut j = if denom > 1e-12 { -vrel / denom } else { 0.0 };
-        let min_extent = hw.min(hh).min(hl);
-        // a smackable's `j` is scaled by 0.3 whatever its size (0x495F30, `flags & 0x80`)
-        j *= if self.smackable {
-            0.3
-        } else if min_extent > 1.5 {
-            0.6 / min_extent
-        } else {
-            0.4
-        };
-        self.impact = self.impact.max(self.velocity.dot(n).abs());
-        // 0x496303: `j < 0.001` — the contact is not closing: `vel *= 0.9`, `ω *= 0.9` and nothing
-        // else, no friction and no normal impulse (0x496317…0x49633D). *(Corrected 2026-09-26: the
-        // port tested `k < 0.001` here and otherwise applied the friction and `n·j` whatever the
-        // sign of `j`.)*
+        // the friction vector `t` is the copy of the contact velocity (`[esp+0x14]`, 0x495F3A…0x495F61)
+        let mut t = v_c;
+        // 0x4960EC…0x49611F: only with `k > 0` (no surface of `0x5D0B94` and no caller has `k ≤ 0`; `t` would stay `v_c`)
+        if k > 0.0 {
+            // `[esp+0x10]`, the tangential length: 0 when the contact velocity is exactly zero (0x495F72)
+            let mut len = 0.0f32;
+            // 0x496125…0x496156: all three components exactly 0 skip the tangent
+            if v_c.x != 0.0 || v_c.y != 0.0 || v_c.z != 0.0 {
+                // 0x49615C…0x49619F: `vt[i] = f32(v_c[i] − n[i]·(v_c·n))`, the dot unrounded
+                let dn = dot_x87_wide(v_c, n);
+                let vt = Vec3::new((w(v_c.x) - w(n.x) * dn) as f32, (w(v_c.y) - w(n.y) * dn) as f32, (w(v_c.z) - w(n.z) * dn) as f32);
+                // 0x4961A1…0x4961C4: `fsqrt(f32(vt·vt))` (0x5327D0), `fst` the length, the register value against 0.01
+                let lw = f64::from(dot_x87(vt, vt)).sqrt();
+                len = lw as f32;
+                t = if lw > f64::from(0.01f32) {
+                    // 0x4961C6…0x4961F9: `vt · f32(−(0.5 / (len·0.5)))`
+                    scale(vt, (-(0.5 / (w(len) * 0.5))) as f32)
+                } else {
+                    // 0x4961E8…0x4961F9: `vt · −1`
+                    scale(vt, -1.0)
+                };
+            }
+            // 0x496201…0x496239: `jf = f32(j·k)`, `L = t · f32(jf·invM·0.5)`
+            let mut jf = (w(j) * w(k)) as f32;
+            let mut lin = scale(t, (w(jf) * w(inv_m) * 0.5) as f32);
+            // 0x49623E…0x496290: `u = ((t × r) × r) · f32(jf·invI·2)`; 0x496295…0x4962AC: `L = L + u`
+            let s3 = (w(jf) * w(inv_i) * 2.0) as f32;
+            lin += scale(cross_x87(cross_x87(t, r), r), s3);
+            // 0x4962B4…0x4962DE: `d = L·t` in the register; above the stored length, `jf = f32((len / d)·jf)`
+            let d = dot_x87_wide(lin, t);
+            if d > w(len) {
+                jf = (w(len) / d * w(jf)) as f32;
+            }
+            // 0x4962E5…0x4962FB: `t = t · jf`
+            t = scale(t, jf);
+        }
+        // 0x496303: `j < 0.001` — the contact is not closing: `vel ·= 0.9`, `ω ·= 0.9` (0x3F666666, 0x496317…0x49633D) and
+        // nothing else, no friction and no normal impulse. *(Corrected 2026-09-26: the port tested `k < 0.001` here.)*
         if j < 0.001 {
-            self.velocity *= 0.9;
-            w *= 0.9;
+            self.velocity = scale(self.velocity, 0.9);
+            omega = scale(omega, 0.9);
         } else {
-            // the friction (0x496125…0x496300), only with `k > 0`: `t = −vt/|vt|` (just `−vt`
-            // when `|vt| ≤ 0.01`, 0x4961E8), `jf = k·j`, cut to `|vt|/d` when the contact point's
-            // own change along `t`, `d = (t·jf·½invM + ((t × r) × r)·2jf·invI)·t`, is above `|vt|`
-            // (0x496201…0x4962DE — the angular term as the original builds it, whose sign makes
-            // `d` fall with `|r|`; *corrected 2026-09-26*: the port cut to `|vt|/(½invM)`, the
-            // linear term only). `k ≤ 0` would leave the contact velocity itself as the friction
-            // vector (0x49611F → 0x496303); no surface of `0x5D0B94` and no caller has it.
-            let mut p = n * j;
-            if k > 0.0 && v_c != Vec3::ZERO {
-                let vt = v_c - n * vrel;
-                let len = vt.length();
-                let t = if len > 0.01 { -vt / len } else { -vt };
-                let mut jf = j * k;
-                let d = (t * (jf * 0.5 * inv_m) + t.cross(r).cross(r) * (2.0 * jf * inv_i)).dot(t);
-                if d > len {
-                    jf *= len / d;
-                }
-                p += t * jf;
-            }
-            // 0x49633E…0x4963DC: `vel += P·½invM`, `ω += (r × P)·2invI`, `P = n·j + t·jf`
-            self.velocity += p * (0.5 * inv_m);
-            w += r.cross(p) * (2.0 * inv_i);
-            // settle a body resting on its points (0x4963E1…0x4964C0): `(flags & 0x80 or cosTilt
-            // < 0.2) and car+0x428 < 0.005 and j < 10 and every |ω| < 1 rad/s` → `ω *= 0.75`,
-            // `vel *= 0.95`. `car+0x428` is [`Self::min_height`] (`BodyHeight` 0x49A900). The
-            // third test is on **`j`** in the original's units (0x49641C reads the slot 0x4960B2
-            // stored `j` in), not on `|vrel|` as the port had it — so a heavy body settles only
-            // on a slow contact (a 7000 kg truck: `j ≈ 16·|vrel|`).
-            if (self.cos_tilt < 0.2 || self.smackable) && self.min_height < 0.005 && j < 10.0 && w.abs().max_element() < 1.0 {
-                w *= 0.75;
-                self.velocity *= 0.95;
+            // 0x49633E…0x496368: `P = n·j + t`
+            let p = scale(n, j) + t;
+            // 0x49636D…0x49639A: `vel += P · f32(invM·0.5)`
+            self.velocity += scale(p, (w(inv_m) * 0.5) as f32);
+            // 0x49639F…0x4963DC: `ω += (r × P) · f32(invI + invI)`
+            omega += scale(cross_x87(r, p), (w(inv_i) + w(inv_i)) as f32);
+            // settle a body resting on its points (0x4963E1…0x4964C0): `(flags & 0x80 or cosTilt < 0.2) and car+0x428 < 0.005
+            // and j < 10 and every |ω| < 1 rad/s` → `ω ·= 0.75`, `vel ·= 0.95` (0x3F400000, 0x3F733333). `car+0x428` is
+            // [`Self::min_height`] (`BodyHeight` 0x49A900); `j` is the slot 0x4960B2 stored (0x49641C), in the original's units.
+            if (self.smackable || self.cos_tilt < 0.2) && self.min_height < 0.005 && j < 10.0 && omega.x.abs() < 1.0 && omega.y.abs() < 1.0 && omega.z.abs() < 1.0 {
+                omega = scale(omega, 0.75);
+                self.velocity = scale(self.velocity, 0.95);
             }
         }
-        let lift = (-depth).max(0.0);
-        self.position += n * lift;
+        // ---- back in BodyGroundCollide ----
+        // 0x4967A0…0x4967F1: `lift = n · deepest`; the body and the four wheels' `wheel+0x40` move by it
+        let lift = scale(n, deepest);
+        self.position += lift;
         for wh in &mut self.wheels {
-            wh.world_pos += n * lift;
+            wh.world_pos += lift;
         }
-        // ClampAngVel 0x4964D0: each component to ±0.75 turns/s for a normal car, ±2.25 for a
-        // `.TINYCAR` (0x4964E0…0x4964EC, `[0x5B49C0]`)
+        // 0x4967F3…0x4967FC: the spin back to turns/s by the `f32` 0x3E22F987 (0.159155); ClampAngVel 0x4964D0: each component
+        // to ±0.75 turns/s for a normal car, ±2.25 for a `.TINYCAR` (0x4964E0…0x4964EC, `[0x5B49C0]`)
         let lim = self.ang_limit();
-        self.angular_velocity = (w / TAU).clamp(Vec3::splat(-lim), Vec3::splat(lim));
-        let effect = 4.0 * self.velocity.dot(n).abs();
+        self.angular_velocity = scale(omega, x87::TURN_PER_RAD_F32).clamp(Vec3::splat(-lim), Vec3::splat(lim));
+        // 0x496807…0x496844: `car+0x430 = f32(|n·vel| · 4)`, the dot unrounded
+        let effect = (dot_x87_wide(n, self.velocity).abs() * 4.0) as f32;
         self.damage_by_normal(effect, n, 0, mass);
         Some(effect)
     }
@@ -190,8 +258,12 @@ impl Vehicle {
     ///
     /// A body with no [`Self::body_points`] (the port's scenarios) measures its four tyre-bottom
     /// points, which is what the first four `BndP` points are on a real car (port fallback).
+    ///
+    /// The stored points are those 0x49AE30 last wrote: a car's `Susp_update` refreshes them just before (0x49A8CA), but
+    /// `Susp_AI` does not, so a smackable measures the points of its last 64 Hz step (0x49B9FC) — built from the raw rows
+    /// when that step re-orthonormalised the matrix after them ([`Self::point_rows`]).
     pub(crate) fn body_height_on(&mut self, n: Vec3, q: Vec3) {
-        let mt = self.orientation.transpose();
+        let mt = self.point_rows.unwrap_or(self.orientation).transpose();
         let upright = self.cos_tilt > UPRIGHT_COS_TILT && !self.smackable;
         let fallback = self.probe_points();
         let pts: &[Vec3] = if self.body_points.is_empty() { &fallback } else { &self.body_points };
@@ -219,7 +291,9 @@ impl Vehicle {
             self.min_height = v;
         } else {
             self.body_height = low[0];
-            self.min_height = (low[0] + low[1] + low[2]) * (1.0 / 3.0);
+            // 0x49AB33…0x49AB52: `((l2 + l1) + l0) · [0x5B2680]` (the `f32` 1/3) in the register, one `fstp`
+            let l = crate::x87::wide;
+            self.min_height = (((l(low[2]) + l(low[1])) + l(low[0])) * l(crate::x87::ONE_THIRD_F32)) as f32;
         }
     }
 
@@ -239,9 +313,22 @@ impl Vehicle {
     fn susp_apply_lift(&mut self, dy: f32, travel: Option<(f32, f32)>) {
         let Some((probe, bump)) = travel else { return };
         let up_y = self.orientation.row(1).y;
+        let wd = f64::from;
         for (i, w) in self.wheels.iter_mut().enumerate() {
-            let c = w.compression - dy * up_y;
-            w.compression = if c > 0.0 { c.min(if i < 2 { 0.9 } else { 0.75 } * (bump - probe)) } else { c.max(-bump) };
+            // 0x49AEEC…0x49AEFA: `−(dy·M[1].y) + compr` in the register, `fst` to `f32`; the sign test reads the register
+            // (0x49AEFE), the clamps compare the stored `c` (0x49AF2A / 0x49AF3D) with the register's
+            // `(specs[0x124] − specs[0x120])·(i < 2 ? 0.9 : 0.75)` (0x49AF14…0x49AF24) or `−specs[0x124]`, and the cap is
+            // stored from the register (0x49AF50)
+            let c = wd(w.compression) - wd(dy) * wd(up_y);
+            let cs = c as f32;
+            w.compression = if c > 0.0 {
+                let cap = compression_cap_wide(i, probe, bump);
+                if wd(cs) > cap { cap as f32 } else { cs }
+            } else if cs > -bump {
+                cs
+            } else {
+                -bump
+            };
         }
     }
 
@@ -318,7 +405,8 @@ impl Vehicle {
                 self.engine_alive = 0;
             }
             if self.cos_tilt < 0.707 && vy < -2.0 {
-                self.velocity.y -= SURFACE_BOUNCE[surf][1] * vy;
+                // 0x49C049…0x49C069: `vel.y − bounce·vy` is one register chain and one `fstp`
+                self.velocity.y = (f64::from(self.velocity.y) - f64::from(SURFACE_BOUNCE[surf][1]) * f64::from(vy)) as f32;
                 self.velocity.x *= 0.95;
                 self.velocity.z *= 0.95;
                 self.angular_velocity *= 0.95;
@@ -364,10 +452,10 @@ impl Vehicle {
             self.velocity.y = if vy <= 0.0 || dh <= 0.0 { dh } else { vy.max(dh) };
             self.susp_apply_lift(-old, travel);
         }
-        // the 8 m ceiling rule; the enclosure test walks the whole quadtree cell, so no depth limit
+        // the 8 m ceiling rule; the enclosure test 0x473330 walks the whole quadtree cell, so no depth limit ([`TriangleGrid::overhead_word`])
         if self.velocity.y > 0.0
             && self.position.y - q.y > 8.0
-            && grid.ceiling(self.position.x, self.position.y, self.position.z, 3.5, 1.0e6).is_some_and(|h| h.surface & 0xFFFF != 0)
+            && grid.overhead_word(self.position) != 0
         {
             self.velocity.y = -self.velocity.y;
         }
@@ -391,7 +479,9 @@ impl Vehicle {
     pub(super) fn post_hit(&mut self) {
         self.velocity *= 0.998;
         self.speed_est = self.horizontal_speed();
-        self.v_local = self.orientation * self.velocity;
+        // 0x493E5A…0x493E8D: `car+0xD58…0xD60` = three dots 0x532910 of the velocity with the body rows, one `fstp` each
+        let m = self.orientation;
+        self.v_local = x87::dot_rows_x87(self.velocity, m);
         if self.is_human() {
             self.landing_reset();
         }
@@ -408,8 +498,9 @@ impl Vehicle {
     /// **6553600.0** (0x40F891…0x40F8DB), which no hit in the game reaches.
     pub fn landing_reset(&mut self) {
         let f = self.frame;
-        self.v_local.x = f.row(0).dot(self.velocity);
-        self.v_local.z = f.row(2).dot(self.velocity);
+        // 0x493DE4 / 0x493DF7: the dots 0x532910 with the physics frame rows `car+0x490` / `+0x4A8`, one store each
+        self.v_local.x = dot_x87(self.velocity, f.row(0));
+        self.v_local.z = dot_x87(self.velocity, f.row(2));
         self.slip_tangent = 0.0;
         // `car+0x870 + 0xC4·i` is `wheel+0xB8`, the slip fraction (wheel blocks from
         // `car+0x7B8`, 0x49F8F7) — not the airborne flag `wheel+0x84` (`car+0x83C`, 0x49F186).
@@ -456,11 +547,11 @@ impl Vehicle {
 
     /// [`Self::susp_update`] with the world collision points `car+0x1DC + 12i` taken from `origin`
     /// instead of the body's position. `Susp_update` 0x499A70 reads the stored points (0x499AD4…0x499B13),
-    /// which 0x49AE30 fills from `car+0x330` and only the caller refreshes — so `Car_placeAtSlice`'s
-    /// second call (0x49B4C2), after the body was dropped by `BodyHeight` (0x49B4AA…0x49B4BC), still
-    /// probes from the position the first one used (live: a traffic car placed 1.08 m below the road,
-    /// `REFERENCE-2026-10-22-PA-TRAFFIC2.md`; the second pass leaves every wheel's `+0x58` as the first
-    /// wrote it and shifts nothing).
+    /// which 0x49AE30 fills from `car+0x330` — the caller, and this call's own tail (0x49A8CA) after the
+    /// two-wheel shift — so `Car_placeAtSlice`'s second call (0x49B4C2), after the body was dropped by
+    /// `BodyHeight` (0x49B4AA…0x49B4BC), still probes from the height the first one left (live: a traffic
+    /// car placed 1.08 m below the road, `REFERENCE-2026-10-22-PA-TRAFFIC2.md`; the second pass leaves every
+    /// wheel's `+0x58` as the first wrote it and shifts nothing), shifted with it when it shifted.
     pub(super) fn susp_update_from(&mut self, grid: &TriangleGrid, specs: &CarSpecs, police: bool, origin: Vec3) -> f32 {
         let m = self.orientation; // rows = body axes in world space
         let mt = m.transpose();
@@ -542,10 +633,10 @@ impl Vehicle {
                 if i < 2 {
                     // the original's constant is 6.28318, not TAU. The whole wobble is one register chain (0x499C95…0x499CC1):
                     // `wear` (0x493BC0's `st0`), `(0.5·i + rot) · [0x5B4A08]` unrounded into `fsin`, `· wear`, `· 1/1500`, `+ h`, one `fstp`
-                    #[allow(clippy::approx_constant)]
-                    let arg = (0.5 * i as f64 + f64::from(self.wheels[i].rotation)) * f64::from(6.283_18f32);
-                    // PORT-DEVIATION D1 (RE/notes/PORT-DEVIATIONS.md): portable sin, not std; original inline x87 `fsin` at 0x499CB3.
-                    h = (f64::from(h) + self.suspension_wear_wide(specs) * nfs_math::portable::sin(arg) * (1.0 / 1500.0)) as f32;
+                    let arg = (0.5 * i as f64 + f64::from(self.wheels[i].rotation)) * f64::from(x87::RAD_PER_TURN_F32);
+                    // PORT-DEVIATION D1 (RE/notes/PORT-DEVIATIONS.md): the inline x87 `fsin` (0x499CB3) in portable arithmetic;
+                    // `fmulp` rounds `wear · fsin` to 53 bits (0x499CB5)
+                    h = (f64::from(h) + nfs_math::portable::x87::fsin(arg).fmul(self.suspension_wear_wide(specs)) * (1.0 / 1500.0)) as f32;
                 }
                 h
             }
@@ -563,9 +654,9 @@ impl Vehicle {
         // compression (feeds the wheel render height only), and the wheel's stiffness: 1.0,
         // or **1.25** when the compression is past twice its cap (0x499DD6…0x499DE7 front,
         // 0x499E14…0x499E25 rear; `stiff[4]` at `[esp+0x9C]`, 1.0 each at 0x499A81)
-        // `c = (contact − probe)·M[1]`, and −0.1 when `M[1].y < 0.3` (0x499D78…0x499D90,
-        // `[0x5B25F0]` / `[0x5B2444]`)
-        let c = if up.y < 0.3 { -0.1 } else { (h_i - probe.y) * up.y };
+        // `c = (contact − probe)·M[1]`: 0x532330 → 0x56E6AA stores the difference as `f32`, the dot 0x532910 stays in the
+        // register (0x499D5F…0x499D73); −0.1 when `M[1].y < 0.3` (0x499D78…0x499D90, `[0x5B25F0]` / `[0x5B2444]`)
+        let c = if up.y < 0.3 { f64::from(-0.1f32) } else { dot_x87_wide(contact - probe, up) };
         let mut stiff = 1.0;
         // 0x499D15: before game tick 2 (`[0x606AC4] < 2`) the block is skipped — the
         // compression `wheel+0x68` and the render angle `wheel+0x70` are zeroed (0x499EE4…
@@ -575,31 +666,42 @@ impl Vehicle {
             w.compression = 0.0;
             w.render_angle = 0.0;
         } else if c > 0.0 {
-            let cmax = if i < 2 { 0.9 } else { 0.75 } * (specs.bump_travel - specs.probe_offset);
+            // 0x499DC8…0x499DD6 / 0x499E06…0x499E14: `cmax = (specs[0x124] − specs[0x120])·(i < 2 ? 0.9 : 0.75)` in the
+            // register, `fst` to `f32` for the cap, the register's `2·cmax` for the stiffness test; `c` above the stored
+            // cap takes it, else `c` itself is stored (0x499DED…0x499DFE, 0x499E2B…0x499E3C)
+            let cmax = compression_cap_wide(i, specs.probe_offset, specs.bump_travel);
             if c > 2.0 * cmax {
                 stiff = 1.25;
             }
-            w.compression = c.min(cmax);
+            let cap = cmax as f32;
+            w.compression = if c > f64::from(cap) { cap } else { c as f32 };
         } else {
-            let c = c.max(-(if w.airborne { 1.65 } else { 1.6 }) * specs.bump_travel);
-            w.compression = 0.5 * (c + w.compression);
+            // 0x499E41…0x499E8E: the floor `specs[0x124]·(hung ? −1.65 : −1.6)` stored as `f32`; the register's `c` (or the
+            // floor) plus the old compression, times 0.5, one `fstp`
+            let floor = (f64::from(specs.bump_travel) * f64::from(if w.airborne { -1.65f32 } else { -1.6 })) as f32;
+            let c = if c > f64::from(floor) { c } else { f64::from(floor) };
+            w.compression = ((c + f64::from(w.compression)) * 0.5) as f32;
         }
         // `wheel+0x70` (0x499E91...0x499EDA): `asin(0.1·specs[0x120])`, plus `0.1·compression` only
-        // when this tick's `c` was above 0, negated for wheels 1 and 3 (`ebp` 0x0 / 0x18 positive)
+        // when this tick's `c` was above 0 (one register chain into the `fstp`, 0x499EAC…0x499EB9), negated for wheels 1
+        // and 3 (`ebp` 0x0 / 0x18 positive)
         if !(self.game_tick < 2 || self.net_car) {
             let mut arg = specs.probe_offset * 0.1;
             if c > 0.0 {
-                arg += w.compression * 0.1;
+                arg = (f64::from(w.compression) * f64::from(0.1f32) + f64::from(arg)) as f32;
             }
             let a = nfs_math::portable::asin(arg as f64) as f32;
             w.render_angle = if i == 0 || i == 2 { a } else { -a };
         }
         w.height_d = h_i - probe.y;
-        let d_i = w.height_d.max(-0.30625);
-        let v_y = s_sign * d_i * up.y;
+        // 0x499F72…0x499FD4: `d = h − probe.y` stays in the register (0x499F77 `fst` only stores `wheel+0x64`), clamped there
+        // against −0.30625 (`[0x5B49F4]`), and `v = d·M[k].y` is one `fstp` per component; the hang test 0x499FF8 reads that `d`
+        let d_wide = (f64::from(h_i) - f64::from(probe.y)).max(f64::from(-0.30625f32));
+        let v_y = s_sign * ((d_wide * f64::from(up.y)) as f32);
         let susp_y;
         let hangs;
-        if d_i < -0.2041667 {
+        // the hang bound `[0x5B49F0]` is the image's 0xBE511111 (−0.20416666), 2 ulp from the f32 of −0.2041667
+        if d_wide < f64::from(f32::from_bits(0xBE51_1111)) {
             w.airborne = true;
             hangs = true;
             // `.TINYCAR` keeps the whole of it (0x49A01B skips the ×0.8)
@@ -736,7 +838,7 @@ impl Vehicle {
             let wy = w_body.y.clamp(-0.75, 0.75);
             // 0x49A711…0x49A744: `0x532A00` transposes the rows, three dots (0x532910) give ω back in world axes
             let wb = Vec3::new(wp, wy, wr);
-            self.angular_velocity = Vec3::new(dot_x87(wb, m.col(0)), dot_x87(wb, m.col(1)), dot_x87(wb, m.col(2)));
+            self.angular_velocity = x87::dot_cols_x87(wb, m);
             // 0x49A756…0x49A8A4: on two wheels — some wheel hangs but not a wheel on **each** side
             // (left = wheels 0 / 2, `car+0x83C` / `+0x9C4`; right = 1 / 3, `+0x900` / `+0xA88`) —
             // the body is shifted by `Mᵀ·v/32` (`[0x5B24B8]`), `v = (−2·sin(2π·wr)·halfW,
@@ -746,15 +848,56 @@ impl Vehicle {
             let left_air = self.wheels[0].airborne || self.wheels[2].airborne;
             let right_air = self.wheels[1].airborne || self.wheels[3].airborne;
             if n_air > 0 && !(left_air && right_air) {
-                let a = wr * 6.283_184_5;
-                // PORT-DEVIATION D1 (RE/notes/PORT-DEVIATIONS.md): portable sin/cos, not std; original 0x5327E0 / 0x5327F0 (x87) at 0x49A7AB / 0x49A7C7.
-                let mut v = Vec3::new(-2.0 * nfs_math::portable::sinf(a) * self.half_extents.x, -2.0 * nfs_math::portable::cosf(a) * self.half_extents.y, 0.0);
+                // PORT-DEVIATION D1 (RE/notes/PORT-DEVIATIONS.md): the x87 `fsin` / `fcos` of 0x5327E0 / 0x5327F0 (0x49A7AB / 0x49A7C7)
+                // in portable arithmetic: the register value times the half extent rounded to 53 bits (0x49A7B0 / 0x49A7CC), times
+                // −2 (exact), one `fstp` each (0x49A7C3 / 0x49A7E5)
+                let (s, c) = crate::x87::sin_cos_turns_reg(wr);
+                let mut v = Vec3::new(
+                    (s.fmul(f64::from(self.half_extents.x)) * -2.0) as f32,
+                    (c.fmul(f64::from(self.half_extents.y)) * -2.0) as f32,
+                    0.0,
+                );
                 if (left_air && wr < 0.0) || (right_air && wr > 0.0) {
                     v.y = -v.y;
                 }
-                self.position += mt * v * (1.0 / 32.0);
+                // 0x49A81F…0x49A8A4: three dots with the transposed rows (0x532910); the first two stored, the third left in
+                // the register; each `· [0x5B24B8]` (1/32) `+ pos` one chain into the `fstp`
+                let (d0, d1, d2) = (dot_x87(v, mt.row(0)), dot_x87(v, mt.row(1)), dot_x87_wide(v, mt.row(2)));
+                let k = f64::from(1.0f32 / 32.0);
+                self.position = Vec3::new(
+                    (f64::from(d0) * k + f64::from(self.position.x)) as f32,
+                    (f64::from(d1) * k + f64::from(self.position.y)) as f32,
+                    (d2 * k + f64::from(self.position.z)) as f32,
+                );
             }
         }
+    }
+
+    /// The physics frame `car+0x490`, 0x49BA30(car, &N, cosTilt) — read to the instruction
+    /// 2026-09-26. Row 1 is always the normal `N`. A car that is **not** a racer
+    /// (`car+0x52C & 1` clear, 0x49BA37) with `cosTilt > 0.9` (0x49BA44…0x49BA4F) keeps the
+    /// body's rows 0 and 2 as they are. Otherwise the frame is orthonormalised: with
+    /// `cosTilt < 0.5` and `|M[0]·N| > 0.5` (0x49BAC5…0x49BB2C) `x = N × M[2]`, `z = x × N`
+    /// (0x49BB2E…0x49BB59), else `z = M[0] × N`, `x = N × z` (0x49BB65…0x49BB90), each
+    /// normalised (0x5328D0; `0x532880(a, b)` is `a × b`, 0x56E8F5). *(Corrected 2026-09-26:
+    /// the port kept the body rows for every car above 0.9, racers included, and below it
+    /// took `x = M[2] × N` — the negated lateral axis — and `z = N × x`.)*
+    /// It runs for every body `Car_ground` 0x49BD40 steps, the smackables included (0x49BE4E is past the `& 0x80` fork).
+    pub(crate) fn physics_frame(&mut self, racer: bool) {
+        let n = self.ground_normal;
+        let (m0, m2) = (self.orientation.row(0), self.orientation.row(2));
+        let cos = self.cos_tilt;
+        let (x, z) = if !racer && cos > 0.9 {
+            (m0, m2)
+        } else if cos < 0.5 && dot_x87(m0, n).abs() > 0.5 {
+            // 0x49BB2E…0x49BB5E: 0x532880 cross (0x56E8F5, one rounding per component) and 0x5328D0 normalise
+            let x = normalize_x87(cross_x87(n, m2));
+            (x, normalize_x87(cross_x87(x, n)))
+        } else {
+            let z = normalize_x87(cross_x87(m0, n));
+            (normalize_x87(cross_x87(n, z)), z)
+        };
+        self.frame = Mat3::from_cols(x, n, z).transpose();
     }
 
     /// `Car_ground` 0x49BD40 after its `Susp_update` call, `h` that call's height, `rate_hz` /
@@ -780,29 +923,7 @@ impl Vehicle {
         // 0x49BFB3) and the patch centre `car+0x400` (0x49BF77); the ceiling rule `car+0x404`
         let (tn, tq) = (self.tracker.normal, self.tracker.plane_point);
         // the physics frame 0x49BA30 comes before the arms (0x49BE4E), so 0x493DD0 reads it
-        // The physics frame `car+0x490`, 0x49BA30(car, &N, cosTilt) — read to the instruction
-        // 2026-09-26. Row 1 is always the normal `N`. A car that is **not** a racer
-        // (`car+0x52C & 1` clear, 0x49BA37) with `cosTilt > 0.9` (0x49BA44…0x49BA4F) keeps the
-        // body's rows 0 and 2 as they are. Otherwise the frame is orthonormalised: with
-        // `cosTilt < 0.5` and `|M[0]·N| > 0.5` (0x49BAC5…0x49BB2C) `x = N × M[2]`, `z = x × N`
-        // (0x49BB2E…0x49BB59), else `z = M[0] × N`, `x = N × z` (0x49BB65…0x49BB90), each
-        // normalised (0x5328D0; `0x532880(a, b)` is `a × b`, 0x56E8F5). *(Corrected 2026-09-26:
-        // the port kept the body rows for every car above 0.9, racers included, and below it
-        // took `x = M[2] × N` — the negated lateral axis — and `z = N × x`.)*
-        let n = self.ground_normal;
-        let (m0, m2) = (self.orientation.row(0), self.orientation.row(2));
-        let cos = self.cos_tilt;
-        let (x, z) = if !racer && cos > 0.9 {
-            (m0, m2)
-        } else if cos < 0.5 && dot_x87(m0, n).abs() > 0.5 {
-            // 0x49BB2E…0x49BB5E: 0x532880 cross (0x56E8F5, one rounding per component) and 0x5328D0 normalise
-            let x = normalize_x87(cross_x87(n, m2));
-            (x, normalize_x87(cross_x87(x, n)))
-        } else {
-            let z = normalize_x87(cross_x87(m0, n));
-            (normalize_x87(cross_x87(n, z)), z)
-        };
-        self.frame = Mat3::from_cols(x, n, z).transpose();
+        self.physics_frame(racer);
         self.car_ground_body(GroundContact { dh, n: tn, q: tq, surf }, specs.mass, Some((specs.probe_offset, specs.bump_travel)), grid, n_ticks, racer);
     }
 }
@@ -828,4 +949,10 @@ struct WheelSample {
     contact: Vec3,
     susp_y: f32,
     hangs: bool,
+}
+
+/// A wheel's compression cap `(specs[0x124] − specs[0x120]) · (i < 2 ? 0.9 : 0.75)` in the register (the `f32` 0.9 / 0.75):
+/// `Susp_update` 0x499DC8…0x499DD6 (front) / 0x499E06…0x499E14 (rear) and the lift 0x49AF14…0x49AF24.
+fn compression_cap_wide(i: usize, probe: f32, bump: f32) -> f64 {
+    (f64::from(bump) - f64::from(probe)) * f64::from(if i < 2 { 0.9f32 } else { 0.75 })
 }

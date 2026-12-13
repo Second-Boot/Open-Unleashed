@@ -88,12 +88,12 @@ fn a_racers_body_origin_is_half_the_model_box_up() {
         let Ok(car) = CarAssets::load(&paths, model) else { return };
         let car = car.with_style(0);
         let (lo, hi) = nfs_game::world::car_model_box(&car, 5);
-        let (pts, half) = nfs_game::world::car_body(&car, false);
+        let (pts, half) = nfs_game::world::car_body(&car, false, 0);
         eprintln!("{model}: box {lo:?} … {hi:?}, half {half:?}, wheel quad y {}", pts[0].y);
         assert!(lo.y.abs() < 0.05, "{model}: the model stands on y = 0 ({lo:?})");
         assert!((0.4..0.8).contains(&half.y), "{model}: half height {}", half.y);
         assert!(pts[..4].iter().all(|q| (q.y + half.y).abs() < 0.01), "{model}: wheel quad not at −halfH");
-        let (tp, th) = nfs_game::world::car_body(&car, true);
+        let (tp, th) = nfs_game::world::car_body(&car, true, 0);
         assert!((th - half * 0.4).length() < 1e-5 && (tp[0].y + th.y).abs() < 0.01, "{model}: tiny");
     }
 }
@@ -110,6 +110,39 @@ fn traffic_quad_is_lowered_by_the_lod1_half_height() {
     assert!(pts[..4].iter().all(|p| (p.y + half.y).abs() < 0.01), "{:?}", &pts[..4]);
 }
 
+/// `eden2`, the model `RCar::load` falls back to for a missing `.crp` (0x442358), is a traffic car:
+/// parts on LODs 1…3 only. As the player's car its box is LOD 5's (0x445090 takes `[this+0xB0][4]`
+/// for a car without `car+0x52C & 0x10`), and with no part on LOD 5 0x43DE90 leaves both corners at
+/// their zero start (the part count `+0x10` is 0, 0x43DEDD…0x43DEE2): the half extents are zero, so
+/// the LOD pick 0x439F90 measures a screen size under 3 and the car is never drawn (0x43A2E8 →
+/// 0x443197), and its origin sits on the contact plane. The original shows the same empty chase view
+/// (`RE/notes/car-model.md`, MOD-EDEN2).
+#[test]
+fn the_eden2_fallback_has_no_racer_box() {
+    let Ok(paths) = GamePaths::locate() else { return };
+    let Ok(car) = CarAssets::load(&paths, "eden2") else { return };
+    let (lo, hi) = nfs_game::world::car_model_box(&car, 5);
+    assert_eq!((lo, hi), (glam::Vec3::ZERO, glam::Vec3::ZERO));
+    let (_, half) = nfs_game::world::car_body(&car, false, 0);
+    assert_eq!(half, glam::Vec3::ZERO);
+    let (lo1, hi1) = nfs_game::world::car_model_box(&car, 1);
+    assert!((hi1 - lo1).y > 1.0, "eden2 does have a body on LOD 1: {lo1:?} … {hi1:?}");
+}
+
+/// The front end's 3D car widget asks the probe 0x4F09C0 whether `carmodel\<model>.crp` is there and
+/// loads `postship` (0x5D7BAC, 0x4C004E) when it is not — the `eden2` fallback of `RCar::load` is only
+/// the race's (MOD-FE-EDEN2, `RE/notes/car-model.md` §13.6). `postship` is the car under a sheet: a body
+/// on LOD 1 for the front end's draw.
+#[test]
+fn the_front_end_widget_takes_postship_for_a_missing_crp() {
+    let Ok(paths) = GamePaths::locate() else { return };
+    assert_eq!(CarAssets::fe_widget_model(&paths, "356_1"), if CarAssets::crp_present(&paths, "356_1") { "356_1" } else { "postship" });
+    assert_eq!(CarAssets::fe_widget_model(&paths, "no_such_model"), "postship");
+    let Ok(car) = CarAssets::load(&paths, "postship") else { return };
+    let (lo, hi) = nfs_game::world::car_model_box(&car, 1);
+    assert!((hi - lo).y > 0.5, "postship has a body on LOD 1: {lo:?} … {hi:?}");
+}
+
 /// CAR-GAP: the car–car box `car+0x3A8…+0x3B0` is no bigger than the car that is drawn. 0x445090
 /// keeps only `0.5·(max − min)` of LOD 5's box (0x532330 / 0x532360, the centre is dropped) and
 /// 0x496FD0 centres it on `car+0x330`, which the draw puts `car+0x3AC` above the model's ground
@@ -123,7 +156,7 @@ fn a_racers_box_is_the_drawn_models_extent() {
         let Ok(paths) = GamePaths::locate() else { return };
         let Ok(car) = CarAssets::load(&paths, model) else { return };
         let car = car.with_style(0);
-        let (_, half) = nfs_game::world::car_body(&car, false);
+        let (_, half) = nfs_game::world::car_body(&car, false, 0);
         let (lo, hi) = nfs_game::world::car_model_box(&car, 1);
         // the box centred on the body origin, in the model's frame: x and z about 0, y over [0, 2h]
         let faces = [(half.x, hi.x), (half.x, -lo.x), (half.z, hi.z), (half.z, -lo.z), (2.0 * half.y, hi.y - lo.y)];

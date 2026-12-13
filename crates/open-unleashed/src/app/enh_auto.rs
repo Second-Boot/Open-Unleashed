@@ -295,7 +295,7 @@ impl App {
             return;
         }
         let t_start = Instant::now();
-        let catalog = nfs_formats::fedata::parse_car_catalog(&std::fs::read(self.paths.fe_data().join("Data").join("nfs5.car")).unwrap_or_default()).unwrap_or_default();
+        let catalog = super::race_end::car_catalog(&self.paths);
         let Some(car) = catalog.into_iter().find(|c| c.model.eq_ignore_ascii_case(REF_CAR) && !c.sim.is_empty()) else {
             tracing::error!(car = REF_CAR, "enhancements: «авто»: the reference car is not in the catalogue");
             return;
@@ -311,7 +311,7 @@ impl App {
                 return;
             }
         };
-        let race_class = car.sim.to_lowercase().starts_with("gt") || car.sim.starts_with("935");
+        let race_class = super::race_start::race_class(&car.sim);
         let mut specs = CarSpecs::from_sim(&sim, race_class);
         nfs_game::career::fold_fresh_car(&mut specs, &car.stock_parts, &self.fe_parts_table(), &car.sim_family, self.player_automatic());
         let mut kept = RefKept {
@@ -342,7 +342,7 @@ impl App {
         };
         // the race load reads the menu where a launch leaves it (`start_from_layout`), and the front end is not drawn meanwhile
         self.fe.menu_template = self.fe.menu.take();
-        let paint = car.paint_sets.first().map_or([0xD4, 0x10, 0x10], |p| p.colours[0]);
+        let paint = super::race_setup::exterior_paint(&car, 0);
         self.apply_race_setup(RaceSetup {
             opponents: REF_OPPONENTS,
             laps: 1,
@@ -401,6 +401,8 @@ impl App {
         self.fe.menu_template = kept.menu_template;
         self.fe.layout_preview = kept.layout_preview;
         self.fe.layout_name = kept.layout_name;
+        // ENHANCEMENT E53: the screen put back was set aside under the set before the measured choice
+        self.enh_refresh_fonts();
         self.pace.last_frame = Instant::now();
         self.fe_raise_dialog(nfs_game::dialog::DialogKind::One, nfs_game::enhanced::STR_AUTO_NOTICE, [0, 0], DialogFor::Notice);
         if let Some(w) = &self.window {

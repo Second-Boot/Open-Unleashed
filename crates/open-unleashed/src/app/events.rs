@@ -6,6 +6,14 @@ impl App {
     /// The window's events while the start-up movies play: the player reads the keyboard ring for
     /// Esc (0x55FF60) and the mouse's buttons (0x5372A0(6)); nothing else is listening yet.
     fn intro_event(&mut self, event_loop: &LoopCtl, event: WindowEvent) {
+        // PORT-DEVIATION D10 (INTRO-PAD): a standard pad's A / B / Start / View skips a movie as Esc does (the original's player reads
+        // the keyboard ring and the mouse's buttons only, 0x55FF60 / 0x5372A0(6))
+        let pad_skip = matches!(event, WindowEvent::RedrawRequested) && self.intro.is_some() && {
+            self.gamepads.poll(&mut self.input);
+            std::mem::take(&mut self.input.pad_menu)
+                .iter()
+                .any(|k| matches!(k, nfs_input::MenuNav::Select | nfs_input::MenuNav::Back | nfs_input::MenuNav::Start | nfs_input::MenuNav::View))
+        };
         let Some(run) = self.intro.as_mut() else { return };
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -23,10 +31,14 @@ impl App {
                 run.button(i, state == ElementState::Pressed);
             }
             WindowEvent::RedrawRequested => {
+                if pad_skip {
+                    run.key(true);
+                }
                 // `NFS_PLAY_INTRO` on a scripted run: hold Esc down the way an impatient player
                 // would, through the same key path (`run.key`), so the walk reaches the front end
                 // without sitting through the whole movie.
-                if NO_FOCUS.load(std::sync::atomic::Ordering::Relaxed) && PLAY_INTRO.load(std::sync::atomic::Ordering::Relaxed) {
+                // (TEST GLUE `NFS_INTRO_LOG=<csv>:<ms>`: only once the movies have played that long)
+                if NO_FOCUS.load(std::sync::atomic::Ordering::Relaxed) && PLAY_INTRO.load(std::sync::atomic::Ordering::Relaxed) && run.age_ms() >= crate::intro_run::scripted_skip_after_ms() {
                     run.key(true);
                 }
                 if run.frame(self.snd.audio.as_ref(), &self.camera) {
@@ -106,23 +118,27 @@ impl App {
     /// * Space closes the page on top and the queue shows the next (0x4272FF): the billboard's
     ///   input slot 0x42A3D0 answers event 0x19 on the key-down edge of `[0x5DE028 + DIK_SPACE]`
     ///   while its enable byte is set, and 0x4261ED slides the current page out.
-    /// * Space on the last page closes it and returns to the menu (window and renderer are kept);
-    ///   with no page at all (a test drive) the same key leaves.
+    /// * The last page closes the same way and **the automatic replay plays on** under the replay
+    ///   bar: 0x19 is only the slide-out (0x4261ED, `RaceFrame`'s switch at 0x415537 has no arm for
+    ///   it, table 0x415D9C → the default 0x4157CE), and with no page up Space reaches nothing. The
+    ///   race is left by Esc (0x415110's playback arm, [`Self::playback_escape`]), the bar's quit or
+    ///   the stream running out. Seen on the running original (`REFERENCE-2026-12-06-ISS4C.md`):
+    ///   two Spaces closed the summary and the records, the replay went on, the next Spaces did
+    ///   nothing. *(Until ISS4C the port left the race on the last page's Space.)*
     ///
     /// PORT-DEVIATION D10 (PAD-END): the original reads only the key-down table here (no pad
-    /// button reaches 0x42A3D0), so the pad's A (`MenuNav::Select`) calls this as Space — the
-    /// pad could not leave a finished race otherwise.
-    pub(crate) fn race_accept(&mut self, _event_loop: &LoopCtl) -> bool {
+    /// button reaches 0x42A3D0), so the pad's A (`MenuNav::Select`) calls this as Space.
+    pub(crate) fn race_accept(&mut self) -> bool {
         if self.vehicle.is_some() && self.net_notice.is_some() && self.net_notice_space {
             self.net_notice = None;
             self.net_notice_space = false;
             return true;
         }
-        if self.results.is_some() && (self.hud_state.pages.page as usize) + 1 < self.result_pages().len() {
+        if self.results.is_some() && (self.hud_state.pages.page as usize) < self.result_pages().len() {
             self.close_results_page();
             return true;
         }
-        self.results.is_some() && self.end_finished_race()
+        false
     }
 
     /// **The pad on the race's dialogs** (PAD-END, PAD-END2; PORT-DEVIATION D10): a standard pad's
@@ -135,8 +151,10 @@ impl App {
     ///   its overwrite question: d-pad picks, A answers, B is "no";
     /// * a billboard page or the network notice: A as Space ([`Self::race_accept`]); on the failed
     ///   mission's summary Y is its "race again" (0x429390);
-    /// * a playback with no page up: the replay bar's cells ([`Self::pad_replay_bar_key`]);
-    /// * a finished race with no page left: A leaves, as Space does.
+    /// * a playback with no page up: the replay bar's cells ([`Self::pad_replay_bar_key`]).
+    ///
+    /// The race over its replay is left as with the keyboard's Esc: the pad's pause control (D44) is
+    /// Esc there ([`Self::playback_escape`]), and the bar's B quits.
     pub(crate) fn pad_race_accept(&mut self, event_loop: &LoopCtl) -> bool {
         let keys = std::mem::take(&mut self.input.pad_menu);
         keys.into_iter().any(|k| self.pad_race_key(k, event_loop))
@@ -154,7 +172,7 @@ impl App {
         let page = self.results.is_some() && (self.hud_state.pages.page as usize) < self.result_pages().len();
         if notice || page {
             return match k {
-                N::Select => self.race_accept(event_loop),
+                N::Select => self.race_accept(),
                 // `HMissionSummary`'s "race again" (0x429390 → event 3, only for a failed mission, 0x4293BB)
                 N::Alt if page
                     && self.result_pages().get(self.hud_state.pages.page as usize) == Some(&ResultPage::MissionSummary)
@@ -169,7 +187,7 @@ impl App {
         if self.playback_running() {
             return self.pad_replay_bar_key(k, event_loop);
         }
-        k == N::Select && self.race_accept(event_loop)
+        false
     }
 
     /// **The enhancements' A/B key** (ENHANCEMENT framework, PORT-DEVIATION D63): the physical **`0`** flips every
@@ -211,17 +229,28 @@ impl App {
         // pause menu (0x461740, 0x426800) only while the HUD's dialog queue is empty —
         // 0x41518C tests it with 0x426A60 first — and with a dialog up it goes to
         // 0x4151ED, which acts only in a network game (`[0x6573E8] == 3` → 0x41523A, the
-        // resume). So in a single-player race the key does nothing while the pause menu,
-        // its quit question or a post-race page is up: the menu is left through its own
-        // buttons (0x42A6A0), and leaving the race through quit and its question, as
-        // 0x426154 does. *(Until 2026-09-26 the port's pause key backed out of the
-        // question or resumed — an approximation of a key the original does not have.)*
-        // Once the pages have closed it opens the menu, whose quit leaves
+        // resume). So in a single-player live race the key does nothing while the pause menu
+        // or its quit question is up: the menu is left through its own buttons (0x42A6A0),
+        // and leaving the race through quit and its question, as 0x426154 does. *(Until
+        // 2026-09-26 the port's pause key backed out of the question or resumed — an
+        // approximation of a key the original does not have.)* **In a playback**
+        // (`[0x5E99F4] >= 2`: the race's automatic replay — the only place the result pages are
+        // up — or a loaded replay) 0x415110 takes the other arm (0x415121 → 0x415201): no pause
+        // menu and no dialog test, the race is left at once ([`Self::playback_escape`]).
+        // *(Until ISS4C the port ignored Esc under a page and opened its pause menu after them.)*
+        // TEST GLUE: `NFS_HUD_KEYS`'s `esc`
+        if std::mem::take(&mut self.hud_state.scripted_hud.esc) {
+            self.input.pulse(Action::Pause);
+        }
         let dialog_up = self.paused || (self.results.is_some() && self.result_pages().get(self.hud_state.pages.page as usize).is_some());
         if self.vehicle.is_some() && self.fe.race_game_type == Some(game_type::NETWORK) {
             // a network race (`[0x6573E8] == 3`): 0x415110's own rules, not the single-player pause
             if self.input.take_pressed(Action::Pause) {
                 self.net_pause_action(event_loop);
+            }
+        } else if self.vehicle.is_some() && self.playback_running() && !self.paused {
+            if self.input.take_pressed(Action::Pause) {
+                self.playback_escape();
             }
         } else if dialog_up {
             let _ = self.input.take_pressed(Action::Pause);
@@ -715,7 +744,7 @@ impl ApplicationHandler for App {
                 // Space answers the HUD's dialogs (the billboard's slot 0x42A3D0): `race_accept`
                 if event.state == nfs_window::event::ElementState::Pressed
                     && event.physical_key == nfs_window::keyboard::PhysicalKey::Code(nfs_window::keyboard::KeyCode::Space)
-                    && self.race_accept(event_loop)
+                    && self.race_accept()
                 {
                     self.input.end_tick();
                     return;
@@ -887,9 +916,10 @@ impl ApplicationHandler for App {
                 self.frame_dt = (now - self.pace.last_frame).as_secs_f32();
                 self.pace.last_frame = now;
                 self.draw_frame();
+                // a comm-state notice's back (0x509550, states 9…12)
+                self.net_notice_back(event_loop);
                 if std::mem::take(&mut self.net.start_due) && self.net_playgame() {
-                    self.net_launch_sync();
-                    self.start_from_layout(event_loop);
+                    self.fe_net_launch(event_loop);
                 }
             }
             // the program is ending (a playback's end with no front end, `replay_exit_check`):
@@ -1035,11 +1065,19 @@ impl ApplicationHandler for App {
                         _ => 1,
                     };
                     self.replay.loop_count += 1;
+                    // TEST GLUE `NFS_TEST_IDLE=<tick>`: from that game tick on the self-driving window race lets go of the throttle
+                    // and holds the handbrake (the car comes to a stand where it is)
+                    let idle_from = nfs_game::config::cfg().nfs_test_idle.as_str().and_then(|v| v.trim().parse::<u64>().ok());
                     for _ in 0..n {
                         // **TEST GLUE** (not in the original): `--follow` without `--autotest` drives a windowed race itself (the scripted
                         // pursuit steers, the throttle is held), so a live frame-time measurement has a moving car
                         if self.follow_road && self.glue.autotest.is_none() {
-                            self.input.press(Action::Throttle);
+                            if idle_from.is_some_and(|t| self.tick >= t) {
+                                self.input.release(Action::Throttle);
+                                self.input.press(Action::Handbrake);
+                            } else {
+                                self.input.press(Action::Throttle);
+                            }
                         }
                         self.simulate();
                         // race over ends `RaceFrame` (0x415D17) and the session loop restarts

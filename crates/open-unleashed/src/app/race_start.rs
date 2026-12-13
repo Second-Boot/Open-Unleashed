@@ -15,6 +15,8 @@ pub(crate) struct AssetRequest<'a> {
     pub(crate) failed: &'static str,
 }
 
+
+pub(crate) use nfs_physics::specs::race_class;
 impl App {
     /// Start the race the front end's own settings describe (the same path the text menu takes).
     /// The "evenstvn" name-box code, cheat bit 3: the launch's per-car routine 0x4EEDA0 sends every
@@ -78,12 +80,66 @@ impl App {
         self.start_race(renderer, Some(window), event_loop);
     }
 
+    /// **The start check 0x4D5730(0) for `Game.GameType` 5** (`TESTDRIVE` 0x5060D0, called at
+    /// 0x506119): its tests in its order, each refusal returning 0, no launch:
+    ///
+    /// * **825** (0x4D57E2…0x4D586D): `zMergedList.Car`'s record not on the racing list
+    ///   (0x4F4450); `id` is the record this port's test drive races for it (the garage
+    ///   selection, `start_test_drive`);
+    /// * **813** (0x4D59EA → 0x4D59F3…0x4D5A9A): `OwnedCars.Car`'s id (slot 0x90, `movsx` of word
+    ///   `+0`) not among the selected tournament's (0x503310) eligible ids (0x504A70) →
+    ///   `Game.GameType` = 4 (0x4D5A5F), one-button **813**;
+    /// * **858** (0x4D5AA3…0x4D5B06): another tournament part-way through (0x504B60) and
+    ///   `[screen+0x174]` clear → two-button **858** kept at `[screen+0x170]`. Its "yes" (the
+    ///   screen's tick 0x4D2C72…0x4D2CA3) sets `+0x174`, runs 0x504BD0 and the check again, with
+    ///   `Game.GameType` 4 by then (0x5060D0 put it back at 0x506128): a tournament race, not the
+    ///   test drive, which is the port's `DialogFor::TournamentReset` answer.
+    ///
+    /// Passed, type 5 goes to the launch with no fee test and no 0x503940 (0x4D58FB: type 4 only).
+    fn start_check_test_drive(&mut self, id: u16) -> bool {
+        if !self.start_check_825(id) {
+            return false;
+        }
+        let Some(cu) = self.career.as_ref() else { return true };
+        let Some(t) = cu.current() else { return true };
+        let sel = garage_sel(cu);
+        let restricted = !cu.career.eligible_garage(t).contains(&sel);
+        let partial = !cu.reset_confirmed && cu.career.partial_elsewhere(&cu.tables, t.id);
+        use nfs_game::dialog::DialogKind;
+        if restricted {
+            tracing::info!("start check 0x4D5730 (type 5): the car does not meet the tournament's restrictions (0x504A70) - notice 813, no launch");
+            self.fe_raise_dialog(DialogKind::One, 813, [0, 0], DialogFor::Notice);
+            return false;
+        }
+        if partial {
+            tracing::info!("start check 0x4D5730 (type 5): another tournament is part-way through (0x504B60) - dialog 858, no launch");
+            self.fe_raise_dialog(DialogKind::Two, 858, [0, 0], DialogFor::TournamentReset);
+            return false;
+        }
+        true
+    }
+
     /// A test drive, `Game.GameType` 6 / 7 / 8. The car is 0x4EB710's per type — 6 a new
     /// `DealerCar.Car`, built fresh (0x4EB7C3…0x4EB859), 7 `UsedCar.Car` and 8 `OwnedCars.Car`,
     /// each the record as it stands (0x4EB7A6, 0x4EB85E → 0x4EB727); the race is 0x4FC0B0's for
     /// 6…8 — `Track1.Track`, one lap, forward, **five** traffic cars — with **no** opponents
     /// (0x4ECF00) and no cops.
     pub(crate) fn start_test_drive(&mut self, game_type: u8, event_loop: &LoopCtl) {
+        if self.fe.menu.is_none() {
+            return;
+        }
+        // `prerace.lay`'s `TESTDRIVE` (0x5060D0) runs the start check 0x4D5730(0) at 0x506119
+        // before the launch; refused, it puts `Game.GameType` back to 4 (0x506122), which the
+        // port's front end never left. APPROXIMATION: the 825 test takes the garage record type 5 races
+        // (below) in place of `zMergedList.Car`'s record (0x4D57E2), which the port does not keep for type 5.
+        if game_type == game_type::TOURNAMENT_TEST_DRIVE {
+            let id = self.career.as_ref().and_then(|c| c.career.garage.get(garage_sel(c))?.record(&c.tables).map(|r| r.id));
+            if let Some(id) = id
+                && !self.start_check_test_drive(id)
+            {
+                return;
+            }
+        }
         let Some(m) = self.fe.menu.as_ref() else { return };
         // 0x4FC0B0's arms for the two tournament drives (`modes.md` §2): 5 is `prerace.lay`'s
         // `TESTDRIVE` (0x5060D0) on the event `Tournament.RemainingTracks` has selected, and 11 is
@@ -123,7 +179,7 @@ impl App {
             game_type::FINALE_TEST_DRIVE => {
                 let Some(car) = self.career.as_ref().and_then(|c| {
                     let t = c.career.finale_tournament(&c.tables)?;
-                    c.tables.car(t.prize_car as u16).cloned()
+                    c.tables.car_or_first(t.prize_car as u16).cloned()
                 }) else { return };
                 (car, None)
             }
@@ -134,20 +190,21 @@ impl App {
             }
             game_type::USED_TEST_DRIVE => {
                 let Some(o) = self.used_car().cloned() else { return };
-                let Some(car) = self.career.as_ref().and_then(|c| c.tables.car(o.car_id)).cloned() else { return };
+                let Some(car) = self.career.as_ref().and_then(|c| o.record(&c.tables)).cloned() else { return };
                 (car, Some(o))
             }
             _ => {
                 let Some(c) = self.career.as_ref() else { return };
                 let Some(o) = c.career.garage.get(c.car_sel).cloned() else { return };
-                let Some(car) = c.tables.car(o.car_id).cloned() else { return };
+                // the garage object's own record (0x4EB710 hands 0x4EEDA0 the `FECar`, 0x4EB8A2)
+                let Some(car) = o.record(&c.tables).cloned() else { return };
                 (car, Some(o))
             }
         };
         let dealer = (game_type == game_type::DEALER_TEST_DRIVE && self.dealer_cars().is_some()).then_some(self.fe.dealer);
         let paint_set = owned.as_ref().map_or(dealer.map_or(m.paint_idx, |d| d.paint), |o| o.paint_set as usize);
         let mut look = PlayerLook {
-            paint: car.paint_sets.get(paint_set % car.paint_sets.len().max(1)).map(|p| p.colours[0]).unwrap_or([0xD4, 0x10, 0x10]),
+            paint: super::race_setup::exterior_paint(&car, paint_set),
             owned_paint: match (owned.as_ref(), dealer) {
                 (Some(o), _) if !car.paint_sets.is_empty() => Some(Self::paint_of(&car, o)),
                 (None, Some(d)) if !car.paint_sets.is_empty() => Some(Paint::owned(&car, d.paint, d.interior, 0, 0, 0)),
@@ -166,7 +223,7 @@ impl App {
         // the player's `nfs5.car` record is the car 0x4EB710 took for this type — what the dash
         // calibration and the replay's car read (`player_car_id`); until 2026-10-01 a test drive
         // kept the last race's record here (EV1 audit)
-        self.player_car_id = Some(car.id);
+        self.set_player_car(&car);
         // `RACE_TYPE` 0 for 5…8 and 11: `Game.Difficutly` / `Game.Damage` (0x4EB56C), the camera list
         self.launch_skill_damage(game_type, self.race_skill, false);
         let car = self.cheat_993(car);
@@ -175,6 +232,8 @@ impl App {
             (Some(o), Some(cu)) => o.parts.iter().filter_map(|id| cu.tables.parts.iter().find(|p| p.id == *id)).flat_map(|p| p.geometry_swaps.iter().copied()).collect(),
             _ => Vec::new(),
         };
+        // the start check said yes: the hand-off and the front end's exit (0x4D5B53, 0x4D2DE0)
+        self.fe_launch_handoff();
         // 0x4D52EA: the launch saves the profile once the start check said yes
         self.launch_save();
         tracing::info!(track = track_name, car = car.model, game_type, "front end: test drive");
@@ -182,12 +241,7 @@ impl App {
         let Some((t, c, sim)) = self.load_assets(req) else { return };
         self.track = t;
         self.car = c;
-        let race_class = car.sim.to_lowercase().starts_with("gt") || car.sim.starts_with("935");
-        self.specs = CarSpecs::from_sim(&sim, race_class);
-        // `.TINYCAR` (cheat bit 1) at the `.sim` load, 0x49C9B2
-        if self.cheat_bits & CHEAT_TINY != 0 {
-            self.specs.apply_tinycar();
-        }
+        self.specs = self.player_specs(&sim, &car.sim);
         // a record car brings its parts, their wear and its setup, as a career race does
         if let (Some(o), Some(cu)) = (owned.as_ref(), self.career.as_ref()) {
             let parts: Vec<&nfs_formats::career::Part> = o.parts.iter().filter_map(|id| cu.tables.parts.iter().find(|p| p.id == *id)).collect();
@@ -250,7 +304,7 @@ impl App {
         self.apply_race_setup(rs);
         // the dials' calibration is the player's own `nfs5.car` record (a quick race's choice
         // used to linger here)
-        self.player_car_id = Some(req.car.id);
+        self.set_player_car(&req.car);
         let car = self.cheat_993(req.car.clone());
         self.mission = req.mission.clone();
         self.skill = None;
@@ -278,13 +332,7 @@ impl App {
         }
         self.track = t;
         self.car = c;
-        let race_class =
-            car.sim.to_lowercase().starts_with("gt") || car.sim.starts_with("935");
-        self.specs = CarSpecs::from_sim(&sim, race_class);
-        // `.TINYCAR` (cheat bit 1) at the `.sim` load, 0x49C9B2
-        if self.cheat_bits & CHEAT_TINY != 0 {
-            self.specs.apply_tinycar();
-        }
+        self.specs = self.player_specs(&sim, &car.sim);
         // the purchased parts, then the setup sliders — the order 0x49CB50 runs
         // them in, and both of them before anything reads the block
         // A car with no garage record behind it and no parts of its own (the era finale's
@@ -342,6 +390,8 @@ impl App {
         let Some(cu) = self.career.as_mut() else { return false };
         let Some(req) = cu.start_finale() else { return false };
         let skill = req.skill;
+        // the start check said yes: the hand-off and the front end's exit (0x4D5B53, 0x4D2DE0)
+        self.fe_launch_handoff();
         if !self.load_career_race(req) {
             return false;
         }
@@ -356,12 +406,15 @@ impl App {
         if cu.career.garage.is_empty() {
             return false;
         }
-        let g = cu.car_sel.min(cu.career.garage.len() - 1);
+        let g = garage_sel(cu);
         let row = self.fe.remaining_sel;
         let Some(req) = cu.start_selected_event(g, row) else { return false };
         let owned = cu.career.garage.get(g).cloned();
-        let entry = owned.as_ref().and_then(|o| cu.tables.car(o.car_id)).cloned();
+        let entry = owned.as_ref().and_then(|o| o.record(&cu.tables)).cloned();
         let skill = req.skill;
+        // the start check said yes (813 / 858 / 857 passed, the fee paid): the hand-off and the
+        // front end's exit (0x4D5B53, 0x4D2DE0)
+        self.fe_launch_handoff();
         if !self.load_career_race(req) {
             return false;
         }
@@ -391,6 +444,8 @@ impl App {
         let idx = cu.career.current_mission(&cu.tables).unwrap_or(0);
         let Some(req) = cu.mission_request(idx) else { return false };
         let skill = req.skill;
+        // type 9 passes the start check unasked: the hand-off and the front end's exit (0x4D5B53, 0x4D2DE0)
+        self.fe_launch_handoff();
         // 0x4EB51C…0x4EB544: `RACE_TYPE` 0 when any of the five `+0xD4` words is set, else 4
         let opponents = req.mission.as_ref().is_some_and(|m| m.mission.opponents.iter().any(|(per, _)| *per != 0));
         if !self.load_career_race(req) {
@@ -485,6 +540,49 @@ impl App {
     ///   `+0xE6` (0x4EB64F) and `DAMAGE` 1 (0x4EB659);
     /// * 4 — **0x4EB66B**: mission `+0x56`, `DAMAGE` 1.
     ///
+    /// The 1648 bytes of the race car's own record (`player_car_rec`) when the catalogue's record of
+    /// its id is not the same — a profile car carrying an edited or add-on record (`savegame.md`
+    /// §4.7b), found among the loaded cars by its parsed record. `None` for a catalogue car.
+    pub(crate) fn player_record_image(&self) -> Option<Vec<u8>> {
+        use nfs_formats::fedata::CAR_RECORD_SIZE;
+        use nfs_game::save::car::RECORD;
+        let rec = self.player_car_rec.as_deref()?;
+        let c = self.career.as_ref()?;
+        if c.tables.car(rec.id) == Some(rec) {
+            return None;
+        }
+        c.career.garage.iter().chain(&c.career.market).filter_map(|o| o.saved.as_deref()).find(|s| s.record == *rec)?.car.image.get(RECORD..RECORD + CAR_RECORD_SIZE).map(<[u8]>::to_vec)
+    }
+
+    /// The player car's specs from its `.sim` `sim` (named `sim_name`): `CarSpecs::from_sim` with the grip column of
+    /// [`race_class`], then `.TINYCAR` (cheat bit 1) at the `.sim` load, 0x49C9B2.
+    pub(crate) fn player_specs(&self, sim: &nfs_formats::sim::CarSim, sim_name: &str) -> CarSpecs {
+        let mut specs = CarSpecs::from_sim(sim, race_class(sim_name));
+        if self.cheat_bits & CHEAT_TINY != 0 {
+            specs.apply_tinycar();
+        }
+        specs
+    }
+
+    /// The race's player car: its id (`player_car_id`) and the record itself (`player_car_rec`) —
+    /// the object 0x4EB710 hands 0x4EEDA0, whose own record the needles are read off.
+    /// The player car's `.CABRIODOWN` for the race model's slot 19 (`CarUpload::race_roof`, the body `car_body` reads):
+    /// `Car.Roof`'s row for a cabriolet, 0 for any other body.
+    pub(crate) fn race_roof(&self) -> u32 {
+        if self.car.cabrio { self.choice_index(choice::CAR_ROOF).map_or(0, |(i, _)| i as u32) } else { 0 }
+    }
+
+    pub(crate) fn set_player_car(&mut self, car: &nfs_formats::fedata::CarCatalogEntry) {
+        self.player_car_id = Some(car.id);
+        self.player_car_rec = Some(Box::new(car.clone()));
+    }
+
+    /// The race car's own record ([`Self::set_player_car`]) while it is still the one of `player_car_id`;
+    /// `None` when an id was set without it (then the catalogue's record of the id is the car's).
+    pub(crate) fn player_record(&self) -> Option<&nfs_formats::fedata::CarCatalogEntry> {
+        self.player_car_rec.as_deref().filter(|r| Some(r.id) == self.player_car_id)
+    }
+
     /// The camera list: 0x4EB710 → 0x4EEDA0 appends `.CAMERA` from `Camera.1…4` for slot 0 at every
     /// launch (0x4EF02A…0x4EF0F5), whatever the type (`start_from_layout`'s own comment).
     pub(crate) fn launch_skill_damage(&mut self, game_type: u8, own_skill: u8, opponents: bool) {
@@ -508,6 +606,20 @@ impl App {
         // machine's launch - 0x4B4DA0 sends the stream and runs the barrier 0x48D6A0
         if !self.net_playgame() {
             return;
+        }
+        self.fe_net_launch(event_loop);
+    }
+
+    /// A launch past the room's checks (`net_playgame`): with a live link the hand-off and the front
+    /// end's exit come first (0x4D5730 sends type 3 straight to 0x4D5B53, and 0x4B4DA0's stream and
+    /// barrier run after the front end is over), then `net_launch_sync`, then the launch.
+    pub(crate) fn fe_net_launch(&mut self, event_loop: &LoopCtl) {
+        // the start check 0x4D5730's car tests (825 / 814), before its hand-off 0x4D5B53
+        if !self.start_check_cars() {
+            return;
+        }
+        if self.net.session.as_ref().is_some_and(|n| n.established()) {
+            self.fe_launch_handoff();
         }
         self.net_launch_sync();
         self.start_from_layout(event_loop);
@@ -542,9 +654,16 @@ impl App {
                 _ => {}
             }
         }
-        let Some(m) = self.fe.menu.as_ref() else { return };
+        if self.fe.menu.is_none() {
+            return;
+        }
         // `zMergedList.Car`'s own car — the garage half's own record while `car_garage` holds
         let Some(car) = self.logo_car(Some("zMergedList.Car"), None).cloned() else { return };
+        // types 0…3 past the start check's car test (`start_check_cars`, 0x4D57E2 / 0x4D587F, run
+        // by `fe_net_launch`): the hand-off and the front end's exit (0x4D5B53, 0x4D2DE0) — before
+        // the knockout start and the save of the run's tail
+        self.fe_launch_handoff();
+        let Some(m) = self.fe.menu.as_ref() else { return };
         // **the car's camera list** — the launch chain's first per-car routine (0x4EB710 → 0x4EEDA0,
         // 0x4EBA4D) appends `.CAMERA` 0x148 for slot 0 from `Camera.1 … Camera.4` (0x4EF02A…0x4EF0F5),
         // after `fe.txt`'s `car[0].camera`, and 0x4B6560 keeps the last record of an id, so the list
@@ -559,11 +678,11 @@ impl App {
         // 0x4EBBA0's arm for 0 and 1: `OpponentCar.Car`'s choice and the player's
         // `zMergedList.Car` record feed 0x4F4FA0 (`quick_opponents` in the race set-up)
         self.opp_choice = m.opp_car as u32;
-        self.player_car_id = Some(car.id);
         // 0x4EB470: `SKILL = Game.Difficutly` for `RACE_TYPE` 0, 1, 3 outside mode 9 and for the
         // knockout series (mode 2) — every game type this launch takes. Before the series start,
         // whose driver draw 0x4E3160 reads it.
         self.race_skill = m.difficulty.min(2);
+        self.set_player_car(&car);
         let track_name = match game_type {
             game_type::KNOCKOUT => {
                 // 0x4D52CB: a series is started unless one is running (0x4DDF00 / 0x4DDF30)
@@ -653,13 +772,7 @@ impl App {
         let Some((t, c, sim)) = self.load_assets(req) else { return };
         self.track = t;
         self.car = c;
-        let race_class =
-            car.sim.to_lowercase().starts_with("gt") || car.sim.starts_with("935");
-        self.specs = CarSpecs::from_sim(&sim, race_class);
-        // `.TINYCAR` (cheat bit 1) at the `.sim` load, 0x49C9B2
-        if self.cheat_bits & CHEAT_TINY != 0 {
-            self.specs.apply_tinycar();
-        }
+        self.specs = self.player_specs(&sim, &car.sim);
         // the garage car's parts, then its sliders — 0x49CB50's order (`loaders.md` §1.3,
         // `physics.md` §3a), both before anything reads the block
         if let Some((parts, setup)) = &garage {
@@ -826,6 +939,7 @@ impl App {
         // not paused: `[0x606860] = 0` (0x413ECB) and the bar's `+0x199` too (0x42E030, 0x426A89)
         self.replay.frozen = false;
         self.replay.race_over = false;
+        self.replay.escaped = None;
         // the camera slots (0x4640B0 at 0x4B6DB9)
         self.camera_slot_reset();
         let race_pass = std::mem::take(&mut self.race_pass);
@@ -833,15 +947,20 @@ impl App {
         if !race_pass {
             // the session's HUD (0x4B6878 → 0x424460 → `HUD_init` 0x41E170): live, the options'
             // MAP / MAPSCALE / REARVIEWMIRRROR, TRANSLUCENCY's box (0x425298), the map's suspend
-            // cleared; a pass keeps them (`HudKeys`)
+            // cleared; a pass keeps them (`HudKeys`). A playback's layout record and box are the
+            // recording's (`hud_layout`, `hud_boxes_at_setup`: the setup runs after `Replay_begin`)
             self.hud_state.hud_keys = HudKeys::new(
                 self.choice_index(choice::DISPLAY_MAP).map_or(1, |(i, _)| i),
                 self.choice_index(choice::DISPLAY_MAP_SCALE).map_or(4, |(i, _)| i.min(4)),
                 self.choice_index(choice::DISPLAY_REAR_VIEW).is_some_and(|(i, _)| i != 0),
-                self.choice_index(choice::DISPLAY_TRANSLUCENCY).is_none_or(|(i, _)| i == 0),
+                self.hud_boxes_at_setup(),
             );
             self.hud_state.slides.map = (0, 0);
             self.hud_state.slides.mirror = (0, 0);
+            // the factory makes the trays at their record's places (0x424460): no drag carried over
+            crate::hud::drag::reset_session();
+            self.hud_state.tray_grabs.clear();
+            self.hud_state.tray_event = None;
             // `HReplay` 0x42C910, built by the same factory (0x424F90 / 0x424FA6)
             self.hud_state.replay_bar = nfs_game::replay::BarState::new();
             self.hud_state.hud_clock_base = -(self.pause_offset + self.pause_ticks);
@@ -916,6 +1035,13 @@ impl App {
                 opponent_transmission: Some(self.option_automatic()),
                 // the mission's launch words (0x4EC040), the block's copy a playback runs the HUD from
                 mission: self.mission.as_ref().map(|m| nfs_game::replay::mission_words(&m.mission)),
+                // the player's own record when the catalogue's of its id is another (a mod car): the block
+                // 0x4EEDA0 wrote holds that record's sound set, body style and needles
+                car_record: self.player_record_image(),
+                // `SPEEDUNITS` 0x5D, the accessor dump's (0x4ED653): a playback restores it with the block
+                speed_units: Some(u32::from(self.session_mph())),
+                // the Display globals 0x5B…0x69 the dump left in the block: a playback restores them with it
+                display: Some(self.session_display()),
             };
         }
         self.replay.setup.seed = self.traffic_seed;
@@ -1055,11 +1181,27 @@ impl App {
                 // `.CABRIODOWN` 0x24B: the player's car (kind 1) keeps `Car.Roof`, which 0x4F1E40
                 // forces to 0 on a car without the convertible flag; every other car is sent 0
                 // (0x4EEF0C…0x4EEF1A)
-                race_roof: Some(if self.car.cabrio { self.choice_index(choice::CAR_ROOF).map_or(0, |(i, _)| i as u32) } else { 0 }),
+                race_roof: Some(self.race_roof()),
                 skidpad: self.skidpad_rule(),
             },
-        )
-        .expect("car");
+        );
+        // PLATFORM GLUE: a model whose `.crp` reads but whose geometry does not parse (a broken
+        // mod file) has no counterpart in the original, which would read past the table; a missing
+        // or unreadable `.crp` already became `eden2` in `CarAssets::load` (0x442358). The race is
+        // not started: the error names the file, and the game goes back to the menu, or ends when
+        // it was started straight into a race.
+        let car = match car {
+            Ok(car) => car,
+            Err(e) => {
+                tracing::error!(file = %format!("{}.crp", self.car.model), dir = %self.paths.car_model_dir().display(), error = %e, "the player's car model failed to load; the race is not started");
+                self.renderer = Some(renderer);
+                self.window = window;
+                if !self.leave_race() {
+                    event_loop.exit();
+                }
+                return;
+            }
+        };
         let sky_level = nfs_game::sky::forced_level().unwrap_or_else(|| self.choice_index(choice::GRAPHICS_SKY_RENDERING).map_or(0, |(i, _)| i));
         // a new session's race load reseeds 0x538040 at the HUD's init (`HMissionSummary`'s
         // constructor, 0x428C2D; see `fe_rng`), which comes before the loop's pass remakes the sky
@@ -1080,8 +1222,11 @@ impl App {
         if night {
             tracing::info!(track = self.track.name, "night track");
         }
-        let mph = self.choice_index(choice::DISPLAY_SPEED_UNITS).is_some_and(|(i, _)| i != 0);
-        self.hud = Hud::load(&mut renderer, &self.paths, self.dials, night, mph);
+        // `SPEEDUNITS [0x657DC0]` picks HSpeedometer's face group (0x42E741 / 0x42E7D6): a playback's is the recording's
+        let mph = self.hud_mph();
+        // ENHANCEMENT E53 (open font): the HUD's fonts are rasterised at its own scale (physical / logical pixels)
+        let hud_px = self.glue.shot_target.map_or_else(|| renderer.size().1 as f32 / self.hud_logical_on(&renderer).1 as f32, |t| t.2);
+        self.hud = Hud::load(&mut renderer, &self.paths, self.dials, night, mph, hud_px);
         self.hud_state.wrong_way_blink = (0, 0, true);
         // the race pointer's place now and no ticks left (0x425281…0x4252A8)
         self.hud_state.race_pointer.reset(self.fe.cursor);
@@ -1223,8 +1368,10 @@ impl App {
         if self.specs.parts.iter().any(|p| p.state != p.carried) {
             tracing::info!(states = ?self.specs.parts.iter().map(|p| (p.kind, p.carried, p.state)).collect::<Vec<_>>(), "0x493CF0(car, 1): the carried zones unfolded from the parts");
         }
-        // the body the car actually collides with (`BndP`, `RE/notes/car-model.md` §12)
-        let (pts, half) = nfs_game::world::car_body(&self.car, self.cheat_bits & CHEAT_TINY != 0);
+        // the body the car actually collides with (`BndP`, `RE/notes/car-model.md` §12), under slot 19's
+        // race style: the roof is the upload's `.CABRIODOWN`
+        let race_roof = self.race_roof();
+        let (pts, half) = nfs_game::world::car_body(&self.car, self.cheat_bits & CHEAT_TINY != 0, race_roof);
         vehicle.set_car_body(pts, half);
         // `Car_raceInit` 0x410730 → `Car_placeAtSlice` 0x49B090 (0x41095C) with `Grid_slot`'s
         // slice and offset; the human is not an opponent (`car+0x52C & 8` clear), dir +1 (the
@@ -1245,6 +1392,8 @@ impl App {
             self.car_pos = vehicle.draw_origin();
             self.prev_car_pos = self.car_pos;
         }
+        // `Car_reset`'s wheel clear after either placement (0x410B29…0x410C21)
+        vehicle.clear_wheels();
         // …then the opponents' (`Cars_resetAll` 0x4110A0: `Car_reset(racer[i], i)` in registration
         // order, the human first): `Car_placeAtSlice` 0x49B090 with dir +1 — the port's reversed
         // table already turns the slices round. An opponent (`car+0x52C & 8`) on the race's first
@@ -1256,6 +1405,7 @@ impl App {
                 if let Some(o) = self.road.opponents.get_mut(k) {
                     o.vehicle.game_tick = self.tick;
                     o.vehicle.place_at_slice(&world.collision, &o.specs, t.frame(sl, false), off, true, false);
+                    o.vehicle.clear_wheels();
                 }
             }
         }
@@ -1310,8 +1460,7 @@ impl App {
     fn race_player_paint(&mut self) -> Paint {
         // the driven car's catalogue record gives the stripe and interior colours that go with
         // the paint (0x443DB0, `car-model.md` §5.0a)
-        let player_paint = nfs_formats::fedata::parse_car_catalog(&std::fs::read(self.paths.fe_data().join("Data").join("nfs5.car")).unwrap_or_default())
-            .unwrap_or_default()
+        let player_paint = super::race_end::car_catalog(&self.paths)
             .iter()
             .find(|c| c.sim.eq_ignore_ascii_case(&self.sim_name) && c.model.eq_ignore_ascii_case(&self.car.model))
             .map(|c| Paint::matching(c, self.paint))
@@ -1342,6 +1491,7 @@ impl App {
         // front-end launch the name argument 0x4EEDA0 sends to both (0x4EEDF1 / 0x4EEE7E)
         let plate = if self.fe0 { self.registry.get("car[0].license").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) } else { None };
         let mut text = self.page_text(0, plate.as_deref().unwrap_or(&self.player_name), None);
+        text.race_number = player_base_race_number(self.fe0, text.race_number);
         // a garage car brings its own race number (the front end's 0x4D1800 from `DecalNum`)
         if let (Some(n), true) = (self.owned_decal, self.owned_paint.is_some_and(|p| p.exterior == self.paint)) {
             text.race_number = n as i32;
@@ -1407,13 +1557,10 @@ impl App {
         }
         // the dash needles' calibration, off the player's `nfs5.car` record (the same pick as the
         // grid's: the chosen car id, else the model's first record with a sim)
-        let catalog = nfs_formats::fedata::parse_car_catalog(
-            &std::fs::read(self.paths.fe_data().join("Data").join("nfs5.car")).unwrap_or_default(),
-        )
-        .unwrap_or_default();
+        let catalog = super::race_end::car_catalog(&self.paths);
         if let Some(e) = self
-            .player_car_id
-            .and_then(|id| catalog.iter().find(|c| c.id == id))
+            .player_record()
+            .or_else(|| self.player_car_id.and_then(|id| catalog.iter().find(|c| c.id == id)))
             .or_else(|| catalog.iter().find(|c| c.model.eq_ignore_ascii_case(&self.car.model) && !c.sim.is_empty()))
         {
             car.set_dash(e.dash[0], e.dash[1], e.dash[2], e.dash[3]);
@@ -1552,3 +1699,30 @@ pub(crate) fn fe_laps(circuits: &[String], track: &str, laps: u32) -> u32 {
 /// `TRAFFIC_DENSITY` 0..3 → number of traffic cars for a single race, quick knockout and knockout:
 /// `_ftol(index · 2.5)` (0x4FC13B, `traffic.md` §1). Career events use `{0, 2, 4, 8}` instead.
 pub(crate) const TRAFFIC_COUNT: [u32; 4] = [0, 2, 5, 7];
+
+/// The player's `.RACENUMBER` (`FECar+0x688`, key 0x24D streamed at 0x4EF15D) before a garage car's own number replaces it.
+///
+/// A front-end launch builds the player's `FECar` for a catalogue car at 0x4EB8D5…0x4EB90E: 0x4EB710 hands the accessor slots
+/// 34, 33, 32, 31, 30, 29, 36 to the constructor 0x4EE3B0 → `FECar::init` 0x4EEBA0, and slot 34 of a catalogue car is 0x502710,
+/// which answers **−1** ("none", `controls.md` §4.137: a quick race has package 0 and no decal); −1 prints nothing. Only a launch
+/// with no front end (`fe = 0`) reads the registry's `car[0].racenumber`; a missing key stays 0 there as in the original, whose
+/// 0x4B4DA0 clears the option block 0x6573E8 (0x3E24 bytes, 0x4B4DAA…0x4B4DB6; `.RACENUMBER` is 0x65859C) before the keys
+/// are applied — which is why the shipped `fe.txt` carries −1.
+fn player_base_race_number(fe0: bool, registry_value: i32) -> i32 {
+    if fe0 { registry_value } else { -1 }
+}
+
+#[cfg(test)]
+mod player_race_number_tests {
+    use super::player_base_race_number;
+
+    /// A quick race from the front end prints no number whatever the registry holds (a Windows user without
+    /// `car[0].racenumber` read 0 and got "00"); an `fe = 0` launch keeps the registry's value.
+    #[test]
+    fn a_front_end_catalogue_car_has_no_number() {
+        assert_eq!(player_base_race_number(false, 0), -1);
+        assert_eq!(player_base_race_number(false, 7), -1);
+        assert_eq!(player_base_race_number(true, 0), 0);
+        assert_eq!(player_base_race_number(true, -1), -1);
+    }
+}

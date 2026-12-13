@@ -14,6 +14,8 @@
 
 use crate::*;
 
+pub(crate) use nfs_assets::car::{FALLBACK_PAINT, exterior_paint};
+
 /// The player car's colours as the race draws them: the body colour the race compares against
 /// (`App::paint`), the owned / custom paint (`App::owned_paint`) and the race number
 /// (`App::owned_decal`).
@@ -35,7 +37,7 @@ impl PlayerLook {
     /// compares against too. No race number. The text menu's and the layout front end's single
     /// race and the text menu's knockout round all took this.
     pub(crate) fn from_menu(m: &FeCatalogues, car: &nfs_formats::fedata::CarCatalogEntry) -> Self {
-        let mut look = Self::plain(car.paint_sets.get(m.paint_idx % car.paint_sets.len().max(1)).map(|p| p.colours[0]).unwrap_or([0xD4, 0x10, 0x10]));
+        let mut look = Self::plain(exterior_paint(car, m.paint_idx));
         if let Some(p) = App::menu_custom_paint(m, car) {
             (look.paint, look.owned_paint) = (p.exterior, Some(p));
         }
@@ -642,7 +644,7 @@ mod parity {
             o.road.cop_count = 4;
             o.owned_paint = None;
             o.owned_decal = None;
-            o.paint = entry.paint_sets.get(m.paint_idx % entry.paint_sets.len().max(1)).map(|p| p.colours[0]).unwrap_or([0xD4, 0x10, 0x10]);
+            o.paint = exterior_paint(&entry, m.paint_idx);
             if let Some(p) = App::menu_custom_paint(&m, &entry) {
                 (o.paint, o.owned_paint) = (p.exterior, Some(p));
             }

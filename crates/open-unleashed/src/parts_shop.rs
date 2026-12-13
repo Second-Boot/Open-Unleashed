@@ -85,7 +85,7 @@ pub struct PartsShop {
 
 /// The garage car `OwnedCars.Car` is on.
 fn car_of(c: &CareerUi) -> Option<usize> {
-    (!c.career.garage.is_empty()).then(|| c.car_sel.min(c.career.garage.len() - 1))
+    (!c.career.garage.is_empty()).then(|| crate::app::garage_sel(c))
 }
 
 /// Rows grouped the way every parts list draws them: a category heading over a row whose category
@@ -133,8 +133,7 @@ pub fn grouped<'a>(items: impl IntoIterator<Item = (&'a Part, ListCell)>, string
             rows.push(ListRow::Header(cat.and_then(|id| strings.get(id)).unwrap_or("").to_string(), false));
             owner.push(k);
         }
-        let name = strings.get(p.name_string_id).unwrap_or("").to_string();
-        let text = if family_prefix { format!("{} {name}", p.family) } else { name };
+        let text = if family_prefix { part_title(p, strings) } else { strings.get(p.name_string_id).unwrap_or("").to_string() };
         rows.push(ListRow::Columns(vec![ListCell { align: None, fade: 0xFF, anchor: String::new(), dx: 3.0, text }, right]));
         owner.push(k);
     }
@@ -172,7 +171,7 @@ impl PartsShop {
     /// flag is set (0x5153A0). The price is four pixels left of `ID_PRICEPOS`.
     pub fn all_parts_rows(c: &CareerUi, strings: &Strings, open: [bool; 2]) -> Option<(Vec<ListRow>, Vec<AllPartsRow>)> {
         let idx = car_of(c)?;
-        let car = c.tables.car(c.career.garage[idx].car_id)?;
+        let car = c.career.garage[idx].record(&c.tables)?;
         let title = car.display_name.to_string();
         let mut rows = vec![ListRow::Header(strings.get(2550).unwrap_or_default().replacen("%s", &title, 1), open[0])];
         let mut kinds = vec![AllPartsRow::Header];
@@ -277,6 +276,33 @@ impl PartsShop {
     pub fn install_pick(&self, c: &CareerUi, strings: &Strings) -> Option<InstallRow> {
         let (_, rows) = Self::install_rows(c, strings);
         self.install_sel.and_then(|r| rows.get(r).copied())
+    }
+
+    /// The text of `Parts.AllParts`'s current row `sel`: `(title, description)` of the part it
+    /// stands for - the title is slot 12 0x515CC0 (`"%s %s"` of `record+8` = family and
+    /// `0x4E06D0(record+4)`, kind 1 a shop part / kind 2 a spare via 0x518B80), the description
+    /// the override 0x515D60 (`FEStrings[record+4 + 0x1F4]`). `None` while a section header
+    /// (kind 0) or nothing is current (0x515DCA reads an uninitialised slot there).
+    pub fn all_parts_text(c: &CareerUi, strings: &Strings, open: [bool; 2], sel: Option<usize>) -> Option<(String, Option<String>)> {
+        let (_, kinds) = Self::all_parts_rows(c, strings, open)?;
+        let item = Self::all_parts_pick(&kinds, sel?)?;
+        let (p, _) = c.career.shop_item_part(&c.tables, item)?;
+        Some(part_text(p, strings))
+    }
+
+    /// The same two texts for `Parts.InstallList`'s current row - slot 12 0x516B50 and the
+    /// override 0x516BA0 index the accessor's vector by the current row (slot 0x28). Row 0, the
+    /// constructor's, while no row was clicked.
+    pub fn install_text(&self, c: &CareerUi, strings: &Strings) -> Option<(String, Option<String>)> {
+        let row = match self.install_pick(c, strings) {
+            Some(r) => r,
+            None => *c.career.install_list(&c.tables, car_of(c)?).first()?,
+        };
+        let p = match row {
+            InstallRow::Fitted(id) => c.tables.parts.iter().find(|p| p.id == id)?,
+            InstallRow::Spare(i) => c.career.spare_part(&c.tables, i)?.0,
+        };
+        Some(part_text(p, strings))
     }
 
     /// Whether row `row` of `Parts.OwnedDamageRepairList` may become the current row —
@@ -537,6 +563,17 @@ pub fn stock_and_installed<'a>(c: &'a CareerUi, car: usize) -> (Vec<&'a Part>, V
     (stock, c.career.installed_parts(&c.tables, car))
 }
 
+/// A part's `"%s %s"` title: family and localised name (0x515D2E...0x515D42, 0x516B69...0x516B84, and the row draws
+/// [`grouped`] lists).
+fn part_title(p: &Part, strings: &Strings) -> String {
+    format!("{} {}", p.family, strings.get(p.name_string_id).unwrap_or_default())
+}
+
+/// A part's title and its description `FEStrings[name id + 0x1F4]` (0x515DCE, 0x516BB5).
+fn part_text(p: &Part, strings: &Strings) -> (String, Option<String>) {
+    (part_title(p, strings), strings.get(p.name_string_id + 500).map(str::to_string))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -727,5 +764,61 @@ mod tests {
         shop.repair.clear();
         assert!(shop.click(Some(&ui), &strings, "Parts.OwnedDamageRepairList", basketed_row));
         assert_eq!(shop.owned_sel, Some(basketed_row), "freed from the basket, selectable again");
+    }
+
+    /// 0x515CC0 / 0x515D60 (`Parts.AllParts`) and 0x516B50 / 0x516BA0 (`Parts.InstallList`) read
+    /// the accessor's **current row**: the title is `"%s %s"` of family and localised name, the
+    /// description `FEStrings[name id + 0x1F4]`. A section header (or no row) has no part.
+    #[test]
+    fn the_part_text_accessors_follow_the_current_row() {
+        use nfs_game::career::{Career, CareerTables, OwnedCar};
+        let Ok(paths) = nfs_assets::GamePaths::locate() else {
+            eprintln!("skipping: original game data not found");
+            return;
+        };
+        let parts = vec![part(1, 4, "Springs"), part(2, 2, "Brakes"), Part { family: "911".into(), ..part(11, 4, "Springs") }];
+        let mut rec = vec![0u8; nfs_formats::fedata::CAR_RECORD_SIZE];
+        rec[0..2].copy_from_slice(&76u16.to_le_bytes());
+        rec[0x3BC..0x3BE].copy_from_slice(&2i16.to_le_bytes());
+        rec[0x3BE..0x3C0].copy_from_slice(&1i16.to_le_bytes());
+        rec[0x3C0..0x3C2].copy_from_slice(&2i16.to_le_bytes());
+        let catalog = nfs_formats::fedata::parse_car_catalog(&rec).unwrap();
+        let tables = CareerTables { raw: Default::default(), tracks: vec![], tournaments: vec![], parts, personalities: vec![], missions: vec![], strings: Default::default(), catalog, package_count: 0 };
+        let mut career = Career::default();
+        career.garage.push(OwnedCar::construct(&tables, 76, 0, 0));
+        career.spares.push(nfs_game::shop::SparePart { id: 11, state: 0.0 });
+        let mut ui = crate::career_ui::CareerUi::load(&paths).unwrap();
+        ui.tables = tables;
+        ui.career = career;
+        let mut strings = Strings::default();
+        for id in [1u32, 2, 11] {
+            strings.by_id.insert(5000 + id, format!("Name{id}"));
+            strings.by_id.insert(5500 + id, format!("Desc{id}"));
+        }
+        // Parts.AllParts: the spare (second section) is picked by its row
+        let open = [false, true];
+        let (_, kinds) = PartsShop::all_parts_rows(&ui, &strings, open).unwrap();
+        assert_eq!(PartsShop::all_parts_text(&ui, &strings, open, Some(0)), None, "a section header has no part");
+        assert_eq!(PartsShop::all_parts_text(&ui, &strings, open, None), None, "no current row");
+        let row = kinds.iter().position(|k| matches!(k, AllPartsRow::Sell(_))).unwrap();
+        let (title, desc) = PartsShop::all_parts_text(&ui, &strings, open, Some(row)).unwrap();
+        assert_eq!(title, "911 Name11");
+        assert_eq!(desc.as_deref(), Some("Desc11"));
+        // Parts.InstallList: row 0 until a click, then the clicked row
+        let (_, list) = PartsShop::install_rows(&ui, &strings);
+        assert!(list.len() >= 2, "the car's parts and the spare");
+        let id_of = |r: InstallRow| match r {
+            InstallRow::Fitted(id) => id,
+            InstallRow::Spare(i) => ui.career.spare_part(&ui.tables, i).unwrap().0.id,
+        };
+        let title_of = |id: i16| format!("{} Name{id}", ui.tables.parts.iter().find(|p| p.id == id).unwrap().family);
+        let mut shop = PartsShop::default();
+        let (first, last) = (id_of(list[0]), id_of(*list.last().unwrap()));
+        assert_ne!(first, last);
+        assert_eq!(shop.install_text(&ui, &strings).unwrap().0, title_of(first));
+        shop.install_sel = Some(list.len() - 1);
+        let (title, desc) = shop.install_text(&ui, &strings).unwrap();
+        assert_eq!(title, title_of(last));
+        assert_eq!(desc, Some(format!("Desc{last}")));
     }
 }

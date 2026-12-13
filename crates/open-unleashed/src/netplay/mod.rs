@@ -128,13 +128,13 @@ fn with_probe(mut n: Net) -> Net {
     n
 }
 
-/// What a joiner's `'j'` carries at `rec+0x48`: `<profile>~<version>~<version>` — captured with the
-/// profile `TEST` as `TEST~3.5~3.5` (`REFERENCE-2026-10-02-SRVE.md` §2); the third field is the version
-/// again, where the earlier reading of the callers' empty string 0x5E8E50 gave an empty game
-/// (the room's own test of it belongs to the lobby's `0xB6` request only, `network.md` §11.28).
+/// What a joiner's `'j'` carries at `rec+0x48`: `<profile>~3.5~<version>` (0x48AA10). The second field
+/// is the builder's literal `"3.5"` (0x5D06FC, appended at 0x48AB7C), the third its argument `net+0x2C`
+/// (the install's `version.txt`, [`game_version`]); the callers' empty string 0x5E8E50 is the password
+/// argument, not a field. Measured on the running original (`REFERENCE-2026-12-07-NE.md`): the joiner's
+/// builder had `net+0x2C` = `3.5` and sent `TEST~3.5~3.5`; with `net+0x2C` set to `3.4` it sent `TEST~3.5~3.4`.
 fn join_identity(who: &str) -> Vec<u8> {
-    let v = game_version();
-    nfs_net::comm::identity::encode(who, &v, &v)
+    nfs_net::comm::identity::encode(who, nfs_net::lobby::PROTOCOL_VERSION, &game_version())
 }
 
 /// 0x48AC90's reading of a typed address: `sscanf(s, "%d.%d.%d.%d.%d", a, b, c, d, &port)`. Four numbers or
@@ -192,7 +192,10 @@ pub struct NetPlay {
     driven: Vec<usize>,
     /// Seats reserved for the network, in the order they are handed out.
     pub seats: Vec<usize>,
-    /// `Comms.Positional`: with it off the `0xBE` broadcast is not sent at all.
+    /// **COMMSPOSITIONAL** `[0x657408]` (option id 0x14) — the race's mode: written by the launch (0x4B4DA0 applies the stream,
+    /// where the launching host's `Comms.Positional` row wins) and read by the race (0x413985 … 0x49F0DB; with it off the `0xBE`
+    /// broadcast is not sent at all). Not the `Comms.Positional` accessor, which is the machine's own menu
+    /// (`App::net.comms_positional`); the two differ on a player whose own row is not the room's.
     pub positional: bool,
     /// The game room over the session — who is in it, their chat and their files
     /// (`nfs_net::room`, `network.md` §10). The host also plays the room object's part.

@@ -99,7 +99,7 @@ impl App {
         if base == "OwnedCar.PackageNum" && self.garage_car().is_some() {
             let n_pkg = CHOICE_ACCESSORS.iter().find(|(n, ..)| *n == "OwnedCar.PackageNum").map_or(8, |(.., o)| o.len()) as i32;
             let Some(c) = self.career.as_mut() else { return };
-            let sel = c.car_sel.min(c.career.garage.len().saturating_sub(1));
+            let sel = garage_sel(c);
             let Some(o) = c.career.garage.get_mut(sel) else { return };
             o.trim.package = ((o.trim.package as i32 + delta).rem_euclid(n_pkg)) as u8;
             return;
@@ -201,10 +201,10 @@ impl App {
 
     /// [`Self::set_accessor`]'s network arms: `true` when one of them took the step.
     fn step_comms_accessor(&mut self, base: &str, delta: i32) -> bool {
-        if base == "Comms.Positional"
-            && let Some(n) = self.net.session.as_mut()
-        {
-            n.positional = !n.positional;
+        // the setter 0x4BC240: the accessor's own row and nothing else — COMMSPOSITIONAL 0x657408 (`NetPlay::positional`) is the
+        // launch's to write; a host's change goes to the players as `(0x14, row)` (`net_sync_options`)
+        if base == "Comms.Positional" {
+            self.net.comms_positional = !self.net.comms_positional;
             return true;
         }
         if base == "Comms.PlayerList"
@@ -226,10 +226,6 @@ impl App {
         }
         if let Some(l) = self.net.lobby.as_mut() {
             match base {
-                "Comms.Positional" => {
-                    l.positional = !l.positional;
-                    return true;
-                }
                 "Comms.IPList" => {
                     let n = l.history.len().max(1);
                     let row = ((l.ip_sel as i32 + delta).rem_euclid(n as i32)) as usize;
@@ -488,6 +484,18 @@ impl App {
                     l.set_pads(pads, self.fe.pads_sel);
                     l.set_deadzone_all(self.fe.deadzone.clone());
                 }
+                // **The main screen's list is built with the session torn down.** `FEMainScreen`'s constructor 0x50FF40
+                // (`callbacklist=ID_MAINSCREEN`, only `GameSetup.lay`; factory 0x50FED0) calls 0x48E9C0 twice: at 0x5100EF
+                // unless the session is in a game room (`+8`, `+0xBF == 0`, `+0xBE`, `+0xDC >= 0`), then again at 0x51018B
+                // whenever the net object exists — so every build of the main screen leaves `net+8 == 0`. Every comms screen
+                // that holds a link replaces it on the bottom layer (`protocol.lay`'s `local` / `peertopeerip` / `modem` and
+                // SIGNON's `serverlist` open with offset −1), so the way back to it builds it again; and the after-race entry
+                // builds it when its room test (0x4D4072…0x4D40A6) fails — a lobby member moved out of its room during the
+                // race (ejected, or the room shut: `0xB2 (−2)`, the link kept by `+0xC6`). The port kept the session there,
+                // whose notice then put the state back to 0xE (`network.md` §11.27a, REFERENCE-2026-12-09-NV-O1).
+                if self.fe.layout_preview.as_ref().is_some_and(|l| callback_list_is(l, "ID_MAINSCREEN")) {
+                    self.fe_session_leave();
+                }
                 self.fe_bind_screen(name);
                 // 0x4D1BD0 on every open: a room named differently goes out (slot 0x7C); the
                 // first screen's swap makes the room when there is none (0x4D5EFD)
@@ -666,9 +674,10 @@ impl App {
         // constructor 0x509CE0 sets row 0 (0x509D96, slot 0x2C on `Comms.Positional`, named at 0x5DA6E8) and the
         // derived ones set theirs after it — `local` (0x50A950) keeps **0**, "input exchange"; `udpip`
         // (0x50B5F0) and `serverlist` (0x50B320) put it on 1; `PeerToPeerIP` does not touch it (the
-        // accessor's own start, 1, 0x50BB1C). A session created from the screen carries it.
-        if let Some(l) = self.net.lobby.as_mut() {
-            l.positional = !name.eq_ignore_ascii_case("local");
+        // accessor's own start, 1, 0x50BB1C). The accessor is the machine's own (`Network::comms_positional`),
+        // written on every open of those three, a session or not (a return to `udpip` over a lobby link too).
+        if let Some(row) = games_screen_positional_row(name) {
+            self.net.comms_positional = row;
         }
         self.bind_screen_widgets();
     }
@@ -922,6 +931,140 @@ impl App {
             }
         }
     }
+
+    /// **The race launch's hand-off, 0x4D5B53** (the tail of the start check 0x4D5730, once every
+    /// check said yes): 0x4B0FA0, the pump stopped (`[fe+0xD4]` slot 4, 0x4D5B60), the network
+    /// session's `+0x20` cleared, the launch sound **`0x4AADB0(20 + 0x538040() % 5)`**
+    /// (0x4D5B6F…0x4D5B81: `fesfx.bnk` slots 20…24) and `[fe+0xF4]` = 0. Every launch from the front
+    /// end ends here — `PLAYGAME` (0x50D274, every game type, `STARTREPLAY` included), the
+    /// tournament screen's re-check (0x4D2CA3), `prerace`'s and `VictoryRoom`'s `TESTDRIVE`
+    /// (0x506119, 0x506CA5). Then the front end's exit ([`Self::fe_exit_outs`]) and, after it,
+    /// `FEApplication::run`'s tail: `MusicStop(1500)` (0x4D529A), the knockout start, `SaveInfo`.
+    /// The port's launch paths run their own set-up after this call.
+    pub(crate) fn fe_launch_handoff(&mut self) {
+        // (once: a network launch hands off before its barrier, and its launch path asks again)
+        if !self.fe_screen_up() {
+            return;
+        }
+        let sound = LAUNCH_SOUND_FIRST + self.fe_rng.next_u32() as usize % LAUNCH_SOUND_COUNT;
+        self.fe_sound(sound);
+        tracing::info!(sound, "front end: the launch hands off (0x4D5B53)");
+        self.fe_exit_outs();
+        // 0x4D529A: `MusicStop(1500)`, the song fading through the race's load until the race's
+        // audio stage stops it for good (0x4A88A0)
+        self.fe_music(|m, a, _| m.stop_fade(a, super::audio::MUSIC_STOP_FADE_MS));
+    }
+
+    /// **The quit's hand-off, 0x4D56E0(0)** (`QUIT`'s yes 0x50CC5B, `REGISTERUSER` 0x51099F, the update
+    /// question's yes 0x4A596C): 0x4B0FA0, **`MusicStop(1500)`** (0x4D56ED — the song fades from the
+    /// answer on), the pump stopped (`[fe+0xD4]` slot 4, 0x4D56FD), `[fe+0xF4]` = 1; then the front
+    /// end's exit ([`Self::fe_exit_outs`]). The caller runs what follows the loop (the registration
+    /// page 0x4A5EA0, the save 0x4D52EA) and ends the program.
+    pub(crate) fn fe_quit_handoff(&mut self) {
+        if !self.fe_screen_up() {
+            return;
+        }
+        self.fe_music(|m, a, _| m.stop_fade(a, super::audio::MUSIC_STOP_FADE_MS));
+        tracing::info!("front end: the quit hands off (0x4D56E0)");
+        self.fe_exit_outs();
+    }
+
+    /// A layout screen is up and has not gone out: the front end has not handed off yet (the hand-offs run once).
+    fn fe_screen_up(&self) -> bool {
+        self.fe.layout_preview.as_ref().is_some_and(|l| !l.gone_out())
+    }
+
+    /// **The front end's exit, 0x4D2DE0 after its pump stops** (0x4D2E08…0x4D2F09): every layer's
+    /// screen (`+0`, 0x4D2E25), the bottom bar `[fe+0xDC]` (0x4D2E45), the background `[fe+0xE4]` and
+    /// the room `[fe+0xE8]` are sent out — slot 0x7C, 0x4E09C0; the callback list `[fe+0xE0]` is not —,
+    /// `[fe+0xF0]` = 1 (0x4D2E66: the tick makes nothing again, 0x4D279A), then the front end's
+    /// frame (its slot 1: the tick 0x4D2B80 → 0x4D2570, and the draw 0x4D2F30) runs until the bar,
+    /// the background, the room and every layer's screen are down (0x4E0E10 on each,
+    /// 0x4D2E6D…0x4D2EF6), and **three frames more** (0x4D2EFC…0x4D2F09). Nothing is polled
+    /// meanwhile: the pump's loop (slot 3, 0x529660) has ended, so every key, click and move is
+    /// lost. Each screen, once down, gets its `NOTINUSE` (0x4D25A4) and its layer goes.
+    ///
+    /// The original runs this as a loop of its own inside the front end's run; so does the port:
+    /// the frames are drawn here, one after another, and the window's events wait. The screens are
+    /// kept in place once down (a down screen draws nothing) and their `NOTINUSE` is run at the end
+    /// — the original's pops change nothing that is drawn. No-op without a layout screen (the
+    /// text menu, a scripted run with no front end).
+    pub(crate) fn fe_exit_outs(&mut self) {
+        if self.fe.layout_preview.is_none() || self.renderer.is_none() {
+            return;
+        }
+        for (_, u) in self.fe.layout_under.iter_mut() {
+            u.transition_out();
+        }
+        if let Some(l) = self.fe.layout_preview.as_mut() {
+            l.transition_out();
+        }
+        if let Some(b) = self.fe.layout_bottom.as_mut() {
+            b.transition_out();
+        }
+        if let Some((_, t)) = self.fe.room_obj.as_mut() {
+            *t = nfs_game::layout::Transition::Out { frames: nfs_game::layout::TRANS_DELAY_FRAMES, ms: 0 };
+        }
+        self.fe.closing = true;
+        let started = Instant::now();
+        let mut frames = 0u32;
+        // **TEST GLUE** `NFS_FE_EXIT_SHOTS=<dir>`: the frame on show at the hand-off (`x000.png`) and every frame of the exit
+        let shots = nfs_game::config::cfg().nfs_fe_exit_shots.as_str().map(str::to_string);
+        if let Some(dir) = shots.as_deref() {
+            self.fe_exit_shot(dir, 0, 0);
+        }
+        let mut tail = None;
+        // (a bound of the port's: the outs take 3 frames and half a second)
+        while tail.is_none_or(|n| n < 3) && started.elapsed() < Duration::from_secs(5) {
+            self.pace_frame();
+            let now = Instant::now();
+            self.frame_dt = (now - self.pace.last_frame).as_secs_f32();
+            self.pace.last_frame = now;
+            self.draw_frame();
+            frames += 1;
+            if let Some(dir) = shots.as_deref() {
+                self.fe_exit_shot(dir, frames, started.elapsed().as_millis() as u64);
+            }
+            match tail.as_mut() {
+                Some(n) => *n += 1,
+                None if self.fe_all_down() => tail = Some(0),
+                None => {}
+            }
+        }
+        tracing::info!(frames, ms = started.elapsed().as_millis() as u64, "front end: everything went out (0x4D2DE0)");
+        // the screens' `NOTINUSE` (slot 0x70), each as its layer went (0x4D25A4)
+        // (the objects stay where they are for whatever the hand-over still reads of them)
+        let under = std::mem::take(&mut self.fe.layout_under);
+        for (_, u) in &under {
+            self.fe_screen_gone(u);
+        }
+        self.fe.layout_under = under;
+        if let Some(l) = self.fe.layout_preview.take() {
+            self.fe_screen_gone(&l);
+            self.fe.layout_preview = Some(l);
+        }
+        self.fe.closing = false;
+    }
+
+    /// **TEST GLUE** (`NFS_FE_EXIT_SHOTS`): the scene just built, drawn again into an image, as `<dir>/x<frame>_<ms>.png`.
+    fn fe_exit_shot(&mut self, dir: &str, frame: u32, ms: u64) {
+        let _ = std::fs::create_dir_all(dir);
+        let (w, h, _) = shot_geometry();
+        let scene = self.scene.clone();
+        let cam = self.camera;
+        let Some(r) = self.renderer.as_mut() else { return };
+        if let Ok(px) = r.render_to_image(&scene, &cam, w, h) {
+            let _ = image::save_buffer(format!("{dir}/x{frame:03}_{ms:04}.png"), &px, w, h, image::ColorType::Rgba8);
+        }
+    }
+
+    /// 0x4D2E6D…0x4D2EF6: the bar, the room and every layer's screen down (0x4E0E10).
+    fn fe_all_down(&self) -> bool {
+        self.fe.layout_bottom.as_ref().is_none_or(|b| b.gone_out())
+            && self.fe.room_obj.is_none()
+            && self.fe.layout_preview.as_ref().is_none_or(|l| l.gone_out())
+            && self.fe.layout_under.iter().all(|(_, u)| u.gone_out())
+    }
 }
 
 /// A screen's `data.screen` as its slot 0x84 answers it — **0x4E0AD0** gives `ID_SCREEN`
@@ -929,3 +1072,8 @@ impl App {
 fn background_name(s: Option<&str>) -> String {
     s.filter(|s| !s.is_empty()).unwrap_or("ID_SCREEN").to_string()
 }
+
+/// The launch sound 0x4D5B6F…0x4D5B81 plays: `0x4AADB0(20 + 0x538040() % 5)`, `fesfx.bnk` slots 20…24.
+const LAUNCH_SOUND_FIRST: usize = 20;
+/// How many launch sounds 0x4D5B6F picks from (`% 5`).
+const LAUNCH_SOUND_COUNT: usize = 5;

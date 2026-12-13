@@ -137,11 +137,22 @@ struct MeshPipeSpec {
 /// opaque group 9 — ENHANCEMENT E1; then the two layered groups, 12 — master's 9 / 10; with `samples > 1` six more, E1's solid
 /// group 12) for a target of `samples`.
 pub(super) fn build_mesh_pipelines(device: &wgpu::Device, shader: &wgpu::ShaderModule, pipeline_layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat, samples: u32, temporal: bool) -> Vec<wgpu::RenderPipeline> {
-    build_mesh_pipelines_on(device, shader, pipeline_layout, format, samples, temporal, std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8))
+    // (the pipelines compile independently: built on worker threads, kept in the set's order)
+    super::kit::par_build_on(&set_specs(samples), in_frame_workers(), |spec| make_mesh_pipeline(device, shader, pipeline_layout, format, samples, temporal, spec))
 }
 
-/// [`build_mesh_pipelines`] on `workers` threads.
-fn build_mesh_pipelines_on(device: &wgpu::Device, shader: &wgpu::ShaderModule, pipeline_layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat, samples: u32, temporal: bool, workers: usize) -> Vec<wgpu::RenderPipeline> {
+/// The specs of a set's pipelines for a target of `samples`, in the set's order ([`PipelineKey::set`]).
+fn set_specs(samples: u32) -> Vec<MeshPipeSpec> {
+    PipelineKey::set(samples > 1).map(PipelineKey::spec).collect()
+}
+
+/// The worker threads of a set built in the frame (and of a frame waiting for a set being built: [`SetWork`]).
+fn in_frame_workers() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8)
+}
+
+/// One mesh pipeline of a set (`build_mesh_pipelines`).
+fn make_mesh_pipeline(device: &wgpu::Device, shader: &wgpu::ShaderModule, pipeline_layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat, samples: u32, temporal: bool, spec: &MeshPipeSpec) -> wgpu::RenderPipeline {
     // Thrash state 0x38's pairs (`dx7z.dll` 0x600046BB): 1 `SRCALPHA`/`ONE` (the general arm;
     // two device kinds take `ONE`/`ONE`), 2 `ZERO`/`INVSRCALPHA`, 3 `DESTCOLOR`/`ZERO`
     let pair_state = |pair: u8| {
@@ -155,101 +166,145 @@ fn build_mesh_pipelines_on(device: &wgpu::Device, shader: &wgpu::ShaderModule, p
         let c = wgpu::BlendComponent { src_factor: src, dst_factor: dst, operation: wgpu::BlendOperation::Add };
         wgpu::BlendState { color: c, alpha: c }
     };
-    let make_pipeline = |spec: &MeshPipeSpec| {
-        let MeshPipeSpec { blend, pair, cull, depth, zwrite, a2c, layers, solid } = *spec;
-        // ENHANCEMENT ENH-TEMPORAL: next to the colour, the motion vector (replaced by an opaque or depth-writing draw;
-        // a translucent one keeps the surface behind it, but for a sky layer, which its `.w` lets through), the reactive
-        // mask and the transparency-and-composition mask (replaced by an opaque draw, the larger value kept by a
-        // translucent one, untouched by a depth-writing blended one)
-        let mut targets = vec![Some(wgpu::ColorTargetState {
-            format,
-            blend: Some(if layers {
-                // `fs_layers` writes the premultiplied sum of the passes and their coverage
-                let c = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
-                wgpu::BlendState { color: c, alpha: c }
-            } else if blend {
-                pair_state(pair)
-            } else {
-                wgpu::BlendState::REPLACE
+    let MeshPipeSpec { blend, pair, cull, depth, zwrite, a2c, layers, solid } = *spec;
+    // ENHANCEMENT ENH-TEMPORAL: next to the colour, the motion vector (replaced by an opaque or depth-writing draw;
+    // a translucent one keeps the surface behind it, but for a sky layer, which its `.w` lets through), the reactive
+    // mask and the transparency-and-composition mask (replaced by an opaque draw, the larger value kept by a
+    // translucent one, untouched by a depth-writing blended one)
+    let mut targets = vec![Some(wgpu::ColorTargetState {
+        format,
+        blend: Some(if layers {
+            // `fs_layers` writes the premultiplied sum of the passes and their coverage
+            let c = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
+            wgpu::BlendState { color: c, alpha: c }
+        } else if blend {
+            pair_state(pair)
+        } else {
+            wgpu::BlendState::REPLACE
+        }),
+        write_mask: wgpu::ColorWrites::ALL,
+    })];
+    if temporal {
+        use wgpu::{BlendComponent as C, BlendFactor as F, BlendOperation as O};
+        let comp = |src, dst, op| wgpu::BlendState { color: C { src_factor: src, dst_factor: dst, operation: op }, alpha: C { src_factor: F::Zero, dst_factor: F::One, operation: O::Add } };
+        let (mv, re) = if !blend {
+            ((None, wgpu::ColorWrites::ALL), (None, wgpu::ColorWrites::ALL))
+        } else if zwrite {
+            ((None, wgpu::ColorWrites::ALL), (None, wgpu::ColorWrites::empty()))
+        } else {
+            ((Some(comp(F::SrcAlpha, F::OneMinusSrcAlpha, O::Add)), wgpu::ColorWrites::ALL), (Some(comp(F::One, F::One, O::Max)), wgpu::ColorWrites::ALL))
+        };
+        targets.push(Some(wgpu::ColorTargetState { format: crate::temporal::MV_FORMAT, blend: mv.0, write_mask: mv.1 }));
+        targets.push(Some(wgpu::ColorTargetState { format: crate::temporal::MASK_FORMAT, blend: re.0, write_mask: re.1 }));
+        targets.push(Some(wgpu::ColorTargetState { format: crate::temporal::MASK_FORMAT, blend: re.0, write_mask: re.1 }));
+    }
+    let pair_const = [("PAIR", pair as f64)];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("mesh pipeline"),
+        layout: Some(pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4],
+            })],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(match (temporal, blend) {
+                (true, true) if layers => "fs_layers_t",
+                (false, true) if layers => "fs_layers",
+                (true, true) => "fs_main_t",
+                (true, false) => "fs_opaque_t",
+                (false, true) => "fs_main",
+                (false, false) if a2c => "fs_opaque_a2c",
+                // ENHANCEMENT E1 (FOLIAGE-OVERDRAW)
+                (false, false) if solid => "fs_opaque_solid",
+                (false, false) => "fs_opaque",
             }),
-            write_mask: wgpu::ColorWrites::ALL,
-        })];
-        if temporal {
-            use wgpu::{BlendComponent as C, BlendFactor as F, BlendOperation as O};
-            let comp = |src, dst, op| wgpu::BlendState { color: C { src_factor: src, dst_factor: dst, operation: op }, alpha: C { src_factor: F::Zero, dst_factor: F::One, operation: O::Add } };
-            let (mv, re) = if !blend {
-                ((None, wgpu::ColorWrites::ALL), (None, wgpu::ColorWrites::ALL))
-            } else if zwrite {
-                ((None, wgpu::ColorWrites::ALL), (None, wgpu::ColorWrites::empty()))
-            } else {
-                ((Some(comp(F::SrcAlpha, F::OneMinusSrcAlpha, O::Add)), wgpu::ColorWrites::ALL), (Some(comp(F::One, F::One, O::Max)), wgpu::ColorWrites::ALL))
-            };
-            targets.push(Some(wgpu::ColorTargetState { format: crate::temporal::MV_FORMAT, blend: mv.0, write_mask: mv.1 }));
-            targets.push(Some(wgpu::ColorTargetState { format: crate::temporal::MASK_FORMAT, blend: re.0, write_mask: re.1 }));
-            targets.push(Some(wgpu::ColorTargetState { format: crate::temporal::MASK_FORMAT, blend: re.0, write_mask: re.1 }));
+            compilation_options: wgpu::PipelineCompilationOptions { constants: if temporal && blend { &pair_const } else { &[] }, ..Default::default() },
+            targets: &targets,
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            // mirrored clip x (see Camera::view_projection) flips the apparent winding
+            front_face: wgpu::FrontFace::Cw,
+            cull_mode: cull,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(depth && (!blend || zwrite)),
+            // `ZFUNC` `LESSEQUAL`: `dx7z.dll` makes the device with it (0x6000A545) and the
+            // game sets it again through the view (Thrash 0x28 ← 3: the race pass
+            // 0x468B54, the front end's 3D pass 0x4D301D). The front-end rooms' layers —
+            // light pools and cones on the floor and walls — share their surface's depth
+            // and pass because of it, drawn after it in `Base+70` order
+            // (`RE/notes/frontend-3d.md` §9). *(The port kept `LESS` until 2026-09-25,
+            // for a fight that was the rooms' own states — file order, no pair — not the
+            // depth test.)*
+            depth_compare: Some(if depth { wgpu::CompareFunction::LessEqual } else { wgpu::CompareFunction::Always }),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        // ENHANCEMENT E1: `samples` 1 (the original) is `Default::default()`; the alpha-test
+        // variants (`a2c`) turn the alpha into coverage
+        multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: a2c },
+        multiview_mask: None,
+        cache: crate::shader_cache::pipeline_cache(device).as_ref(),
+    })
+}
+
+
+/// PERF (FE-PREWARM): a set the builder thread is building, its pipelines taken one at a time by any thread: the builder's
+/// workers, and the threads a frame waiting for the set adds (`Core::wait_or_build`), so a frame that comes while its set is
+/// being built in the background finishes it on as many threads as building it in the frame would take, and nothing is built
+/// twice.
+pub(super) struct SetWork {
+    key: u64,
+    specs: Vec<MeshPipeSpec>,
+    device: wgpu::Device,
+    module: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    samples: u32,
+    temporal: bool,
+    /// the builder's own worker threads
+    workers: usize,
+    next: std::sync::atomic::AtomicUsize,
+    /// the pipelines built and the number not built yet
+    out: std::sync::Mutex<(Vec<Option<wgpu::RenderPipeline>>, usize)>,
+    done: std::sync::Condvar,
+}
+
+impl SetWork {
+    /// Build pipelines until none is left to take.
+    fn run(&self) {
+        use std::sync::atomic::Ordering;
+        loop {
+            let i = self.next.fetch_add(1, Ordering::Relaxed);
+            let Some(spec) = self.specs.get(i) else { return };
+            let p = make_mesh_pipeline(&self.device, &self.module, &self.layout, self.format, self.samples, self.temporal, spec);
+            let Ok(mut o) = self.out.lock() else { return };
+            o.0[i] = Some(p);
+            o.1 -= 1;
+            if o.1 == 0 {
+                self.done.notify_all();
+            }
         }
-        let pair_const = [("PAIR", pair as f64)];
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mesh pipeline"),
-            layout: Some(pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4],
-                })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: shader,
-                entry_point: Some(match (temporal, blend) {
-                    (true, true) if layers => "fs_layers_t",
-                    (false, true) if layers => "fs_layers",
-                    (true, true) => "fs_main_t",
-                    (true, false) => "fs_opaque_t",
-                    (false, true) => "fs_main",
-                    (false, false) if a2c => "fs_opaque_a2c",
-                    // ENHANCEMENT E1 (FOLIAGE-OVERDRAW)
-                    (false, false) if solid => "fs_opaque_solid",
-                    (false, false) => "fs_opaque",
-                }),
-                compilation_options: wgpu::PipelineCompilationOptions { constants: if temporal && blend { &pair_const } else { &[] }, ..Default::default() },
-                targets: &targets,
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                // mirrored clip x (see Camera::view_projection) flips the apparent winding
-                front_face: wgpu::FrontFace::Cw,
-                cull_mode: cull,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(depth && (!blend || zwrite)),
-                // `ZFUNC` `LESSEQUAL`: `dx7z.dll` makes the device with it (0x6000A545) and the
-                // game sets it again through the view (Thrash 0x28 ← 3: the race pass
-                // 0x468B54, the front end's 3D pass 0x4D301D). The front-end rooms' layers —
-                // light pools and cones on the floor and walls — share their surface's depth
-                // and pass because of it, drawn after it in `Base+70` order
-                // (`RE/notes/frontend-3d.md` §9). *(The port kept `LESS` until 2026-09-25,
-                // for a fight that was the rooms' own states — file order, no pair — not the
-                // depth test.)*
-                depth_compare: Some(if depth { wgpu::CompareFunction::LessEqual } else { wgpu::CompareFunction::Always }),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            // ENHANCEMENT E1: `samples` 1 (the original) is `Default::default()`; the alpha-test
-            // variants (`a2c`) turn the alpha into coverage
-            multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: a2c },
-            multiview_mask: None,
-            cache: crate::shader_cache::pipeline_cache(device).as_ref(),
-        })
-    };
-    // (the pipelines compile independently: built on worker threads, kept in the set's order)
-    let specs: Vec<MeshPipeSpec> = PipelineKey::set(samples > 1).map(PipelineKey::spec).collect();
-    super::kit::par_build_on(&specs, workers, |spec| make_pipeline(spec))
+    }
+
+    /// The set, once every pipeline is built (the ones other threads took included).
+    fn finish(&self) -> Option<Vec<wgpu::RenderPipeline>> {
+        let mut o = self.out.lock().ok()?;
+        while o.1 > 0 {
+            o = self.done.wait(o).ok()?;
+        }
+        std::mem::take(&mut o.0).into_iter().collect()
+    }
 }
 
 
@@ -342,6 +397,8 @@ pub(super) struct BuiltSet {
 struct BuilderQueue {
     jobs: std::collections::VecDeque<SetJob>,
     closed: bool,
+    /// FE-PREWARM: the set being built
+    current: Option<std::sync::Arc<SetWork>>,
 }
 
 type Shared = std::sync::Arc<(std::sync::Mutex<BuilderQueue>, std::sync::Condvar)>;
@@ -401,7 +458,38 @@ fn builder_thread(shared: Shared, tx: std::sync::mpsc::Sender<BuiltSet>) {
         let t0 = std::time::Instant::now();
         let s = job.spec;
         let module = job.module.unwrap_or_else(|| crate::gfx::wgsl_module(&job.device, "mesh shader (parts)", &crate::classes::mesh_shader_source(s.feats)));
-        let set = build_mesh_pipelines_on(&job.device, &module, &job.layout, job.format, s.samples, s.temporal, if job.need { need_workers } else { warm_workers });
+        // FE-PREWARM: the set's pipelines open to a frame that comes to wait for it (`SetWork`)
+        let workers = if job.need { need_workers } else { warm_workers };
+        let specs = set_specs(s.samples);
+        let n = specs.len();
+        let work = std::sync::Arc::new(SetWork {
+            key: s.key(),
+            specs,
+            device: job.device.clone(),
+            module: module.clone(),
+            layout: job.layout.clone(),
+            format: job.format,
+            samples: s.samples,
+            temporal: s.temporal,
+            workers,
+            next: Default::default(),
+            out: std::sync::Mutex::new(((0..n).map(|_| None).collect(), n)),
+            done: Default::default(),
+        });
+        if let Ok(mut q) = shared.0.lock() {
+            q.current = Some(work.clone());
+        }
+        std::thread::scope(|sc| {
+            for _ in 1..workers {
+                sc.spawn(|| work.run());
+            }
+            work.run();
+        });
+        let set = work.finish();
+        if let Ok(mut q) = shared.0.lock() {
+            q.current = None;
+        }
+        let Some(set) = set else { return };
         if tx.send(BuiltSet { spec: s, module, set, ms: crate::prof::elapsed_ms(t0) as f32 }).is_err() {
             return;
         }
@@ -453,6 +541,11 @@ impl SetBuilder {
             self.queued.remove(k);
         }
         dropped
+    }
+
+    /// FE-PREWARM: the set being built, when one is.
+    fn current(&self) -> Option<std::sync::Arc<SetWork>> {
+        self.shared.0.lock().ok()?.current.clone()
     }
 
     /// Move a queued set to the front of the queue (nothing when it is being built already).
@@ -631,10 +724,23 @@ impl Core {
         let t0 = std::time::Instant::now();
         if self.pipes.builder.queued.contains(&key) {
             self.pipes.builder.promote(key);
+            // FE-PREWARM: the frame's own threads join the set being built (this one, or one ahead of it in the queue, which
+            // the frame's later sets may also want): as many as a build in the frame takes (`SetWork`)
+            let mut helped = Vec::new();
             while !self.pipes.sets.contains_key(&key) {
-                match self.pipes.builder.rx.recv() {
+                if let Some(w) = self.pipes.builder.current().filter(|w| !helped.contains(&w.key)) {
+                    helped.push(w.key);
+                    let extra = in_frame_workers().saturating_sub(w.workers);
+                    std::thread::scope(|sc| {
+                        for _ in 0..extra {
+                            sc.spawn(|| w.run());
+                        }
+                    });
+                }
+                match self.pipes.builder.rx.recv_timeout(std::time::Duration::from_millis(2)) {
                     Ok(b) => self.keep_built(b),
-                    Err(_) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
             if self.pipes.sets.contains_key(&key) {
@@ -659,7 +765,7 @@ impl Core {
     /// (ENHANCEMENT ENH-TEMPORAL), the float set the scene's float format (ENHANCEMENT E7).
     fn set_target(&self, spec: SetSpec) -> (wgpu::PipelineLayout, wgpu::TextureFormat) {
         if spec.temporal {
-            (self.temporal_gpu.as_ref().expect("temporal gpu").pipeline_layout.clone(), HDR_FORMAT)
+            (self.taa.gpu.as_ref().expect("temporal gpu").pipeline_layout.clone(), HDR_FORMAT)
         } else {
             (self.layouts.mesh.clone(), if spec.hdr { HDR_FORMAT } else { self.config.format })
         }
@@ -669,7 +775,7 @@ impl Core {
     /// front of the queue; else a prewarm — to the back).
     fn queue_set(&mut self, spec: SetSpec, need: bool) {
         let key = spec.key();
-        if self.pipes.sets.contains_key(&key) || (spec.temporal && self.temporal_gpu.is_none()) {
+        if self.pipes.sets.contains_key(&key) || (spec.temporal && self.taa.gpu.is_none()) {
             return;
         }
         if self.pipes.builder.queued.contains(&key) {
@@ -726,7 +832,7 @@ impl Core {
         // the race's frames once their own are built (`Core::prewarm_lamp_low`)
         let fam = fam & !crate::classes::feat::LAMPTEX;
         let hdr = self.enhancements.is_on(crate::E7) && self.hdr_ok;
-        let temporal = hdr && self.temporal_gpu.is_some() && (self.temporal.is_some() || self.temporal_want().is_some());
+        let temporal = hdr && self.taa.gpu.is_some() && (self.taa.temporal.is_some() || self.temporal_want().is_some());
         let mirror_hdr = hdr && crate::tonemap_mode(self.enhancements.level(crate::E7)) != 0;
         let mut fams = vec![
             SetSpec { feats: fam, samples: if temporal { 1 } else { self.enh_samples(hdr) }, hdr, temporal },
@@ -744,6 +850,32 @@ impl Core {
         let start = crate::classes::feat::LAMPS | crate::classes::feat::LSHAD | crate::classes::feat::MOON | crate::classes::feat::FOCUS;
         for (i, f) in fams.into_iter().enumerate() {
             self.prewarm_family(f, start, if i == 0 { PREWARM_DEPTH } else { 0 });
+        }
+    }
+
+    /// PERF (FE-PREWARM; PORT-DEVIATION D69, host-side timing): as the start-up movies begin, queue at the front of the builder's
+    /// queue the whole sets the front end's first 3-D frame waits for (`ensure_pipelines`' `wait_or_build`): the environment
+    /// faces' (E8, 1 sample, drawn first: `refl.rs`) and the main view's (E1's sample count), both of the frame's float target
+    /// (E7) and without the reduced lamps' read (a front-end frame never opens that gate). Only these two: their light-state
+    /// sets and item variants are queued by that frame as before, and the race's families by the race load
+    /// (`prewarm_pipelines`). A set still being built when the frame comes is waited for, not built again. A cold system shader
+    /// cache (the first start after a shader change) is where this counts: the frame then compiled 0.6-1.1 s a set (M1 Pro).
+    /// `NFS_FE_PREWARM=0` (TEST GLUE, the measurement's other side) leaves it out.
+    pub(super) fn prewarm_front_end(&mut self) {
+        if std::env::var_os("NFS_FE_PREWARM").is_some_and(|v| v == "0") {
+            return;
+        }
+        let fam = crate::classes::mesh_features(&self.enhancements) & !crate::classes::feat::LAMPTEX;
+        if fam == 0 {
+            return;
+        }
+        let hdr = self.enhancements.is_on(crate::E7) && self.hdr_ok;
+        let main = SetSpec { feats: fam, samples: self.enh_samples(hdr), hdr, temporal: false };
+        let faces = self.enhancements.is_on(crate::E8).then_some(SetSpec { feats: fam, samples: 1, hdr, temporal: false });
+        // (each to the front: the faces' set, drawn first, last)
+        for s in std::iter::once(main).chain(faces) {
+            tracing::info!(samples = s.samples, hdr = s.hdr, parts = format_args!("{:#06x}", s.feats), "front end's pipeline set queued for prewarm");
+            self.queue_set(s, true);
         }
     }
 }

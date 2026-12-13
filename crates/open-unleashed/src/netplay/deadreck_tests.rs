@@ -141,7 +141,7 @@ fn env() -> Option<Env> {
     let tables = nfs_game::career::CareerTables::load(&paths).unwrap();
     let entry = tables.car(car_id).expect("catalogue car");
     let sim = nfs_assets::car::CarAssets::load_sim(&paths, &entry.sim).unwrap();
-    let mut specs = nfs_physics::specs::CarSpecs::from_sim(&sim, entry.sim.to_lowercase().starts_with("gt") || entry.sim.starts_with("935"));
+    let mut specs = nfs_physics::specs::CarSpecs::from_sim(&sim, nfs_physics::specs::race_class(&entry.sim));
     let stock: Vec<&nfs_formats::career::Part> = entry.stock_parts.iter().filter_map(|id| tables.parts.iter().find(|p| p.id == *id)).collect();
     specs.apply_parts(&stock, &entry.sim_family);
     specs.apply_setup(&nfs_game::career::CAR_SETUP_DEFAULT, true);
@@ -149,7 +149,7 @@ fn env() -> Option<Env> {
     specs.parts = nfs_physics::specs::stock_parts(&entry.stock_parts, &tables.parts);
     eprintln!("car {} {} probe_offset {} mass {}", entry.sim, entry.model, specs.probe_offset, specs.mass);
     let assets = nfs_assets::car::CarAssets::load(&paths, &entry.model).unwrap();
-    let (body_pts, body_half) = nfs_game::world::car_body(&assets, false);
+    let (body_pts, body_half) = nfs_game::world::car_body(&assets, false, 0);
     let wheel_radius: f32 = 0.3;
     let table = nfs_game::race::SliceTable::from_crp(&t.crp, &t.crp_data).unwrap();
     Some(Env { grid, specs, body_pts, body_half, wheel_radius, table })

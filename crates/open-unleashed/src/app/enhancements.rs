@@ -108,7 +108,7 @@ impl App {
         }
         let Some(i) = Self::enh_index(name) else { return false };
         // ENHANCEMENT ENH-UPSCALER: an inactive row (another setting overrides / disables it, `Enhancements::blocked`) does not change
-        if p.blocked(ENHANCEMENT_REGISTRY[i].token).is_some() {
+        if p.blocked(nfs_renderer::EnhancementSwitch(i as u8)).is_some() {
             return true;
         }
         // ENHANCEMENT ENH-UPSCALER: the choice of the backend; a backend chosen for the first time takes its default scale
@@ -175,12 +175,29 @@ impl App {
         if let Some(r) = self.renderer.as_mut() {
             r.set_enhancements(e);
         }
+        self.enh_refresh_fonts();
         if save {
             enhanced::save(&e, false);
             crate::guard::clear_safe();
         }
         tracing::info!(enhancements = %e.describe(), saved = save, "enhancements changed");
         self.bind_lists();
+    }
+
+    /// ENHANCEMENT E53: the screens and the HUD showing now redraw their letters with the switch as it is now (each screen with
+    /// its background and embedded layouts, [`nfs_game::layout::LayoutScreen::refresh_fonts`]); a font already built at the
+    /// current setting is left alone, so this is cheap when E53 did not change.
+    pub(crate) fn enh_refresh_fonts(&mut self) {
+        let Some(r) = self.renderer.as_mut() else { return };
+        for l in [self.fe.layout_preview.as_mut(), self.fe.layout_bottom.as_mut()].into_iter().flatten() {
+            l.refresh_fonts(r);
+        }
+        for (_, l) in self.fe.layout_under.iter_mut() {
+            l.refresh_fonts(r);
+        }
+        if let Some(h) = self.hud.as_mut() {
+            h.refresh_fonts(r);
+        }
     }
 
     /// ENHANCEMENT ENH-LIVETEX: make the loaded track, sky and cars carry what E41 (HD textures) and E42 (rounded parts) are at NOW. The

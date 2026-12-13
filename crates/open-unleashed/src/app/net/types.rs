@@ -161,10 +161,28 @@ pub(crate) struct Network {
     pub(crate) leaving: Vec<(netplay::NetPlay, Instant)>,
     /// The front end's side of it, alive while one of the four network layouts is open.
     pub(crate) lobby: Option<netplay::Lobby>,
+    /// **The `Comms.Positional` accessor** — its own row `[this+0x18]` (0 "input exchange" 281, 1 "positional" 282), registered by
+    /// the Comms data area 0x50B810 at 0x50BB03 (id 0x14, list 0x5B9674, mode 2) and started on **1** (0x50BB1C). It is the
+    /// machine's own menu, not the room's mode: its setter 0x4BC240 writes `+0x18` only (and, hosting, sends `(0x14, row)`,
+    /// 0x4B7F70 → 0x48D550); nothing but the launch writes COMMSPOSITIONAL 0x657408 (`NetPlay::positional`): 0x4B7F10's dump
+    /// (0x4BC3D0) puts the row into the stream and 0x4B4DA0 applies it. Readers: the descriptor 0x509B00 (`+0x21`, 0x509C1A), the
+    /// launch's `NOCOLLISION` (0x4ED763), settingsMP's `ID_COLLISION` (0x50CE0B) and `creategame.lay`'s slider. The games screens'
+    /// constructors set its row (`fe_bind_screen`); the launch's `SaveInfo` (0x4D52EA) saves it and every front-end entry
+    /// re-registers it (0x50BB1C) and reloads the save (0x4D3B52), so it comes out of a race as it went in (`lobby.md` §14).
+    pub(crate) comms_positional: bool,
+    /// **0x699E20**, the game descriptor this machine last created (0x509A00, 0x509A1E) or sent as a room's host (0x509A70,
+    /// 0x509AEE): one copy for the run, never cleared when a room or a link ends (`NetPlay::host_descriptor`); `None` is the
+    /// image's zeros, which no built descriptor equals (its direction word is a string id 410…413)
+    pub(crate) desc_sent: Option<nfs_net::lobby::GameDesc>,
+    /// `Comms.GameName`'s text once read (`App::comms_game_name`)
+    pub(crate) game_name: Option<String>,
     /// the host's `0xB3` came in on a lobby screen: launch the race once the frame is drawn
     pub(crate) start_due: bool,
     /// the join outcome has been put in front of the player already (one notice per session)
     pub(crate) join_notified: bool,
+    /// 0x509550 raised a notice for comm state 9 / 10 / 11 / 12: the screen goes back (its slot 0xB4) in the same tick
+    /// (0x50968B…0x5096A3 / 0x509733…0x509747), under the dialog — done where the loop handle is ([`App::net_notice_back`])
+    pub(crate) notice_back: bool,
     /// the lobby screen has sent our slot records (`[this+0x285]`, 0x509290 / 0x50A4F0)
     pub(crate) lobby_sent: bool,
     /// the car (`id`, name) those records last carried, to see a new selection
@@ -253,9 +271,36 @@ pub(crate) fn is_network_layout(name: &str) -> bool {
     NETWORK_LAYOUTS.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
+/// The row a games screen's constructor gives `Comms.Positional` (`network.md` §11.17): the common constructor 0x509CE0
+/// (called by `local` 0x50A970 and `udpip` 0x50B60C) sets **0** (0x509D96, `ebx` = 0) and `local` 0x50A950 keeps it; `udpip`
+/// 0x50B5F0 (0x50B653) and `serverlist` 0x50B320 (0x50B3B8) put **1**. Every other screen leaves the accessor as it is
+/// (`PeerToPeerIP`, `creategame`, `joingame` …). Only `creategame.lay` shows the accessor, so writing it whenever one of the three
+/// is bound (an uncover too) is the constructor's write.
+pub(crate) fn games_screen_positional_row(name: &str) -> Option<bool> {
+    if name.eq_ignore_ascii_case("local") {
+        Some(false)
+    } else if name.eq_ignore_ascii_case("udpip") || name.eq_ignore_ascii_case("serverlist") {
+        Some(true)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod net_page_tests {
     use super::*;
+
+    /// The games screens' constructors and `Comms.Positional` (0x509D96, 0x50B653, 0x50B3B8): `local` 0, `udpip` / `serverlist` 1, the
+    /// room screens and `PeerToPeerIP` leave the machine's own row alone — so a player turned host keeps the row it came with.
+    #[test]
+    fn only_the_games_screens_set_the_positional_row() {
+        assert_eq!(games_screen_positional_row("local"), Some(false));
+        assert_eq!(games_screen_positional_row("UdpIp"), Some(true));
+        assert_eq!(games_screen_positional_row("serverlist"), Some(true));
+        for n in ["PeerToPeerIP", "creategame", "joingame", "modem"] {
+            assert_eq!(games_screen_positional_row(n), None, "{n}");
+        }
+    }
 
     /// 0x4272BF / 0x4272C9: game type 3 clears the summary's timeout (`0x41B130(0)`) — it stays until Space;
     /// every other type passes 1 and the page closes after 0x280 ticks. The other pages are unchanged.

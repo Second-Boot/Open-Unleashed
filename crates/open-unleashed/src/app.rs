@@ -10,6 +10,7 @@ mod fe_choices;
 mod enhancements;
 mod enh_auto;
 mod camfx;
+pub(crate) mod orbit;
 mod profile;
 mod carsetup;
 mod chronicle;
@@ -43,6 +44,7 @@ mod render_scene;
 mod lights;
 mod car_draw;
 mod hud_pass;
+pub(crate) mod hud_drag;
 mod car_lights;
 mod rain;
 mod drops;
@@ -90,7 +92,6 @@ pub(crate) use results::*;
 pub(crate) use race_end::*;
 pub(crate) use net::*;
 pub(crate) use audio::*;
-pub(crate) use fe_cars::*;
 pub(crate) use chronicle::*;
 pub(crate) use fe_lists::*;
 pub(crate) use fe_colour::*;
@@ -178,6 +179,9 @@ pub(crate) struct ScriptedHud {
     pub(crate) restart: bool,
     /// diagnostic: a scripted pause press in a network race asked to leave (`net_pause_press`)
     pub(crate) net_leave: bool,
+    /// **TEST GLUE** (`NFS_HUD_KEYS`'s `esc`): one Esc press for the frame's interface reads (`race_interface_keys`),
+    /// which run after the ticks whose `end_tick` drops a press made inside them
+    pub(crate) esc: bool,
     /// **TEST GLUE**: the races of a scripted session (`NFS_AUTOTEST_RACES`) begun after the first
     pub(crate) race_no: u32,
 }
@@ -197,6 +201,11 @@ pub(crate) struct App {
     pub(crate) opp_choice: u32,
     /// the `nfs5.car` id of the car the player picked, so the opponent rule can match era/class
     pub(crate) player_car_id: Option<u16>,
+    /// The player's `nfs5.car` record itself when the launch took it off a car object (a garage
+    /// car's own copy, `OwnedCar::record`): 0x4EEDA0 reads the needles `+0x2F4…` off that object,
+    /// not the catalogue, so an add-on car calibrates its own dash. Used while its id is
+    /// `player_car_id` ([`App::set_player_car`]).
+    pub(crate) player_car_rec: Option<Box<nfs_formats::fedata::CarCatalogEntry>>,
     /// Factory Driver mission in progress (skill test state and the mission record).
     pub(crate) skill: Option<SkillTest>,
     /// The race's smackables — the mission scene's cones and the track's own placed `kSmackable`
@@ -461,6 +470,8 @@ pub(crate) struct App {
     pub(crate) dyn_pose: Option<DynPose>,
     /// ENHANCEMENTS E27 / E29: the camera effects' memory (previous camera, shake envelope)
     pub(crate) camfx: camfx::CamFxState,
+    /// ENHANCEMENT E55: the drawn camera's turn with the right stick (`orbit.rs`)
+    pub(crate) orbit: orbit::OrbitState,
     /// where the sky pass's items sit in `scene.items` (before the track's), for the mirror's own
     /// sky pass to replace
     pub(crate) sky_item_range: (usize, usize),
@@ -932,9 +943,8 @@ pub(crate) struct FrontEnd {
     /// list (`fn dealer_cars`), not the quick race's catalogue index.
     pub(crate) dealer: DealerSel,
     /// `[0x699FE0]` is `DealerCar.Car` — the showcase / compare screen was opened by
-    /// `SHOWCASE.DEALERCAR` (a per-screen vtable-slot-54 thunk, `0x50E5C0`) rather than
-    /// `CARCOMPARE.MERGEDCAR` (`0x50DC40`) — corrected 2026-09-29, see `App::showcase_text`'s doc
-    /// comment for the registration-table trail
+    /// `SHOWCASE.DEALERCAR` (**0x50DB20**) rather than `CARCOMPARE.MERGEDCAR` (**0x50DCC0**) — see
+    /// `App::showcase_text`'s doc comment for the registration-table trail (corrected 2026-12-04)
     pub(crate) compare_dealer: bool,
     /// `Tournament.RemainingTracks`' row (its accessor's own index; `TOURNREMAININC` / `DEC`)
     pub(crate) remaining_sel: usize,
@@ -1054,6 +1064,10 @@ pub(crate) struct FrontEnd {
     /// has run: the host's own exits after it (the window's close, the app's termination) do not
     /// write the profile a second time.
     pub(crate) quit_saved: bool,
+    /// `[fe+0xF0]`: the front end is closing (0x4D2DE0 sets it at 0x4D2E66 after sending everything
+    /// out, clears it at its start 0x4D2DE5): the tick makes no room / background / list again
+    /// (0x4D279A). Only set inside [`App::fe_exit_outs`].
+    pub(crate) closing: bool,
     /// `Game.GameType` of the race running when the layout front end started it — what 0x4D3420
     /// keys the screen stack it rebuilds on once the race is over (`fe_after_race`). `None` for a
     /// race from the text menu or the command line, which go back to the text menu.
@@ -1095,7 +1109,8 @@ pub(crate) enum DialogFor {
     /// (15 characters at most) and creates the session (0x50A050 -> 0x509A00), then opens
     /// `creategame`; "no" only takes the dialog down
     NetGameName,
-    /// a join that failed (820 full, 831 could not connect…): one button, then back
+    /// a comm-state notice of 0x509550 (830, 831, 819, 818, 822, 820): one button (0x513440) that only takes it down; the
+    /// teardown and, for 9…12, the screen's back were done when it was raised (`App::comm_tick`)
     NetFail,
     /// 817 `IDS_MPCONNECTING`, kept up while the comm state is 3 (0x5095A5); its button cancels
     /// (0x5095C0…: teardown 0x48E9C0) and the screen goes back

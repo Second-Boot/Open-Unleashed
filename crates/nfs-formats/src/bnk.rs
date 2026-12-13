@@ -27,6 +27,8 @@
 //!   frames for `n` samples (1..27 samples missing). The decoder pads those samples with silence
 //!   and reports the count in [`PcmSample::padded_tail`]; a shortfall of a whole frame or more is
 //!   an error.
+//! * A PCM8 / PCM16 run that ends past the entry (the Russian speech patch's banks: data at 0x40,
+//!   code 0x88 saying 0x80) is padded with silence instead of refused (APPROXIMATION, see `decode`).
 
 use crate::bytes::read_i16;
 use crate::{u16_le, u32_le, FormatError};
@@ -88,6 +90,16 @@ pub fn decode_ea_xa_frame(frame: &[u8; EA_XA_FRAME_BYTES], state: &mut EaXaState
             state.s1 = s;
         }
     }
+}
+
+/// Decode `count` samples of one PCM channel (`width` bytes a sample, `sample` turning them into a 16-bit value) from
+/// `data[off]` (`off` at most `data.len()`) into `out`. APPROXIMATION (see [`PtHeader::decode`]): a run that ends past the
+/// entry is played as far as the entry holds it and padded with silence; returns the number of samples padded.
+fn decode_pcm(data: &[u8], off: usize, count: usize, width: usize, sample: impl Fn(&[u8]) -> i16, out: &mut Vec<i16>) -> usize {
+    let have = (data.len().saturating_sub(off) / width).min(count);
+    out.extend(data[off..off + have * width].chunks_exact(width).map(sample));
+    out.resize(count, 0);
+    count - have
 }
 
 /// Decode `count` samples of one EA-XA channel starting at `data[off]`.
@@ -695,14 +707,13 @@ impl PtHeader {
                 Codec::EaXa => {
                     padded_tail = padded_tail.max(decode_ea_xa(data, off, count, &mut EaXaState::default(), &mut plane, "EA-XA sample data")?);
                 }
-                Codec::Pcm16 => {
-                    let bytes = data.get(off..off + count * 2).ok_or(FormatError::Truncated { what: "PCM16 sample data", offset: off, needed: count * 2 })?;
-                    plane.extend(bytes.chunks_exact(2).map(|b| read_i16(b, 0)));
-                }
-                Codec::Pcm8 => {
-                    let bytes = data.get(off..off + count).ok_or(FormatError::Truncated { what: "PCM8 sample data", offset: off, needed: count })?;
-                    plane.extend(bytes.iter().map(|&b| (b as i8 as i16) << 8));
-                }
+                // APPROXIMATION: the exe's parser (0x590F70 / 0x599100) keeps code 0x85's count and code 0x88's
+                // offset without a bound against the bank's length; a run that ends past the entry reads
+                // whatever lies after it. The port plays what the entry holds and pads the rest with
+                // silence, counted in `padded_tail` (the Russian speech patch's PCM8 banks declare their data
+                // at 0x80 although it starts at the directory size 0x40, so each runs 64 samples over).
+                Codec::Pcm16 => padded_tail = padded_tail.max(decode_pcm(data, off, count, 2, |b| read_i16(b, 0), &mut plane)),
+                Codec::Pcm8 => padded_tail = padded_tail.max(decode_pcm(data, off, count, 1, |b| (b[0] as i8 as i16) << 8, &mut plane)),
                 Codec::Unknown4 => {
                     return Err(FormatError::UnexpectedValue {
                         what: "PT codec",
@@ -890,6 +901,21 @@ mod tests {
         assert_eq!(p.sample_count, Some(9202));
         // a one-record header has no parts
         assert!(PtHeader::parse(&hex("50 54 00 00 11 01 96 ff"), 0).unwrap().parts.is_empty());
+    }
+
+    #[test]
+    fn a_pcm8_run_past_the_entry_is_padded_with_silence() {
+        // a speech bank of the Russian patch in miniature: PCM8 (0xA0 = 9), 16 samples declared at offset
+        // 0x40, 10 bytes of data there
+        let h = PtHeader::parse(&hex("50 54 00 00 a0 01 09 84 02 2b 11 85 02 00 10 88 04 00 00 00 40 ff"), 0).unwrap();
+        let mut data = vec![0u8; 0x40];
+        data.extend([1u8, 2, 3, 4, 5, 6, 7, 8, 9, 0xff]);
+        let pcm = h.decode(&data).unwrap();
+        assert_eq!((pcm.samples.len(), pcm.padded_tail), (16, 6));
+        assert_eq!(&pcm.samples[..3], &[1 << 8, 2 << 8, 3 << 8]);
+        assert_eq!((pcm.samples[9], pcm.samples[10]), (-256, 0));
+        // an offset past the entry is still an error
+        assert!(h.decode(&data[..0x30]).is_err());
     }
 
     #[test]

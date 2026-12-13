@@ -7,7 +7,9 @@
 #   stage_game_dir <dir>   the public build's empty game/ with the instructions where the data goes
 #   stage_enhanced_layouts <dir>
 #                          the enhanced game's own front-end layouts beside the executable (<dir>/enhanced/layouts,
-#                          nfs_game::enhanced::layouts_dir); the HD texture pack is never part of a public build
+#                          nfs_game::enhanced::layouts_dir) and E53's open font (new font and alignment) with its licence
+#                          (<dir>/enhanced/fonts, nfs_game::enhanced::enhanced_subdir); the HD texture pack is never part
+#                          of a public build
 . packaging/brand.sh
 parse_pack_args() {
   WITH_DATA=0
@@ -40,5 +42,5 @@ stage_export_textures() {
 }
 stage_enhanced_layouts() {
   mkdir -p "$1/enhanced"
-  cp -R enhanced/layouts "$1/enhanced/"
+  cp -R enhanced/layouts enhanced/fonts "$1/enhanced/"
 }

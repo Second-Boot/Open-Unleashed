@@ -1,9 +1,10 @@
 //! **TEST GLUE** (not in the original): the per-tick vehicle trace against the running original
 //! (`RE/notes/REFERENCE-2026-10-22-PA-TRACE.md`).
 //!
-//! * `NFS_PA_INPUT=<file>` — a scripted controller: lines `tick throttle brake steer [handbrake]` in the
+//! * `NFS_PA_INPUT=<file>` — a scripted controller: lines `tick throttle brake steer [byte0]` in the
 //!   units of the original's 4-byte packet `0x5E9664..0x5E9667` (`replay.md` §2: throttle / brake
-//!   0..0x7E, steering −63..63, the handbrake bit 0). Each line holds from its `gGameTick` on. The
+//!   0..0x7E, steering −63..63; byte 0: the handbrake bit 0, the command code in bits 3..7, e.g.
+//!   16 = shift up, 24 = shift down). Each line holds from its `gGameTick` on. The
 //!   car reads the packet doubled (`Car_applyInput` 0x4992CF), as [`Controls`] carries it. The same
 //!   file drives the original: a gdb breakpoint at 0x499211 (after the replay hook, before
 //!   `car+0xD8A = [0x5E9664]`) writes the bytes for the human car.
@@ -16,17 +17,20 @@ use crate::*;
 use std::io::Write;
 use std::sync::{Mutex, OnceLock};
 
-fn script() -> &'static [(u64, u8, u8, i8, bool)] {
-    static S: OnceLock<Vec<(u64, u8, u8, i8, bool)>> = OnceLock::new();
+/// One line of the `NFS_PA_INPUT` script: from `gGameTick`, throttle, brake, steering, byte 0 (the module doc).
+type ScriptLine = (u64, u8, u8, i8, u8);
+
+fn script() -> &'static [ScriptLine] {
+    static S: OnceLock<Vec<ScriptLine>> = OnceLock::new();
     S.get_or_init(|| {
         let Some(p) = nfs_game::config::cfg().nfs_pa_input.as_str() else { return Vec::new() };
         let text = std::fs::read_to_string(p).unwrap_or_default();
-        let mut v: Vec<(u64, u8, u8, i8, bool)> = text
+        let mut v: Vec<ScriptLine> = text
             .lines()
             .filter_map(|l| {
                 let l = l.split('#').next().unwrap_or("");
                 let f: Vec<i64> = l.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-                (f.len() >= 4).then(|| (f[0] as u64, f[1].clamp(0, 0x7E) as u8, f[2].clamp(0, 0x7E) as u8, f[3].clamp(-63, 63) as i8, f.get(4).is_some_and(|&h| h != 0)))
+                (f.len() >= 4).then(|| (f[0] as u64, f[1].clamp(0, 0x7E) as u8, f[2].clamp(0, 0x7E) as u8, f[3].clamp(-63, 63) as i8, f.get(4).map_or(0, |&b| b as u8)))
             })
             .collect();
         v.sort_by_key(|e| e.0);
@@ -38,7 +42,7 @@ fn script() -> &'static [(u64, u8, u8, i8, bool)] {
 pub(crate) fn input(tick: u64, controls: Controls) -> Controls {
     let s = script();
     match s.iter().rev().find(|e| e.0 <= tick) {
-        Some(&(_, thr, brk, steer, hb)) => Controls { throttle: thr * 2, brake: brk * 2, steer: steer as i32 * 2, handbrake: hb, command: 0 },
+        Some(&(_, thr, brk, steer, b0)) => Controls { throttle: thr * 2, brake: brk * 2, steer: steer as i32 * 2, handbrake: b0 & 1 != 0, command: b0 >> 3 },
         None if !s.is_empty() => Controls { command: 0, ..Controls::default() },
         None => controls,
     }
@@ -157,7 +161,146 @@ fn row(out: &mut impl Write, tick: i64, car: usize, v: &Vehicle) {
     let _ = writeln!(out);
 }
 
+/// TEST GLUE: an `f32`'s bit pattern as the `.hex` side file writes it.
+fn h(f: f32) -> String {
+    format!("{:08x}", f.to_bits())
+}
+
+/// TEST GLUE: a vector's three bit patterns, comma-separated.
+fn v3(x: Vec3) -> String {
+    format!("{},{},{}", h(x.x), h(x.y), h(x.z))
+}
+
+/// TEST GLUE: the `.hex` side file of `NFS_PA_TRACE` — the bit patterns of a racer's state, `name=` + the car-record
+/// offset the gdb dump (`vb3_gdb.py`, `REFERENCE-2026-12-07-VYBLIP-1886.md`) reads them from, so a comparison finds
+/// the first differing word instead of a 6-decimal print.
+fn hex_racer(out: &mut impl Write, tick: i64, car: usize, v: &Vehicle, target_speed: Option<f32>) {
+    let m = v.orientation;
+    let _ = write!(
+        out,
+        "PX {tick} {car} 330={} 33c={} 388={} 364={},{},{} 35c={} 3a0={} 3a8={} 424={} dc4={} dc8={} db4={} d40={} d4c={}",
+        v3(v.position),
+        v3(v.velocity),
+        v3(v.angular_velocity),
+        v3(m.row(0)),
+        v3(m.row(1)),
+        v3(m.row(2)),
+        h(v.speed_est),
+        h(v.cos_tilt),
+        v3(v.half_extents),
+        h(v.body_height),
+        h(v.dive),
+        h(v.roll_lp),
+        h(v.rpm),
+        v3(v.accel_world),
+        v3(v.accel_local)
+    );
+    for (i, w) in v.wheels.iter().enumerate() {
+        let _ = write!(
+            out,
+            " w{i}5c={} w{i}64={} w{i}68={} w{i}90={} w{i}98={} w{i}9c={},{},{} w{i}a8={} w{i}ac={} w{i}b8={}",
+            h(w.susp_y),
+            h(w.height_d),
+            h(w.compression),
+            h(w.lateral),
+            h(w.longitudinal),
+            h(w.slip_vel[0]),
+            h(w.slip_vel[1]),
+            h(w.slip_vel[2]),
+            h(w.demand),
+            h(w.limit),
+            h(w.slip)
+        );
+    }
+    // the damage zones `car+0x4E4`
+    let _ = write!(out, " 4e4={}", v.damage.iter().map(|&z| h(z)).collect::<Vec<_>>().join(","));
+    // an AI racer's `AI_targetSpeed` 0x40B650 result `car+0xEB8`
+    if let Some(t) = target_speed {
+        let _ = write!(out, " eb8={}", h(t));
+    }
+    let _ = writeln!(out);
+}
+
+/// TEST GLUE: a cop's line of the `.hex` side file (see [`hex_racer`]).
+fn hex_cop(out: &mut impl Write, tick: i64, car: usize, c: &nfs_game::police::CopCar) {
+    let m = c.orientation;
+    let _ = writeln!(
+        out,
+        "PX {tick} {car} 330={} 33c={} 388={} 364={},{},{} speed={} dir={} rdir={} lat={} latt={} tspd={} 3e8={} 400={} 3a0={} 41c={} 424={} dc4={} dc8={} 35c={} d40={} d4c={} ec0={} ed0={}",
+        v3(c.position),
+        v3(c.velocity),
+        v3(c.angular_velocity),
+        v3(m.row(0)),
+        v3(m.row(1)),
+        v3(m.row(2)),
+        h(c.speed),
+        h(c.dir),
+        h(c.requested_dir),
+        h(c.lateral),
+        h(c.lateral_target),
+        h(c.target_speed),
+        v3(c.body.tracker.plane_normal),
+        v3(c.body.tracker.plane_point),
+        h(c.body.cos_tilt),
+        h(c.body.ground_h),
+        h(c.body.body_height),
+        h(c.body.dive),
+        h(c.body.roll_lp),
+        h(c.body.speed_est),
+        v3(c.accel_world),
+        v3(c.accel_local),
+        h(c.speed),
+        h(c.lateral)
+    );
+}
+
 impl App {
+    /// TEST GLUE: the `.hex` side file of the trace (see [`hex_racer`]).
+    fn pa_trace_hex(&self, t: i64) {
+        static HEX: OnceLock<Option<Mutex<std::io::BufWriter<std::fs::File>>>> = OnceLock::new();
+        let hx = HEX.get_or_init(|| {
+            let p = nfs_game::config::cfg().nfs_pa_trace.as_str()?;
+            Some(Mutex::new(std::io::BufWriter::new(std::fs::File::create(format!("{p}.hex")).ok()?)))
+        });
+        let (Some(Ok(mut c)), Some(v)) = (hx.as_ref().map(|m| m.lock()), self.vehicle.as_ref()) else { return };
+        hex_racer(&mut *c, t, 0, v, None);
+        for (k, o) in self.road.opponents.iter().enumerate() {
+            hex_racer(&mut *c, t, k + 1, &o.vehicle, if let nfs_game::racecar::Controller::Ai(d) = &o.controller { Some(d.target_speed) } else { None });
+        }
+        if let Some(pol) = &self.road.police {
+            let base = 1 + self.road.opponents.len();
+            for (j, cop) in pol.cars.iter().enumerate() {
+                hex_cop(&mut *c, t, base + j, cop);
+            }
+        }
+        // the traffic cars, registered after the racers and the cops (`traffic.md` §8)
+        if let Some(tr) = &self.road.traffic {
+            let base = 1 + self.road.opponents.len() + self.road.police.as_ref().map_or(0, |p| p.cars.len());
+            for (j, tc) in tr.cars.iter().enumerate() {
+                let m = tc.orientation;
+                let _ = writeln!(
+                    &mut *c,
+                    "PX {t} {} 330={} 33c={} 388={} 364={},{},{} 3a0={} d40={} d4c={} eb4={} eb8={} ec0={} ed0={}",
+                    base + j,
+                    v3(tc.position),
+                    v3(tc.velocity),
+                    v3(tc.angular_velocity),
+                    v3(m.row(0)),
+                    v3(m.row(1)),
+                    v3(m.row(2)),
+                    h(tc.cos_tilt),
+                    v3(tc.accel_world),
+                    v3(tc.accel_local),
+                    h(tc.lateral_target),
+                    h(tc.target_speed),
+                    h(tc.speed),
+                    h(tc.lateral)
+                );
+            }
+        }
+        let _ = c.flush();
+    }
+
     /// One trace row per car for the state the last tick left (see the module).
     pub(crate) fn pa_trace_tick(&self) {
         let Some(w) = writer() else { return };
@@ -181,6 +324,7 @@ impl App {
         }
         // (numbered as the gdb script numbers the original's: `[0x606AC4] − 1`, the tick that left it)
         let t = self.tick as i64 - 1;
+        self.pa_trace_hex(t);
         row(&mut *f, t, 0, v);
         // TEST GLUE: the human's four wheel trackers (PA-VYBLIP): patch corners, flags word, height_d, zone, world_pos
         static WHL: OnceLock<Option<Mutex<std::io::BufWriter<std::fs::File>>>> = OnceLock::new();
@@ -267,6 +411,25 @@ pub(crate) fn fe0_setup(root: &std::path::Path, k: usize) -> [f32; 17] {
     setup
 }
 
+/// **TEST GLUE** `NFS_PA_FE0` with traffic: the models an `fe = 0` race of the original loads for the traffic
+/// slots — `fe.txt`'s `car[k].filename` of every `car[k].class = traffic` past the racers (`numcars` records,
+/// PHYS-SCEN2 `night`: `eden4`, `EAS3`) — as the catalogue ids of the models' first records (body, paint,
+/// sound), in slot order. `None` when the file names none, which leaves the track's list. The registry keeps
+/// `class = traffic` as its symbol's value, 4 (`Traffic`; `cop` is 8, [`fe0_cops`]): the text never reads `traffic`.
+pub(crate) fn fe0_traffic_ids(root: &std::path::Path, catalog: &[nfs_formats::fedata::CarCatalogEntry]) -> Option<Vec<u16>> {
+    let reg = nfs_formats::fetxt::Registry::load(root);
+    let text = |k: usize, key: &str| reg.get(&format!("car[{k}].{key}")).map(|s| s.trim().to_string());
+    let n = reg.u32("numcars", 0) as usize;
+    let ids: Vec<u16> = (1..n)
+        .filter(|&k| reg.u32(&format!("car[{k}].class"), 0) == 4)
+        .filter_map(|k| {
+            let model = text(k, "filename")?;
+            catalog.iter().find(|c| c.model.eq_ignore_ascii_case(&model)).map(|c| c.id)
+        })
+        .collect();
+    (!ids.is_empty()).then_some(ids)
+}
+
 /// **TEST GLUE** `NFS_PA_FE0` with opponents: the cars an `fe = 0` race of the original builds for
 /// slots `1..=n` from `fe.txt`'s `car[k].*` (`ai.md` §7: `.FILENAME`, `.SPECNAME` → the `.sim`,
 /// `.AISPECNAME` → the `.ais` and the family, `.PERSONALITY`, the `.SKILL*` words and ranges as
@@ -283,6 +446,10 @@ pub(crate) fn fe0_opponents(root: &std::path::Path, catalog: &[nfs_formats::feda
             car.sim = text(k, "specname", "default");
             car.sim_family = text(k, "aispecname", "default");
             car.stock_parts = Vec::new();
+            // `.BODYSTYLE` 0x24A (`car[k].bodystyle`, a missing key 0): the style `applyStyle` 0x437B00 reads
+            // (`style<n+1>`), which picks the articles of the model box 0x445090 (`car+0x3A8`) — not the
+            // catalogue record's `+0x1C0` (live, PHYS-SCEN2 `man`: the 356A's `car+0x3AC` 0.60459 of style 1)
+            car.variant = reg.u32(&format!("car[{k}].bodystyle"), 0) as i16;
             let pair = |s: &str| [float(k, &format!("skill{s}"), 1.0), float(k, &format!("skillrange{s}"), 0.0)];
             Some(CareerOpponent {
                 // `fe.txt`'s `car[k].colorconfig = c, c, c, c'` (signed ARGB words): the first as the body colour
@@ -306,14 +473,6 @@ pub(crate) fn fe0_opponents(root: &std::path::Path, catalog: &[nfs_formats::feda
             })
         })
         .collect()
-}
-
-/// **TEST GLUE** `NFS_PA_FE0`: the racer slot array's `.PERSONALITY` words (`0x65808C + 0x580·k + 0x14C`,
-/// nine slots) as an `fe = 0` race reads them from `fe.txt`'s `car[k].personality`, a missing key = 0 (`.bss`).
-/// A traffic car's row is `slot[its registration index] % 5` (`TrafficSet::slot_personalities`).
-pub(crate) fn fe0_slot_personalities(root: &std::path::Path) -> Vec<i32> {
-    let reg = nfs_formats::fetxt::Registry::load(root);
-    (0..9).map(|k| reg.u32(&format!("car[{k}].personality"), 0) as i32).collect()
 }
 
 /// **TEST GLUE** `NFS_PA_FE0`: the racer slot array's `.STARTINGPOS` word (`0x658200 + 0x580·k`) as an

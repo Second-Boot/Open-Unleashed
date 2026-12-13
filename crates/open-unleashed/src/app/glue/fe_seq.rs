@@ -122,7 +122,7 @@ impl App {
                     }
                     // the values the drag widgets set, for the scripted checks (PAD-SLIDERS): the garage car's set-up, the
                     // dead-zone pairs, the five volume levels, the chronicle year, the colour editor's hue / saturation / luminance
-                    let setup = self.career.as_ref().and_then(|c| c.career.garage.get(c.car_sel.min(c.career.garage.len().saturating_sub(1))).map(|o| o.setup));
+                    let setup = self.career.as_ref().and_then(|c| c.career.garage.get(garage_sel(c)).map(|o| o.setup));
                     let a = &self.snd.audio_settings;
                     let levels = [a.music_level, a.sfx_level, a.engine_level, a.speech_level, a.ambient_level];
                     let dz = self.fe.layout_preview.as_ref().map(|l| l.deadzone_values());
@@ -202,6 +202,7 @@ impl App {
                         self.frame_dt = (now - self.pace.last_frame).as_secs_f32();
                         self.pace.last_frame = now;
                         self.draw_frame();
+                        self.net_notice_back(event_loop);
                         std::thread::sleep(Duration::from_millis(4));
                     }
                 } else if let Some(ms) = k.strip_prefix("wait:").and_then(|n| n.parse::<u64>().ok()) {
@@ -215,6 +216,7 @@ impl App {
                         self.net_sync_options();
                         self.net_lobby_step();
                         self.comm_tick();
+                        self.net_notice_back(event_loop);
                         self.update_check_tick();
                         self.net_browse_step();
                         std::thread::sleep(Duration::from_millis(20));
@@ -229,11 +231,22 @@ impl App {
                     self.fe.game_type = t;
                     self.rebuild_track_lists();
                     self.bind_lists();
+                } else if let Some(y) = k.strip_prefix("caryear:").and_then(|t| t.parse::<i32>().ok()) {
+                    // **TEST GLUE** `caryear:<year>` (tooling, FE-CMPPAINT-R) - the career's year, so the year-limited
+                    // `GenericCar2.Car` list (0x4F3E40 / `set_cars2`: records released by the year) holds more than the
+                    // opening 356s and the compare screen's right combo can step to a 911; then the same list rebuild
+                    if let Some(c) = self.career.as_mut() {
+                        c.career.year = y as _;
+                    }
+                    self.rebuild_track_lists();
+                    self.bind_lists();
                 } else if let Some((acc, d)) = k.strip_prefix("step:").and_then(|r| r.rsplit_once(':')).and_then(|(a, d)| Some((a.to_string(), d.parse::<i32>().ok()?))) {
                     // `step:<accessor>:<delta>` (tooling) — a combo's arrow (`set_accessor`),
                     // in order with the keys around it (`Comms.PlayerList`'s selection)
                     self.set_accessor(&acc, d);
                     self.bind_lists();
+                    // the rebinds a combo's arrow runs after the setter (the compare screen's right logo, bars)
+                    self.bind_after_accessor();
                 } else if let Some(n) = k.strip_prefix("waitplayers:").and_then(|n| n.parse::<usize>().ok()) {
                     // `waitplayers:<n>` (tooling) — run the session as the lobby's tick
                     // does until the room holds `n` players, 60 s at most
@@ -360,8 +373,13 @@ impl App {
                     self.fe_scripted_key(tok, event_loop);
                 }
             }
+            // the dialog's answer, as the window loop polls it before its frame (a quit's yes ends the run)
+            if self.fe_dialog_answer(event_loop) {
+                break;
+            }
             self.frame_dt = 1.0 / 60.0;
             self.draw_frame();
+            self.net_notice_back(event_loop);
             let scene = self.scene.clone();
             let Some(r) = self.renderer.as_mut() else { break };
             let rgba = r.render_to_image(&scene, &self.camera, w, h).expect("render");

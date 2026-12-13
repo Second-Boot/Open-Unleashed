@@ -2,7 +2,7 @@
 //! E3 / E7: the scaled image laid over the window, the ACES tone map, the dither, the eye adaptation and the EDR gain), with
 //! their WGSL.
 
-use crate::gfx::{self, Fullscreen, RtImage};
+use crate::gfx::{self, Fullscreen, RtImage, RtSpec};
 use crate::wgsl;
 use super::*;
 
@@ -231,7 +231,7 @@ impl ScaleBlit {
     /// The scaled image, `width x height`.
     pub(super) fn target(&mut self, device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, width: u32, height: u32) -> (wgpu::Texture, wgpu::TextureView) {
         let format = if self.key.hdr.is_some() { HDR_FORMAT } else { self.format };
-        let i = RtImage::ensure(&mut self.image, device, "scaled 3d", layout, sampler, width, height, format, gfx::RT_USAGE | wgpu::TextureUsages::COPY_SRC);
+        let i = RtImage::ensure(&mut self.image, device, RtSpec { label: "scaled 3d", layout, sampler, size: (width, height), format, usage: gfx::RT_USAGE | wgpu::TextureUsages::COPY_SRC });
         (i.tex.clone(), i.view.clone())
     }
 

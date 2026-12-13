@@ -441,7 +441,7 @@ impl CareerUi {
             .filter(|i| *i < self.tables.missions.len())
             .unwrap_or(idx);
         let m = self.tables.missions.get(idx)?.clone();
-        let car = self.tables.car(m.car_id as u16)?.clone();
+        let car = self.tables.car_or_first(m.car_id as u16)?.clone();
         if car.sim.is_empty() {
             self.message = "MISSION CAR HAS NO SIMULATION DATA".into();
             return None;
@@ -526,7 +526,7 @@ impl CareerUi {
     /// end's `0x538040` (the paint set and interior), `crt` the C runtime's `rand()` 0x5A17C9 (the
     /// package and decal rolls) — the original's two generators (0x4F82EA…0x4F8452).
     fn mission_opponent(&self, per: i16, car_id: i16, rand: &mut impl FnMut() -> u32, crt: &mut impl FnMut() -> u32) -> Option<CareerOpponent> {
-        let car = self.tables.car(car_id as u16)?.clone();
+        let car = self.tables.car_or_first(car_id as u16)?.clone();
         if car.sim.is_empty() {
             return None;
         }
@@ -615,7 +615,7 @@ impl CareerUi {
         if let Some(p) = self.career.promotion_due(&self.tables) {
             let car = self
                 .tables
-                .car(p.prize_car as u16)
+                .car_or_first(p.prize_car as u16)
                 .map(|c| c.display_name.to_string())
                 .unwrap_or_default();
             out.extend(f.sprites(
@@ -658,7 +658,7 @@ impl CareerUi {
             ));
             let car = self
                 .tables
-                .car(m.car_id as u16)
+                .car_or_first(m.car_id as u16)
                 .map(|c| c.display_name.to_string())
                 .unwrap_or_default();
             let mut rules = vec![format!(
@@ -869,9 +869,8 @@ impl CareerUi {
         if self.row == 1
             && let Some(i) = self.selected_garage()
         {
-            let name = self
-                .tables
-                .car(self.career.garage[i].car_id)
+            let name = self.career.garage[i]
+                .record(&self.tables)
                 .map(|c| c.display_name.to_string())
                 .unwrap_or_default();
             let car = &self.career.garage[i];
@@ -914,7 +913,7 @@ impl CareerUi {
         let Some(i) = self.selected_garage() else {
             return Vec::new();
         };
-        let Some(car) = self.tables.car(self.career.garage[i].car_id) else {
+        let Some(car) = self.career.garage[i].record(&self.tables) else {
             return Vec::new();
         };
         self.career.parts_for(&self.tables, car)
@@ -1035,6 +1034,9 @@ impl CareerUi {
         // the modules `LoadInfo` hands their own loaders — `Knockout` 0x4DDD60, `Personalities`
         // 0x4E2CA0, `CDPlayer` 0x4BE170 — and the accessor block 0x4B7FD0
         self.side = nfs_game::save::side_from_sav(&s);
+        // the file kept, so a save writes back what the session has not changed (`LoadedProfile`);
+        // the app's accessor pass (`App::apply_saved_profile`) re-takes it against the live state
+        nfs_game::save::remember_loaded(&mut self.side, s, &self.career, &self.tables, &self.profile);
         // 0x4DEC70: `[0x691DC8]` = the loaded stem's name
         self.name_loaded = true;
         if nfs_game::save::write_player_lst(&self.save_dir, &p.stem()).is_err() {
@@ -1155,7 +1157,11 @@ impl CareerUi {
                 None
             }
             Some(CarChoice::Owned(_, id)) | Some(CarChoice::Loaned(id)) => {
-                let car = self.tables.car(id)?.clone();
+                // a garage car races on its own record (`OwnedCar::record`), the loaned one on the catalogue's
+                let car = match choice {
+                    Some(CarChoice::Owned(i, _)) => self.career.garage.get(i)?.record(&self.tables)?.clone(),
+                    _ => self.tables.car(id)?.clone(),
+                };
                 if car.sim.is_empty() {
                     self.message = "CAR HAS NO SIMULATION DATA".into();
                     return None;
@@ -1238,7 +1244,8 @@ impl CareerUi {
     pub fn start_selected_event(&mut self, garage_idx: usize, row: usize) -> Option<StartRequest> {
         let t = self.current()?.clone();
         let owned = self.career.garage.get(garage_idx)?;
-        let car = self.tables.car(owned.car_id)?.clone();
+        // the race set-up 0x4EEDA0 reads the garage object's own record (model `+0x83`, sim `+0xB5`, …)
+        let car = owned.record(&self.tables)?.clone();
         if !self.career.eligible_garage(&t).contains(&garage_idx) {
             self.dialog = Some((813, false));
             return None;
@@ -1279,7 +1286,7 @@ impl CareerUi {
     /// (0x4D47EF, the string's one reference).
     pub fn start_finale(&mut self) -> Option<StartRequest> {
         let t = self.career.finale_tournament(&self.tables)?.clone();
-        let car = self.tables.car(t.prize_car)?.clone();
+        let car = self.tables.car_or_first(t.prize_car)?.clone();
         let req = self.event_request(car, &t, 0, None, true, true);
         // the launch's `SaveInfo` (0x4D52EA)
         self.save();
@@ -1328,7 +1335,7 @@ impl CareerUi {
             .iter()
             .enumerate()
             .filter_map(|(slot, o)| {
-                let car = self.tables.car(o.car_id as u16)?.clone();
+                let car = self.tables.car_or_first(o.car_id as u16)?.clone();
                 if car.sim.is_empty() {
                     return None;
                 }
@@ -1469,10 +1476,7 @@ impl CareerUi {
     }
 
     fn paint_for(&self, car: &CarCatalogEntry, set: usize) -> [u8; 3] {
-        car.paint_sets
-            .get(set % car.paint_sets.len().max(1))
-            .map(|p| p.colours[0])
-            .unwrap_or([0xD4, 0x10, 0x10])
+        nfs_assets::car::exterior_paint(car, set)
     }
 
     /// Race over: `order` = finishing order of driver indices (0 = player, 1..=7 = opponents in
@@ -1645,7 +1649,7 @@ impl CareerUi {
         {
             let car = self
                 .tables
-                .car(t.prize_car)
+                .car_or_first(t.prize_car)
                 .map(|c| c.display_name.to_string())
                 .unwrap_or_default();
             out.extend(f.sprites(
@@ -1779,10 +1783,9 @@ impl CareerUi {
         }
         let choices = self.car_choices();
         let car_line = match choices.get(self.car_sel.min(choices.len().saturating_sub(1))) {
-            Some(CarChoice::Owned(i, id)) => {
-                let name = self
-                    .tables
-                    .car(*id)
+            Some(CarChoice::Owned(i, _)) => {
+                let name = self.career.garage[*i]
+                    .record(&self.tables)
                     .map(|c| c.display_name.to_string())
                     .unwrap_or_default();
                 let value = self.career.car_value(&self.tables, *i).unwrap_or(0);

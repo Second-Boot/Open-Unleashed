@@ -29,6 +29,9 @@ pub(crate) struct AppInit<'a> {
     pub(crate) replay_file: Option<nfs_game::replay::ReplayFile>,
     pub(crate) resim: Option<nfs_game::resim::Resim>,
     pub(crate) replay_setup: Option<nfs_game::replay::ReplaySetup>,
+    /// a `--replay`'s race car record (`replay_car_record`) and whether it is the recording's own
+    pub(crate) replay_car: Option<nfs_formats::fedata::CarCatalogEntry>,
+    pub(crate) replay_own_car: bool,
     pub(crate) track_name: &'a str,
     pub(crate) car_name: &'a str,
     pub(crate) sim_name: String,
@@ -84,6 +87,8 @@ impl App {
             replay_file,
             resim,
             replay_setup,
+            replay_car,
+            replay_own_car,
             track_name,
             car_name,
             sim_name,
@@ -130,6 +135,9 @@ impl App {
                 replay_bar: nfs_game::replay::BarState::new(),
                 race_pointer: Default::default(),
                 bar_press: None,
+                tray_event: None,
+                tray_grabs: Vec::new(),
+                drag_script: nfs_game::config::cfg().nfs_hud_drag.as_str().and_then(crate::app::hud_drag::parse_drag_script),
                 hud_key_script: nfs_game::config::cfg().nfs_hud_keys_1.as_str().or(nfs_game::config::cfg().nfs_hud_keys.as_str()).map(|s| parse_hud_keys(s).into()).unwrap_or_default(),
                 hud_records: None,
                 pause_sel: 0,
@@ -193,6 +201,7 @@ impl App {
                 camera_list: [0, 1, 2, 3],
                 camera_pic_click: Default::default(),
                 quit_saved: false,
+                closing: false,
                 race_game_type: None,
                 xxdefxx: None,
                 track_tables,
@@ -276,13 +285,15 @@ impl App {
             ini: paths.nfs5_ini(),
             choices: std::collections::HashMap::new(),
             paths,
-            net: Network { session: net, leaving: Vec::new(), lobby: None, start_due: false, join_notified: false, lobby_sent: false, lobby_car: None, lobby_setsel: false, race: None, connect_pending: false, connect_opened: false, signon: None, persona: None, signon_latch: false },
+            net: Network { session: net, leaving: Vec::new(), lobby: None, comms_positional: true, desc_sent: None, game_name: None, start_due: false, join_notified: false, notice_back: false, lobby_sent: false, lobby_car: None, lobby_setsel: false, race: None, connect_pending: false, connect_opened: false, signon: None, persona: None, signon_latch: false },
             career,
             career_opponents: launch.career_opponents,
             cheat_bits_live: None,
             // diagnostic: `NFS_OPPCAR=0..4` picks `OpponentCar.Car` without going through the menu
             opp_choice: super::glue::scripted::env_opp_car(),
-            player_car_id: None,
+            // a `--replay`'s car is the recording's slot (`replay_car_record`), as `start_replay` sets them
+            player_car_id: replay_car.as_ref().map(|e| e.id),
+            player_car_rec: replay_car.as_ref().filter(|_| replay_own_car).map(|e| Box::new(e.clone())),
             skill,
             smackables: Default::default(),
             mission: mission_start,
@@ -325,6 +336,7 @@ impl App {
                 }),
                 speed: nfs_game::replay::Speed::Normal,
                 race_over: false,
+                escaped: None,
                 setup: replay_setup
                     .clone()
                     .unwrap_or(nfs_game::replay::ReplaySetup {
@@ -432,7 +444,7 @@ impl App {
             camera_mode,
             ambient: Ambient {
                 weather_kept: None,
-                flare_defs: Vec::new(),
+                flare_defs: Default::default(),
                 street_lamps: None,
                 cover: None,
                 lens: Default::default(),
@@ -465,6 +477,7 @@ impl App {
             pool_used: PoolUse::default(),
             dyn_pose: None,
             camfx: Default::default(),
+            orbit: Default::default(),
             sky_item_range: (0, 0),
             weather_alpha_ref_one: false,
             track_cameras: None,
@@ -489,6 +502,7 @@ impl App {
                 police_specs: Vec::new(),
                 police_prev: Vec::new(),
                 human_ed: Default::default(),
+                opp_ed: Vec::new(),
                 cops_race: launch.cops_race,
                 cop_count: launch.cop_count,
                 cops_enabled: launch.cops_enabled,
@@ -548,7 +562,8 @@ impl App {
             dials: if !use_menu && career_id.is_none() && !mission_flag && replay_file.is_none() {
                 Some((nfs_formats::fedata::DialSpec::CLEARED, nfs_formats::fedata::DialSpec::CLEARED, nfs_formats::fedata::DialSpec::CLEARED))
             } else {
-                catalog_by_sim(&catalog, &sim_name)
+                // a playback's from its car record (`replay_car_record`: the `.rpl`'s own dial words), as `start_replay`
+                replay_car.as_ref().or_else(|| catalog_by_sim(&catalog, &sim_name))
                     .map(|c| (c.dial_kmh, c.dial_mph, c.dial_tach))
             },
             paint: launch.look.paint,

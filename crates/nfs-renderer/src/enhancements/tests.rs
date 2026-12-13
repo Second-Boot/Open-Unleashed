@@ -212,6 +212,18 @@ fn the_real_registry_is_well_formed() {
     assert_eq!(REGISTRY[E22.0 as usize].default_level, 6); // frame rate limit: auto (2026-10-04)
     assert_eq!(REGISTRY[E27.0 as usize].token, "E27");
     assert_eq!(REGISTRY[E27.0 as usize].default_level, 0); // motion blur: off (taste)
+    // E27-KEEP: off and three styles; the stored numbers keep the former levels' places (1 light -> by mask, 2 medium -> per-pixel
+    // motion, 3 radial), the menu lists them by frame cost: off / radial / by mask / per-pixel motion
+    assert_eq!(REGISTRY[E27.0 as usize].levels.len(), 4);
+    assert_eq!((Enhancements::E27_MASK, Enhancements::E27_PIXEL, Enhancements::E27_RADIAL), (1, 2, 3));
+    assert_eq!(combo_levels(E27.0 as usize), &[0, Enhancements::E27_RADIAL, Enhancements::E27_MASK, Enhancements::E27_PIXEL]);
+    assert!(level_rank(E27, Enhancements::E27_RADIAL) < level_rank(E27, Enhancements::E27_MASK));
+    assert!(level_rank(E27, Enhancements::E27_MASK) < level_rank(E27, Enhancements::E27_PIXEL));
+    assert_eq!(REGISTRY[E27.0 as usize].levels[Enhancements::E27_RADIAL as usize][0], "radial");
+    assert_eq!(REGISTRY[E27.0 as usize].levels[Enhancements::E27_MASK as usize][1], "по маске");
+    assert_eq!(REGISTRY[E27.0 as usize].levels[Enhancements::E27_PIXEL as usize][1], "по движению пикселей");
+    assert!(LITE_PRESET.iter().all(|(s, _)| *s != E27));
+    assert_eq!(Enhancements::all().level(E27), 0);
     assert_eq!(REGISTRY[E28.0 as usize].token, "E28");
     assert_eq!(REGISTRY[E29.0 as usize].token, "E29");
     assert_eq!(REGISTRY[E29.0 as usize].default_level, 1); // camera shake: light
@@ -257,12 +269,25 @@ fn the_real_registry_is_well_formed() {
     assert_eq!(REGISTRY[E52.0 as usize].token, "E52");
     assert_eq!(REGISTRY[E52.0 as usize].default_level, 1); // the picture wall without seams: on
     assert_eq!(REGISTRY[E52.0 as usize].levels.len(), 2);
-    // ENHANCEMENT E53: sharp menus, the last entry: off / letters / letters and pictures, off by default
-    assert_eq!(E53.0 as usize, REGISTRY.len() - 1);
+    // ENHANCEMENT E53: new font and alignment, the last entry: off / font and alignment / + sharp pictures, off by default
     assert_eq!(E53.0, E52.0 + 1);
     assert_eq!(REGISTRY[E53.0 as usize].token, "E53");
     assert_eq!(REGISTRY[E53.0 as usize].default_level, 0);
     assert_eq!(REGISTRY[E53.0 as usize].levels.len(), 3);
+    // ENHANCEMENT E54: road rumble in the triggers: off / on, off by default (a pad output, never in a preset)
+    assert_eq!(E54.0, E53.0 + 1);
+    assert_eq!(REGISTRY[E54.0 as usize].token, "E54");
+    assert_eq!(REGISTRY[E54.0 as usize].default_level, 0);
+    assert_eq!(REGISTRY[E54.0 as usize].levels.len(), 2);
+    // ENHANCEMENT E55: the chase cameras turned with the right stick: off / on, off by default
+    assert_eq!(E55.0, E54.0 + 1);
+    assert_eq!(REGISTRY[E55.0 as usize].token, "E55");
+    assert_eq!(REGISTRY[E55.0 as usize].default_level, 0);
+    assert_eq!(REGISTRY[E55.0 as usize].levels.len(), 2);
+    assert!(LITE_PRESET.iter().all(|(s, _)| *s != E55));
+    assert_eq!(E55.0 as usize, REGISTRY.len() - 1);
+    // E27-KEEP: no separate switch for the blur's method; its styles are E27's levels
+    assert!(!REGISTRY.iter().any(|e| e.token == "E56"));
     assert_eq!((E39.0, E40.0, E41.0, E42.0, E43.0, E44.0, E47.0), (35, 36, 37, 38, 39, 40, 41));
     // ENHANCEMENT E48: the steady slope lift of the chase cameras, index 43, on by default, off / on
     assert_eq!(E48.0, 42);
@@ -278,7 +303,7 @@ fn the_real_registry_is_well_formed() {
     let mut no_e8 = Enhancements::all();
     no_e8.set_level(E8, 0);
     assert_eq!(no_e8.resolved().level(E49), 0);
-    assert!(no_e8.blocked("E49").is_some());
+    assert!(no_e8.blocked(E49).is_some());
     assert_eq!(REGISTRY[E50.0 as usize].token, "E50");
     assert_eq!(REGISTRY[E50.0 as usize].default_level, 2); // moonlight: normal
     assert_eq!(REGISTRY[E50.0 as usize].levels.len(), 3);
@@ -429,14 +454,11 @@ fn level_maps_are_the_old_selectors() {
 /// shows inactive through a `Needs` row. Data only: it replaced a test that searched gpu.rs's source text for the gates.
 #[test]
 fn resolved_zeroes_the_dependents() {
-    let known = |t: &str| REGISTRY.iter().any(|e| e.token == t);
     for d in DEPENDS {
-        assert!(known(d.entry), "{}", d.entry);
         if let Cond::Needs(t) = d.cond {
-            assert!(known(t) && t != d.entry, "{} needs {t}", d.entry);
+            assert!(t != d.entry, "{} needs itself", d.entry.token());
         }
     }
-    let sw = |t: &str| Switch(REGISTRY.iter().position(|e| e.token == t).unwrap() as u8);
     // the full set acts as stored: nothing it has on is blocked by a `Needs` row
     let all = Enhancements::all();
     assert_eq!(all.resolved(), all.effective());
@@ -445,24 +467,24 @@ fn resolved_zeroes_the_dependents() {
     for d in DEPENDS {
         if let Cond::Needs(t) = d.cond {
             let mut s = all;
-            s.set_level(sw(t), 0);
+            s.set_level(t, 0);
             sets.push(s);
         }
     }
     for s in sets {
         let r = s.resolved();
         for d in DEPENDS {
-            let e = sw(d.entry);
+            let e = d.entry;
             if let Cond::Needs(t) = d.cond {
                 // a prerequisite at 0 zeroes the dependent
-                if r.level(sw(t)) == 0 {
-                    assert_eq!(r.level(e), 0, "{} needs {t} in {}", d.entry, s.describe());
+                if r.level(t) == 0 {
+                    assert_eq!(r.level(e), 0, "{} needs {} in {}", d.entry.token(), t.token(), s.describe());
                 }
             }
             // what resolved() turns off is exactly what the panel shows blocked by a `Needs` row
             if s.effective().level(e) > 0 {
                 let needs_blocked = s.blocked(d.entry).is_some_and(|b| matches!(DEPENDS[b.dep].cond, Cond::Needs(_)));
-                assert_eq!(r.level(e) == 0, needs_blocked, "{} in {}", d.entry, s.describe());
+                assert_eq!(r.level(e) == 0, needs_blocked, "{} in {}", d.entry.token(), s.describe());
             }
         }
         // it never turns anything on and is stable
@@ -479,60 +501,60 @@ fn resolved_zeroes_the_dependents() {
 #[test]
 fn blocked_rows_follow_their_cause() {
     let mut s = Enhancements::all();
-    assert_eq!(s.blocked("E10"), None);
+    assert_eq!(s.blocked(E10), None);
     // HDR off blocks the bloom and the lens dirt (both rules), the stored levels stay
     s.set_level(E7, 0);
-    let b = s.blocked("E10").expect("bloom needs HDR");
-    assert_eq!(DEPENDS[b.dep].cond, Cond::Needs("E7"));
-    assert!(s.blocked("E28").is_some() && s.blocked("E21").is_some() && s.blocked("E27").is_some() && s.blocked("E33").is_some());
+    let b = s.blocked(E10).expect("bloom needs HDR");
+    assert_eq!(DEPENDS[b.dep].cond, Cond::Needs(E7));
+    assert!(s.blocked(E28).is_some() && s.blocked(E21).is_some() && s.blocked(E27).is_some() && s.blocked(E33).is_some());
     assert_eq!(s.level(E10), REGISTRY[E10.0 as usize].default_level);
     s.set_level(E7, 1);
-    assert_eq!(s.blocked("E28"), None);
+    assert_eq!(s.blocked(E28), None);
     // the lens dirt needs the bloom
     s.set_level(E10, 0);
-    assert_eq!(DEPENDS[s.blocked("E28").unwrap().dep].cond, Cond::Needs("E10"));
+    assert_eq!(DEPENDS[s.blocked(E28).unwrap().dep].cond, Cond::Needs(E10));
     // the car ambient needs the body reflections
     s.set_level(E9, 0);
     s.set_level(E8, 0);
-    assert!(s.blocked("E16").is_some());
+    assert!(s.blocked(E16).is_some());
     // ENHANCEMENT E50 / E51: the moonlight and the cars' dim-road shadow are lights / maps of E9's cascades
-    assert!(s.blocked("E50").is_some() && s.blocked("E51").is_some());
-    assert_eq!(DEPENDS[s.blocked("E50").unwrap().dep].cond, Cond::Needs("E9"));
+    assert!(s.blocked(E50).is_some() && s.blocked(E51).is_some());
+    assert_eq!(DEPENDS[s.blocked(E50).unwrap().dep].cond, Cond::Needs(E9));
     s.set_level(E9, 1);
-    assert!(s.blocked("E50").is_none() && s.blocked("E51").is_none());
+    assert!(s.blocked(E50).is_none() && s.blocked(E51).is_none());
     let mut r = Enhancements::all();
     r.set_level(E9, 0);
     assert_eq!((r.resolved().level(E50), r.resolved().level(E51)), (0, 0));
     // an upscaler: render scale is overridden by any; MSAA / SMAA only by a temporal one
     let mut u = Enhancements::all();
-    assert!(u.blocked("E3").is_none() && u.blocked("E1").is_none());
+    assert!(u.blocked(E3).is_none() && u.blocked(E1).is_none());
     u.set_level(E38, UP_FSR);
-    assert_eq!(u.blocked("E3").map(|b| b.by), Some(UP_FSR));
-    assert!(u.blocked("E1").is_some() && u.blocked("E35").is_some());
+    assert_eq!(u.blocked(E3).map(|b| b.by), Some(UP_FSR));
+    assert!(u.blocked(E1).is_some() && u.blocked(E35).is_some());
     if cfg!(target_os = "macos") {
         u.set_level(E38, UP_METALFX);
         u.set_level(E34, 6); // simple, 59 %
-        assert!(u.blocked("E3").is_some());
-        assert!(u.blocked("E1").is_none() && u.blocked("E35").is_none());
+        assert!(u.blocked(E3).is_some());
+        assert!(u.blocked(E1).is_none() && u.blocked(E35).is_none());
         u.set_level(E34, 3); // temporal
-        assert!(u.blocked("E1").is_some() && u.blocked("E35").is_some());
+        assert!(u.blocked(E1).is_some() && u.blocked(E35).is_some());
     }
     // UPSCALE-SOFT: a temporal backend with E7 off runs nothing: the choice and its sharpness are inactive, and it blocks
     // neither MSAA / SMAA nor the render scale; the spatial MetalFX mode works without E7
     let mut h = Enhancements::all();
     h.set_level(E38, UP_FSR);
     h.set_level(E7, 0);
-    assert_eq!(h.blocked("E38").map(|b| DEPENDS[b.dep].cond), Some(Cond::TemporalNeedsHdr));
-    assert!(h.blocked("E39").is_some() && !h.temporal_upscaler() && !h.upscaler_running());
-    assert!(h.blocked("E1").is_none() && h.blocked("E35").is_none() && h.blocked("E3").is_none());
+    assert_eq!(h.blocked(E38).map(|b| DEPENDS[b.dep].cond), Some(Cond::TemporalNeedsHdr));
+    assert!(h.blocked(E39).is_some() && !h.temporal_upscaler() && !h.upscaler_running());
+    assert!(h.blocked(E1).is_none() && h.blocked(E35).is_none() && h.blocked(E3).is_none());
     h.set_level(E7, 1);
-    assert!(h.blocked("E38").is_none() && h.blocked("E39").is_none() && h.blocked("E1").is_some() && h.blocked("E3").is_some());
+    assert!(h.blocked(E38).is_none() && h.blocked(E39).is_none() && h.blocked(E1).is_some() && h.blocked(E3).is_some());
     if cfg!(target_os = "macos") {
         h.set_level(E38, UP_METALFX);
         h.set_level(E34, 6); // simple
         h.set_level(E7, 0);
-        assert!(h.blocked("E38").is_none() && h.blocked("E39").is_none() && h.blocked("E3").is_some() && h.blocked("E1").is_none());
+        assert!(h.blocked(E38).is_none() && h.blocked(E39).is_none() && h.blocked(E3).is_some() && h.blocked(E1).is_none());
         h.set_level(E34, 2); // temporal
-        assert!(h.blocked("E38").is_some() && h.blocked("E3").is_none());
+        assert!(h.blocked(E38).is_some() && h.blocked(E3).is_none());
     }
 }

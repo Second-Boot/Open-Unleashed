@@ -1,6 +1,6 @@
 #!/bin/sh
 # Windows x64 cross-build (cargo-xwin, msvc target, in Docker) -> target/dist/<APP_ID>-windows-x64-<version>[-with-data].zip
-# Contents: <APP_ID>.exe, dxcompiler.dll, dxil.dll, licenses/dxc/, enhanced/layouts, README.txt, LICENSE.txt, THIRD-PARTY-LICENSES.txt,
+# Contents: <APP_ID>.exe, dxcompiler.dll, dxil.dll, licenses/dxc/, enhanced/layouts, enhanced/fonts, README.txt, LICENSE.txt, THIRD-PARTY-LICENSES.txt,
 # game/ (empty: where the player's data goes; with --with-data the game data itself, see stage_data.sh: private use only).
 # Also next to the exe: dxcompiler.dll + dxil.dll (the official DirectX Shader Compiler, pinned below, checksum verified, cached in
 # target/dxc-cache) and its licences under licenses/dxc/. The game loads them for the DirectX 12 backend (wgpu Dx12Compiler::DynamicDxc,

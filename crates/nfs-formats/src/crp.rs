@@ -9,12 +9,14 @@
 //! Files on disk are usually RefPack-compressed; run [`crate::refpack::maybe_decompress`] first.
 //!
 //! ```text
-//! +0   4 bytes  magic, stored byte-reversed: "karT" => "Trak", " raC" => "Car "
+//! +0   4 bytes  magic, stored byte-reversed: "karT" => "Trak", " raC" => "Car " — never read by
+//!                the original (ZModeler writes "Car\0")
 //! +4   u32 LE   (article_count << 5) | 26   — the header is itself a {tag,a,b,c} container entry:
 //!                a>>5 = number of index-addressed children (articles), low bits = flags (CONFIRMED,
 //!                loader 0x4876E0 / bundle API 0x59F4D0, see RE/notes/loaders.md)
 //! +8   u32 LE   count of the remaining level entries incl. mt/sn/sf (alps 286 = 81 + 204 + 1)
-//! +12  u32 LE   1 = child table offset in 16-byte units (table at +16)
+//! +12  u32 LE   child table offset in 16-byte units: 1 in every shipped file (table at +16);
+//!                ZModeler 1.07b files carry 0x3B, with 58 unused entries before the table
 //! +16  table of 16-byte entries (entry i at file offset 16 + 16*i):
 //!        [level entries]   4-char reversed tag: Arti, Desc, RMth, CmAn, SimD, SimT, "Vis ", BndP, Wndo
 //!                          Arti: a = 26, b = part count, c = first part entry RELATIVE to this entry
@@ -221,17 +223,18 @@ impl Article {
     }
 }
 
-fn is_ascii_tag(b: &[u8]) -> bool {
-    b.iter().all(|&c| (0x20..0x7F).contains(&c))
-}
-
 fn parse_entry(data: &[u8], idx: usize) -> Result<CrpEntry, FormatError> {
     let off = 16 + idx * 16;
     let e = data.get(off..off + 16).ok_or(FormatError::Truncated { what: "CRP entry", offset: off, needed: 16 })?;
     let a = u32_le(e, 4, "CRP entry a")?;
     let b = u32_le(e, 8, "CRP entry b")?;
     let c = u32_le(e, 12, "CRP entry c")?;
-    let ent = if is_ascii_tag(&e[0..4]) {
+    // `a & 1` marks an indexed two-character tag (`u16 index | char[2]`), else the tag has four
+    // characters: the test every lookup makes before it compares a tag (0x59F530 at `0x59f597`,
+    // 0x59F700 at `0x59f76c`, the car loader's walks at `0x441f4c` / `0x4420fc` / `0x44225e`, the
+    // car article walk at `0x43c239`). Every shipped file agrees with the printable-tag test the
+    // parser used before (`tests/crp_identity.rs`).
+    let ent = if a & 1 == 0 {
         CrpEntry::Level { entry_index: idx as u32, tag: [e[3], e[2], e[1], e[0]], a, b, c }
     } else {
         CrpEntry::Part { entry_index: idx as u32, index: u16_le(e, 0, "CRP part index")?, tag: [e[3], e[2]], a, b, c }
@@ -246,67 +249,59 @@ fn parse_entry(data: &[u8], idx: usize) -> Result<CrpEntry, FormatError> {
 }
 
 impl Crp {
+    /// Read the table the way the original does (`RE/FORMATS.md` §4, `RE/notes/loaders.md`
+    /// §2.2–2.3): the header is itself a container entry `{tag, a, b, c}`. Its child table starts `c`
+    /// 16-byte units from the header (`Entry_base` 0x59F870, `a & 2` = relative); the first `a >> 5`
+    /// children are the indexed block the `Arti` walks read (`Bundle_countIndexed` 0x59F4D0,
+    /// `Bundle_findIndexed` 0x59F530, the car article walk 0x43C1B0, the track's 0x4879D0), the next
+    /// `b` the tag-searched block (`Art_find` 0x59F700: `RMth`, `BndP`, `Wndo`, `SimD`, `mt`, `sf`, ...).
+    /// Nothing else of the header is read. The magic is never compared — the `'Car '` constant at
+    /// 0x441564 is the `RCar` object's own type id handed to 0x489160, not a file check — so a
+    /// ZModeler-written `"Car\0"` file loads, and its table at `c = 0x3B` (58 unused entries before
+    /// it) is found where the original finds it.
     pub fn parse(data: &[u8]) -> Result<Self, FormatError> {
-        let magic = data.get(0..4).ok_or(FormatError::Truncated { what: "CRP header", offset: 0, needed: 16 })?;
+        let magic = data.get(0..16).ok_or(FormatError::Truncated { what: "CRP header", offset: 0, needed: 16 })?;
         let m = [magic[3], magic[2], magic[1], magic[0]];
         let kind = match &m {
             tags::TRAK => CrpKind::Track,
             tags::CAR => CrpKind::Car,
-            other if is_ascii_tag(other) => CrpKind::Other(*other),
-            _ => {
-                return Err(FormatError::UnknownMagic { what: "CRP", offset: 0, expected: b"karT / raC ".to_vec(), found: magic.to_vec() })
-            }
+            other => CrpKind::Other(*other),
         };
         let header_a = u32_le(data, 4, "CRP +4")?;
         let header_b = u32_le(data, 8, "CRP +8")?;
         let header_c = u32_le(data, 12, "CRP +12")?;
-        let mut level = Vec::new();
-        let mut idx = 0usize;
-        while let Some(t) = data.get(16 + idx * 16..20 + idx * 16)
-            && is_ascii_tag(t)
-        {
-            level.push(parse_entry(data, idx)?);
-            idx += 1;
+        // With `a & 2` clear, `c` would be an absolute pointer (0x59F870), which only a fixed-up
+        // bundle in memory has; `c = 0` would put the table on the header itself.
+        if header_a & 2 == 0 || header_c == 0 {
+            return Err(FormatError::UnexpectedValue {
+                what: "CRP header",
+                offset: 4,
+                expected: "a relative child table (a & 2, c >= 1)".into(),
+                found: format!("a {header_a:#x} c {header_c:#x}"),
+            });
+        }
+        // entry `i` sits at `16 + 16 * i`, so the table's first child is entry `c - 1`
+        let first = header_c as usize - 1;
+        let n_indexed = (header_a >> 5) as usize;
+        let n_total = n_indexed + header_b as usize;
+        if (first + n_total) * 16 + 16 > data.len() {
+            return Err(FormatError::Truncated { what: "CRP child table", offset: 16 + 16 * first, needed: 16 * n_total });
+        }
+        let mut level = Vec::with_capacity(n_indexed + 16);
+        let mut material_entries = Vec::new();
+        for i in first..first + n_total {
+            let e = parse_entry(data, i)?;
+            match e {
+                CrpEntry::Part { .. } if i >= first + n_indexed => material_entries.push(e),
+                _ => level.push(e),
+            }
         }
         if level.is_empty() {
             return Err(FormatError::UnexpectedValue {
                 what: "CRP",
-                offset: 16,
+                offset: 16 + 16 * first,
                 expected: "at least one 4-char-tag level entry".into(),
-                found: format!("{:02x?}", &data[16..32.min(data.len())]),
-            });
-        }
-        // Material table: 2-char entries up to the first article run.
-        let first_run = level
-            .iter()
-            .filter_map(|e| match e {
-                CrpEntry::Level { entry_index, tag, c, .. } if tag == tags::ARTI => Some(*entry_index as usize + *c as usize),
-                _ => None,
-            })
-            .min()
-            .unwrap_or(idx);
-        let mut material_entries = Vec::new();
-        for i in idx..first_run {
-            let e = parse_entry(data, i)?;
-            match &e {
-                CrpEntry::Part { tag, .. } if matches!(tag, tags::MT | tags::SN | tags::SF) => material_entries.push(e),
-                other => {
-                    return Err(FormatError::UnexpectedValue {
-                        what: "CRP material table",
-                        offset: 16 + 16 * i,
-                        expected: "mt/sn/sf entry".into(),
-                        found: other.tag_str(),
-                    })
-                }
-            }
-        }
-        let n_arti = level.iter().filter(|e| e.is_level(tags::ARTI)).count() as u32;
-        if header_a >> 5 != n_arti {
-            return Err(FormatError::UnexpectedValue {
-                what: "CRP header article count",
-                offset: 4,
-                expected: format!("{n_arti} << 5 | flags"),
-                found: format!("{header_a:#x}"),
+                found: format!("{:02x?}", &data[16 + 16 * first..(32 + 16 * first).min(data.len())]),
             });
         }
         Ok(Self { kind, header_a, header_b, header_c, level, material_entries, file_len: data.len() })
@@ -1268,6 +1263,56 @@ mod constant_tests {
             [layer_class::STATE, layer_class::UV_ANIMATE, layer_class::VERTEX_LIGHT, layer_class::VERTEX_LIGHT_OPAQUE, layer_class::UV_LIGHT, layer_class::AMBIENT, layer_class::VERTEX_LIGHT_AMBIENT],
             [8, 0x8001, 0x8002, 0x8003, 0x8004, 0x8007, 0x8011]
         );
+    }
+}
+
+#[cfg(test)]
+mod header_walk_tests {
+    use super::*;
+
+    /// A file shaped as ZModeler 1.07b writes them: magic `"Car\0"`, two unused `Arti`-tagged
+    /// entries (with offsets far past the file) before the table, which the header's `c = 3`
+    /// skips; one article and one `BndP` record.
+    fn zmodeler_like() -> Vec<u8> {
+        let mut d = Vec::new();
+        let mut put = |w: &[u32]| w.iter().for_each(|v| d.extend_from_slice(&v.to_le_bytes()));
+        let tag = |t: &[u8; 4]| u32::from_le_bytes([t[3], t[2], t[1], t[0]]);
+        put(&[u32::from_le_bytes(*b"\0raC"), (1 << 5) | 0x1A, 1, 3]);
+        put(&[tag(b"Arti"), 0x1A, 0xB4, 0x9E_E80C]); // entry 0: unused
+        put(&[tag(b"Arti"), 0x1A, 0x164, 0xF]); // entry 1: unused
+        put(&[tag(b"Arti"), 0x1A, 1, 2]); // entry 2: the article, its run at entry 4
+        put(&[tag(b"BndP"), (24 << 8) | 0xFA, 1, 32]); // entry 3 → file offset 96
+        put(&[tag(b"Name"), (8 << 8) | 0xFA, 0, 40]); // entry 4 → file offset 120
+        put(&[2, 7, 1.0f32.to_bits(), 2.0f32.to_bits(), 3.0f32.to_bits(), 1.0f32.to_bits()]);
+        d.extend_from_slice(b"body\0\0\0\0");
+        d
+    }
+
+    #[test]
+    fn the_child_table_is_found_where_the_header_puts_it() {
+        let d = zmodeler_like();
+        let c = Crp::parse(&d).unwrap();
+        assert_eq!(c.kind, CrpKind::Other(*b"Car\0"));
+        assert_eq!(c.level.iter().map(|e| (e.entry_index(), e.tag_str())).collect::<Vec<_>>(), [(2, "Arti".to_string()), (3, "BndP".to_string())]);
+        let arts = c.articles(&d).unwrap();
+        assert_eq!(arts.len(), 1);
+        assert_eq!(c.entry_string(&d, arts[0].level(tags::NAME).unwrap()).unwrap(), "body");
+        let b = c.bound_points(&d).unwrap();
+        assert_eq!((b[0].style_slot, b[0].style_value, b[0].points.clone()), (2, 7, vec![[1.0, 2.0, 3.0]]));
+        assert!(c.window_points(&d).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_header_without_a_relative_table_is_refused() {
+        let mut d = zmodeler_like();
+        d[4] &= !2;
+        assert!(Crp::parse(&d).is_err());
+        let mut d = zmodeler_like();
+        d[12] = 0;
+        assert!(Crp::parse(&d).is_err());
+        let mut d = zmodeler_like();
+        d[8] = 50; // more children than the file holds
+        assert!(Crp::parse(&d).is_err());
     }
 }
 

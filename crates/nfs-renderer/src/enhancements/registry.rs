@@ -247,10 +247,13 @@ pub const REGISTRY: &[Entry] = &[
         token: "E27",
         name: ["motion blur", "размытие в движении"],
         help: [
-            "a soft streak of the scenery at speed, from the camera's own movement (the car itself stays sharp); subtle, the faster the longer. Taste: off by default. Needs 'HDR and tone mapping' on",
-            "мягкая смазка окружения на скорости от самого движения камеры (машина остаётся чёткой); неброская, чем быстрее, тем длиннее. На вкус: по умолчанию выключено. Нужен включённый «HDR и тонемап»",
+            "a soft streak of the scenery at speed (your car itself stays sharp), the styles in the order of their cost to the frame: \"radial\" smears the whole picture toward the direction of travel above 90 km/h, stronger with the speed (the look of the 2004 street-racing games); \"by mask\" streaks every pixel by the camera's own movement, with your car cut out of the blur (the other cars streak like the road); \"per-pixel motion\" streaks every pixel by its own movement on the screen, so your car (which the camera follows) stays sharp by itself, the road streaks right up to it and the other cars by how fast they move past you. Both streak styles have one strength (the former «medium»). Taste: off by default. Needs 'HDR and tone mapping' on",
+            "мягкая смазка окружения на скорости (сама машина остаётся чёткой), стили по возрастанию нагрузки на кадр: «радиальное» смазывает всю картинку к направлению движения выше 90 км/ч, тем сильнее, чем быстрее (как в уличных гонках 2004 года); «по маске» смазывает каждый пиксель по движению самой камеры, а ваша машина вырезана из размытия (другие машины смазываются как дорога); «по движению пикселей» смазывает каждый пиксель по его собственному движению на экране, поэтому ваша машина (за ней следует камера) остаётся чёткой сама собой, дорога смазывается вплотную к ней, а другие машины - по тому, как быстро они проносятся мимо. У обоих стилей со смазкой одна сила (прежняя «средне»). На вкус: по умолчанию выключено. Нужен включённый «HDR и тонемап»",
         ],
-        levels: &[["off", "выкл"], ["light", "слабо"], ["medium", "средне"]],
+        // E27-KEEP (2026-12-12): one setting for the style; the stored numbers keep the old ones' places (1 light -> by mask, 2 medium
+        // -> per-pixel motion, 3 radial), so a settings file or an `NFS_ENH=E27=<n>` of before keeps a like choice; the menu lists the
+        // styles in the order of their frame cost (`E27_ORDER`)
+        levels: &[["off", "выкл"], ["by mask", "по маске"], ["per-pixel motion", "по движению пикселей"], ["radial", "радиальное"]],
         default_level: 0,
         platforms: Platforms::All,
     },
@@ -568,22 +571,59 @@ pub const REGISTRY: &[Entry] = &[
         default_level: 1,
         platforms: Platforms::All,
     },
-    // ENHANCEMENT E53: the front end's letters and pictures drawn at the window's pixels (registered after E52; FE-HIRES). The
+    // ENHANCEMENT E53 (new font and alignment): the front end's letters and pictures drawn at the window's pixels (registered after
+    // E52; FE-HIRES). The
     // original's front end is a 640x480 mode drawn texel for pixel (0x4D3440 -> 0x467FC0(640, 480)) and the display enlarges the
     // finished frame; the port already draws every widget's geometry at the window's size (PORT-DEVIATION D14) but magnifies the
     // 640x480-era textures with the bilinear filter, so the bitmap-font letters (mostly 7-14 texels high) and the art look soft. Level 1:
-    // the glyphs of the `.ffn` fonts are reconstructed at the window's pixels (bicubic coverage, an edge one window pixel wide): the
-    // same letters at the same places, crisp. Level 2: also every other front-end picture sampled bicubic instead of bilinear.
-    // Front-end screens only (not the HUD, not the loading pictures); a sprite drawn at 1:1 or smaller keeps the original sample.
-    // Off = the original's frame.
+    // the letters of the Univers `.ffn` fonts (menus and the race's display) are drawn with an open font (Roboto, `enhanced/fonts`,
+    // `nfs_game::text::open_font`) rasterised at the window's pixels, at the `.ffn`'s cap height and baseline and inside the `.ffn`
+    // layout (every string keeps its place and width; figures kept whole). Without the font file, and for a letter Roboto lacks,
+    // the `.ffn` glyphs are drawn exactly as with E53 off; and every label is centred in its own box (a button, a combo, a
+    // list row, a HUD tray's strip), a left- / right-aligned column keeping one edge (`nfs_game::text::BitmapFont::optical_band`,
+    // `row_band`, `place_aligned`). Level 2:
+    // also every other front-end picture sampled bicubic instead of bilinear (front-end screens only, not the loading pictures); a
+    // sprite drawn at 1:1 or smaller keeps the original sample. Off = the original's frame.
     Entry {
         token: "E53",
-        name: ["sharp menus", "чёткие меню"],
+        name: ["new font and alignment", "новый шрифт и выравнивание"],
         help: [
-            "the menus were made for a 640x480 screen: most of their letters are 7 to 14 pixels high and the pictures are 640x480 art, and on a large window they are enlarged with a soft filter, so the text looks blurred. «letters»: the menu letters are drawn at the window's own pixels from the original fonts - the same letters at the same places, with sharp edges; «letters and pictures»: also the menu pictures (buttons, backgrounds, icons) are enlarged with a sharper filter. Nothing is repainted: the art stays the original's, so a picture cannot show more detail than it has. The race's display and the loading pictures are not changed. Only the picture changes",
-            "меню рассчитаны на экран 640x480: большинство букв в них высотой 7-14 точек, картинки - графика 640x480, и в большом окне они увеличиваются мягким фильтром, поэтому текст выглядит размытым. «буквы»: буквы меню рисуются в точках самого окна по шрифтам оригинала - те же буквы на тех же местах, с чёткими краями; «буквы и картинки»: картинки меню (кнопки, фоны, значки) тоже увеличиваются более чётким фильтром. Ничего не перерисовано: графика остаётся оригинальной, поэтому картинка не покажет больше деталей, чем в ней есть. Приборы гонки и экраны загрузки не меняются. Меняется только картинка",
+            "Menus and the race display were made for a 640x480 screen, so on a large screen their letters and pictures look blurred, and some labels sit unevenly in their boxes. «font and alignment»: all the text of the menus, the garage and the race is drawn with the sharp open font Roboto instead of the game's font - in the same places and at the same sizes, and every label sits evenly in its box. «+ sharp pictures»: the menu pictures (buttons, backgrounds, icons) are also enlarged with a sharper filter; the art itself stays the original's. Loading screens are not changed. Off - the original's font and look.",
+            "Меню и приборы гонки рассчитаны на экран 640x480, и на большом экране буквы и картинки в них размыты, а некоторые надписи стоят неровно в своих рамках. «шрифт и выравнивание»: все надписи меню, гаража и гонки рисуются чётким открытым шрифтом Roboto вместо шрифта игры - на тех же местах и того же размера, и каждая надпись стоит ровно в своей рамке. «+ чёткие картинки»: вдобавок картинки меню (кнопки, фоны, значки) увеличиваются более чётким фильтром; сама графика остаётся оригинальной. Экраны загрузки не меняются. Выкл - шрифт и вид оригинала.",
         ],
-        levels: &[["off", "выкл"], ["letters", "буквы"], ["letters and pictures", "буквы и картинки"]],
+        levels: &[["off", "выкл"], ["font and alignment", "шрифт и выравнивание"], ["+ sharp pictures", "+ чёткие картинки"]],
+        default_level: 0,
+        platforms: Platforms::All,
+    },
+    // ENHANCEMENT E54 (road rumble in the triggers; registered after E53; ISS8-PAD2): a pad's force feedback is the port's own
+    // stand-in (D24 A2) and the original has no trigger effect, so this is an enhancement. On: the road rumble (the square of
+    // 0x4128B0 that the strong motor already plays on a rough surface) also drives both impulse triggers of an Xbox One / Series pad
+    // (`SDL_RumbleGamepadTriggers`) at half of the strong motor's level, stopped with it (smooth asphalt, below 2 mph, the pause).
+    // Output only: nothing reaches the simulation. Off (the default) = no trigger call at all; a pad without trigger motors is left alone.
+    Entry {
+        token: "E54",
+        name: ["road rumble in the triggers", "тряска дороги в курках"],
+        help: [
+            "with an Xbox One / Series gamepad, the road's rumble on a rough surface (kerbs, gravel, cobbles) is also felt in both triggers, under the fingers on the throttle and the brake, besides the pad's main motors. It stops with the road rumble: on smooth asphalt, when the car is nearly still, in the pause. Pads without trigger motors (Xbox 360, DualShock, DualSense, Switch) and wheels are not affected. Only the pad's vibration changes",
+            "на геймпаде Xbox One / Series тряска от неровной дороги (бордюры, гравий, брусчатка) ощущается ещё и в обоих курках, под пальцами на газе и тормозе, вдобавок к основным моторам геймпада. Она прекращается вместе с тряской дороги: на гладком асфальте, когда машина почти стоит, в паузе. Геймпады без моторов в курках (Xbox 360, DualShock, DualSense, Switch) и рули не затрагиваются. Меняется только вибрация геймпада",
+        ],
+        levels: ON_OFF,
+        default_level: 0,
+        platforms: Platforms::All,
+    },
+    // ENHANCEMENT E55 (the chase cameras turned with the right stick; registered after E54; ISS8-ORBIT, GitHub #8 item 1): the
+    // original has no free look round the car (its only turn, 0x4611C0, is the look-left / right of the bumper and driver views 0 / 1;
+    // the chase / heli updates 0x461E80 / 0x4623D0 read only the look-back bit). On: in views 2…7 the drawn camera turns round its aim
+    // point by the pad's right stick (X yaw, Y a little pitch) and glides back behind the car when the stick is let go. The camera
+    // slot's own state, the sound's listener, the simulation and the network never see it (`app/orbit.rs`).
+    Entry {
+        token: "E55",
+        name: ["turn the camera with the right stick", "вращение камеры правым стиком"],
+        help: [
+            "in the views behind the car (near and far) the gamepad's right stick turns the camera round the car: left / right up to the car's front, up / down raises or lowers it a little; let the stick go and the camera glides back behind the car. Not in the bumper and cockpit views, the trackside and TV cameras, replays and photo mode. A right stick bound to another action than looking left / right (which does nothing in these views) keeps that action. Only the picture changes",
+            "в видах сзади машины (ближнем и дальнем) правый стик геймпада вращает камеру вокруг машины: влево / вправо вплоть до вида спереди, вверх / вниз немного поднимает или опускает её; отпустите стик, и камера плавно вернётся за машину. Не действует в видах с бампера и из кабины, на камерах трассы и ТВ, в повторах и в фото-режиме. Если правый стик назначен другому действию, кроме «смотреть влево / вправо» (в этих видах оно ничего не делает), он остаётся за этим действием. Меняется только изображение",
+        ],
+        levels: ON_OFF,
         default_level: 0,
         platforms: Platforms::All,
     },

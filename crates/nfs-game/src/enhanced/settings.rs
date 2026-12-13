@@ -206,24 +206,32 @@ pub fn ab_toggle(current: Enhancements, stash: Option<Enhancements>) -> (Enhance
 /// then — a build run from the repository — its own `enhanced/layouts`. `remaster/` (the folder's
 /// earlier name) is accepted after `enhanced/` at every place.
 pub fn layouts_dir(paths: &GamePaths) -> Option<PathBuf> {
+    enhanced_subdir(Some(&paths.root), "layouts")
+}
+
+/// `enhanced/<sub>` (also ENHANCEMENT E53's open font, `enhanced/fonts`), searched in [`layouts_dir`]'s order; `root` is the game
+/// root when the caller has one.
+pub fn enhanced_subdir(root: Option<&std::path::Path>, sub: &str) -> Option<PathBuf> {
     let mut c: Vec<PathBuf> = Vec::new();
     if let Some(d) = std::env::var_os("NFS5_REMASTER_DIR") {
-        c.push(PathBuf::from(d).join("layouts"));
+        c.push(PathBuf::from(d).join(sub));
     }
     let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf()));
     for folder in nfs_assets::hdpack::ENHANCED_FOLDERS {
-        c.push(paths.root.join(folder).join("layouts"));
+        if let Some(root) = root {
+            c.push(root.join(folder).join(sub));
+        }
         if let Some(d) = &exe_dir {
-            c.push(d.join(folder).join("layouts"));
-            c.push(d.join("../Resources").join(folder).join("layouts"));
+            c.push(d.join(folder).join(sub));
+            c.push(d.join("../Resources").join(folder).join(sub));
         }
         // a build run from the repository (`target/<profile>/`): its own folder two levels up
         if let Some(d) = &exe_dir {
-            c.push(d.join("../..").join(folder).join("layouts"));
+            c.push(d.join("../..").join(folder).join(sub));
         }
         // a debug build only: the repository by its compile-time path (a release binary must not carry the build machine's path)
         #[cfg(debug_assertions)]
-        c.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join(folder).join("layouts"));
+        c.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join(folder).join(sub));
     }
     c.into_iter().find(|d| d.is_dir())
 }

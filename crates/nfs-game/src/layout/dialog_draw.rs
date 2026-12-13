@@ -45,7 +45,7 @@ impl LayoutScreen {
             // the label, centred at `x + w·0.5`, `y + 2`, white (0x514F46)
             if let Some(f) = self.fonts.get(DIALOG_BUTTON_FONT) {
                 let label = strings.get(b.label).unwrap_or_default();
-                self.text(&mut out, aspect, f, label, bx, by + 2.0, bw, 1, [1.0, 1.0, 1.0, 1.0]);
+                self.text_in(&mut out, aspect, f, label, bx, by + 2.0, (by, bh), bw, 1, [1.0, 1.0, 1.0, 1.0]);
             }
             // then the bevel when hovered and held (0x514FA6), else the drop shadow and the glass
             if b.hovered && pressed {

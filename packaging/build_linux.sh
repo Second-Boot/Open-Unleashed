@@ -1,6 +1,6 @@
 #!/bin/sh
 # Linux x86_64 build in Docker (works from an arm64 Mac) -> target/dist/<APP_ID>-linux-x86_64-<version>[-with-data].tar.gz
-# Contents: <APP_ID>, run.sh, <APP_ID>.png (icon), enhanced/layouts, README.txt, LICENSE.txt, THIRD-PARTY-LICENSES.txt,
+# Contents: <APP_ID>, run.sh, <APP_ID>.png (icon), enhanced/layouts, enhanced/fonts, README.txt, LICENSE.txt, THIRD-PARTY-LICENSES.txt,
 # game/ (empty: where the player's data goes; with --with-data the game data itself, see stage_data.sh: private use only).
 # Cargo registry/target live in the docker volumes nfs5-cargo-reg / nfs5-linux-target (fast rebuilds).
 # NFS5_LINUX_TARGET_VOL names another target volume: parallel checkouts sharing one volume (same /src path)

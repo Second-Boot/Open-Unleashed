@@ -3,6 +3,22 @@
 version = 4
 
 [[package]]
+name = "ab_glyph"
+version = "0.2.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2"
+dependencies = [
+ "ab_glyph_rasterizer",
+ "owned_ttf_parser",
+]
+
+[[package]]
+name = "ab_glyph_rasterizer"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -77,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "asset-extractor"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "glam",
@@ -88,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "asset-inspector"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "image",
@@ -177,7 +193,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "car-viewer"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "glam",
@@ -401,7 +417,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "format-dumper"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "nfs-formats",
@@ -527,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "hd-pack"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "image",
@@ -846,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "nfs-assets"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "bcdec_rs",
@@ -862,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "nfs-audio"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "cpal",
@@ -875,11 +891,11 @@ dependencies = [
 
 [[package]]
 name = "nfs-devdata"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "nfs-formats"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "nfs-devdata",
  "nfs-math",
@@ -889,8 +905,9 @@ dependencies = [
 
 [[package]]
 name = "nfs-game"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
+ "ab_glyph",
  "anyhow",
  "glam",
  "nfs-assets",
@@ -909,14 +926,14 @@ dependencies = [
 
 [[package]]
 name = "nfs-gfxdata"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytemuck",
 ]
 
 [[package]]
 name = "nfs-input"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "nfs-devdata",
  "nfs-window",
@@ -926,7 +943,7 @@ dependencies = [
 
 [[package]]
 name = "nfs-math"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "glam",
  "libm",
@@ -934,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "nfs-net"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libc",
  "thiserror 2.0.21",
@@ -943,7 +960,7 @@ dependencies = [
 
 [[package]]
 name = "nfs-physics"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "glam",
  "nfs-devdata",
@@ -953,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "nfs-renderer"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "ash",
@@ -977,7 +994,7 @@ dependencies = [
 
 [[package]]
 name = "nfs-window"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "objc2",
  "raw-window-handle",
@@ -1217,7 +1234,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "open-unleashed"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -1248,6 +1265,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f59006ce1e204c30956638535b74d317bca99477b9356dfaec54c37f6f600ab"
 dependencies = [
  "num-traits",
+]
+
+[[package]]
+name = "owned_ttf_parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
+dependencies = [
+ "ttf-parser",
 ]
 
 [[package]]
@@ -1827,7 +1853,7 @@ dependencies = [
 
 [[package]]
 name = "track-viewer"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "glam",
@@ -1840,6 +1866,12 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
 ]
+
+[[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "unicode-ident"

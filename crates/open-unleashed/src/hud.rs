@@ -3,6 +3,7 @@
 
 use crate::*;
 mod geometry;
+pub(crate) mod drag;
 mod screens;
 mod race;
 pub(crate) use race::{HudFrame, ReplayBarDraw};
@@ -342,6 +343,8 @@ pub(crate) struct PendingText {
     pub(crate) pos: [f32; 2],
     pub(crate) count: usize,
     pub(crate) pen: [f32; 2],
+    /// ENHANCEMENT E53: drawn with the open font (the pen is not snapped)
+    pub(crate) open: bool,
 }
 
 thread_local! {
@@ -506,6 +509,11 @@ pub(crate) const EXT_ITALIC: f32 = 10.0;
 pub(crate) struct TraySlide {
     pub(crate) state: u8,
     pub(crate) t: i32,
+}
+
+impl TraySlide {
+    /// `+0xC` = 3: the tray in place (fully slid in) — the state 0x4344F0's save needs (0x42A400 == 3, 0x434544).
+    pub(crate) const IN_PLACE: u8 = 3;
 }
 
 /// The race HUD's state the in-race toggle keys change (`controls.md` §4.170, read 2026-09-27):
@@ -721,7 +729,7 @@ impl App {
     pub(crate) fn hud_stored_sync(&self, w: u32, h: u32) {
         self.hud_cfg_ensure();
         // the layout the draw picks (`SCREEN_LAYOUTS`, `Display.ScreenLayout`)
-        let layout = self.choice_index(choice::DISPLAY_SCREEN_LAYOUT).map_or(0, |(i, _)| i.min(3));
+        let layout = self.hud_layout();
         let cache = self.hud_state.hud_cfg.borrow();
         let stored = cache.cfg.as_ref().and_then(|c| c.find(layout, w, h).map(|i| c.stored_positions(i)));
         Hud::set_stored(layout, stored);

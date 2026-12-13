@@ -53,6 +53,48 @@ pub fn parse(data: &[u8]) -> Vec<FlareDef> {
         .collect()
 }
 
+/// A track's `flare.dat` records with the lookups by id kept beside them (what 0x452510 does by a search on the id, here once
+/// per race): the FIRST record of an id, and the first record of an id that has a texture on either layer.
+#[derive(Debug, Clone, Default)]
+pub struct FlareTable {
+    defs: Vec<FlareDef>,
+    first: std::collections::HashMap<u32, usize>,
+    textured: std::collections::HashMap<u32, usize>,
+}
+
+impl FlareTable {
+    pub fn new(defs: Vec<FlareDef>) -> Self {
+        let mut first = std::collections::HashMap::new();
+        let mut textured = std::collections::HashMap::new();
+        for (k, d) in defs.iter().enumerate() {
+            first.entry(d.id).or_insert(k);
+            if d.textures.iter().any(|t| t.is_some()) {
+                textured.entry(d.id).or_insert(k);
+            }
+        }
+        Self { defs, first, textured }
+    }
+
+    /// The records in file order.
+    pub fn iter(&self) -> std::slice::Iter<'_, FlareDef> {
+        self.defs.iter()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.defs.is_empty()
+    }
+
+    /// The first record of `id`.
+    pub fn first(&self, id: u32) -> Option<&FlareDef> {
+        self.first.get(&id).map(|&k| &self.defs[k])
+    }
+
+    /// The first record of `id` that has a texture (0x452260, 0x452100: a record with no texture at all is dropped).
+    pub fn textured(&self, id: u32) -> Option<&FlareDef> {
+        self.textured.get(&id).map(|&k| &self.defs[k])
+    }
+}
+
 impl FlareDef {
     /// 0x4519B3…0x4519E7: a flare with an on or off time shows while
     /// `(phase + (flags & 0x10 ? the part's own phase : 0) + gGameTick) mod (on + off) ≤ on`
@@ -111,4 +153,18 @@ mod tests {
     }
 
     const PIN: u64 = 1909061371421202550;
+
+    /// The table's lookups are what `iter().find` gave: the first record of an id, and the first one of it with a texture.
+    #[test]
+    fn the_table_finds_what_a_search_on_the_id_finds() {
+        let def = |id: u32, a: Option<&str>, on: i32| FlareDef { id, textures: [a.map(str::to_string), None], colours: [0; 2], sizes: [0.0; 2], flags: 0, phase: 0, on, off: 0 };
+        let defs = vec![def(1, None, 10), def(1, Some("A"), 20), def(2, Some("B"), 30), def(1, Some("C"), 40)];
+        let t = FlareTable::new(defs.clone());
+        for id in [1, 2, 3] {
+            assert_eq!(t.first(id), defs.iter().find(|d| d.id == id));
+            assert_eq!(t.textured(id), defs.iter().find(|d| d.id == id && d.textures.iter().any(|x| x.is_some())));
+        }
+        assert_eq!((t.first(1).map(|d| d.on), t.textured(1).map(|d| d.on)), (Some(10), Some(20)));
+        assert!(FlareTable::default().is_empty() && !t.is_empty() && t.iter().count() == 4);
+    }
 }

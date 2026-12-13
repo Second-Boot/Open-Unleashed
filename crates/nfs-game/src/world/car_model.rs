@@ -679,11 +679,15 @@ pub fn virtual_width(w: f32, h: f32) -> f32 {
 /// [`car_body`] does, so a racer built from that carries the original's origin, half the model's
 /// height above the ground (`Vehicle::set_car_body`).
 pub fn car_body_points(car: &CarAssets) -> Vec<Vec3> {
+    car_body_points_style(car, &nfs_assets::car::CarStyle::from_tpg(&car.tpg, car.style_index + 1))
+}
+
+/// [`car_body_points`] under a given style array `car+0x56C`.
+pub fn car_body_points_style(car: &CarAssets, style: &nfs_assets::car::CarStyle) -> Vec<Vec3> {
     let Ok(recs) = car.crp.bound_points(&car.crp_data) else { return Vec::new() };
     // The loader's filter is `carinfo[0x56C + 4·slot] == value` (0x4420B9), i.e. the body style's
     // own array — not "slot 0 only", which is what this used to be and which left every
     // style-selected record out (the spoilers, the GT1 wing).
-    let style = nfs_assets::car::CarStyle::from_tpg(&car.tpg, car.style_index + 1);
     let mut pts: Vec<Vec3> = recs
         .iter()
         .filter(|r| style.article_enabled(r.style_slot as u8, r.style_value as u8))
@@ -712,9 +716,13 @@ pub fn car_body_points(car: &CarAssets) -> Vec<Vec3> {
 /// uses. A racer's box is LOD 5 ([`car_body`]); traffic's LOD 1 (`crates/open-unleashed`'s traffic set-up,
 /// `nfs_game::traffic::TrafficCar::draw_origin`).
 pub fn car_model_box(car: &CarAssets, lod: u16) -> (Vec3, Vec3) {
+    car_model_box_style(car, lod, &nfs_assets::car::CarStyle::from_tpg(&car.tpg, car.style_index + 1))
+}
+
+/// [`car_model_box`] under a given style array `car+0x56C`.
+pub fn car_model_box_style(car: &CarAssets, lod: u16, style: &nfs_assets::car::CarStyle) -> (Vec3, Vec3) {
     let (mut lo, mut hi) = (Vec3::ZERO, Vec3::ZERO);
     let Ok(arts) = car.crp.articles(&car.crp_data) else { return (lo, hi) };
-    let style = nfs_assets::car::CarStyle::from_tpg(&car.tpg, car.style_index + 1);
     for a in &arts {
         let Some(base) = a
             .level(b"Base")
@@ -762,11 +770,17 @@ pub fn car_model_box(car: &CarAssets, lod: u16) -> (Vec3, Vec3) {
 /// draws the model that far below it (`R3DCar` slot 5 0x43A410, `Vehicle::draw_origin`). Racers
 /// only: nothing re-cuts a racer's box afterwards (0x4A1280's `(max − min)/2` of the body points,
 /// 0x4A1472…0x4A14A6, runs from 0x4107B6 only for `car+0x52C & 0x80`, a smackable).
-pub fn car_body(car: &CarAssets, tiny: bool) -> (Vec<Vec3>, Vec3) {
-    let (lo, hi) = car_model_box(car, 5);
+///
+/// Both read the style array **as the race model's slot 19 leaves it** ([`race_body_style`]):
+/// 0x4425B0 calls slot 19 (`call [eax+0x4C]`, 0x44271A) before the box 0x445090 (0x442775), and
+/// 0x442080 runs the `BndP` filter (0x4420B9) after 0x4425B0 returns (0x4420A3). `race_roof` is
+/// the car's `.CABRIODOWN` (the model upload's [`CarUpload::race_roof`]).
+pub fn car_body(car: &CarAssets, tiny: bool, race_roof: u32) -> (Vec<Vec3>, Vec3) {
+    let style = race_body_style(car, race_roof);
+    let (lo, hi) = car_model_box_style(car, 5, &style);
     let scale = if tiny { 0.4 } else { 1.0 };
     let half = (hi - lo) * 0.5 * scale;
-    let mut pts = car_body_points(car);
+    let mut pts = car_body_points_style(car, &style);
     for p in &mut pts {
         *p *= scale;
         p.y -= half.y;
@@ -780,14 +794,27 @@ pub fn car_body(car: &CarAssets, tiny: bool) -> (Vec<Vec3>, Vec3) {
 /// the loader's `y −= car+0x3AC` (0x4421BE) reads that, not LOD 5's (the traffic models have no LOD 5
 /// at all, so [`car_body`] lowered them by 0). `half` is LOD 1's half box, never `× 0.4`
 /// (`.TINYCAR` is off for traffic).
+///
+/// The style is slot 19's race array too (as [`car_body`]; traffic loads with `.CABRIODOWN` 0).
 pub fn traffic_body(car: &CarAssets) -> (Vec<Vec3>, Vec3) {
-    let (lo, hi) = car_model_box(car, 1);
+    let style = race_body_style(car, 0);
+    let (lo, hi) = car_model_box_style(car, 1, &style);
     let half = (hi - lo) * 0.5;
-    let mut pts = car_body_points(car);
+    let mut pts = car_body_points_style(car, &style);
     for p in &mut pts {
         p.y -= half.y;
     }
     (pts, half)
+}
+
+/// The style array `car+0x56C` a race car's model load leaves for the box 0x445090 and the `BndP`
+/// filter 0x4420B9: `applyStyle` 0x437B00's `[styleN]`, then slot 19's race branch (0x43AE7A slot 41
+/// from the roof, 0x43AEB2 slot 42 = 0, the driver slots, 0x43B0B7 the parts' overlay, 0x43B0E5
+/// slot 58) — [`CarModel::model_style`]. The roof matters: a convertible's raised top (`CabrioUp`,
+/// `.CABRIODOWN` 0) lifts the box (the 356A's `car+0x3AC` 0.60459 against the bare style's 0.59060,
+/// dumped live, `RE/notes/REFERENCE-2026-12-08-PHYS-SCEN2.md`).
+pub fn race_body_style(car: &CarAssets, race_roof: u32) -> nfs_assets::car::CarStyle {
+    CarModel::model_style(car, false, Some(race_roof), None)
 }
 
 /// What a car's reflection passes draw with, set per race.
@@ -1541,7 +1568,7 @@ impl CarModel {
     /// The model's `[styleN]` with what `R3DCar`'s load writes over it (0x437C09, slot 19's race /
     /// front-end branches 0x43AEA5 / 0x43B003, the overlay 0x43B0B7, `.TINYCAR` 0x43B0E5) and the
     /// `.tpg` entry test's context.
-    fn model_style(car: &CarAssets, night: bool, race_roof: Option<u32>, skidpad: Option<bool>) -> nfs_assets::car::CarStyle {
+    pub fn model_style(car: &CarAssets, night: bool, race_roof: Option<u32>, skidpad: Option<bool>) -> nfs_assets::car::CarStyle {
         // `[styleN]` is **1-based** and `CarAssets::style_index` is the raw 0-based `nfs5.car
         // +0x1C0`, which is what 0x437B33's `inc esi` turns into the section name.
         let mut style = nfs_assets::car::CarStyle::from_tpg(&car.tpg, car.style_index + 1);

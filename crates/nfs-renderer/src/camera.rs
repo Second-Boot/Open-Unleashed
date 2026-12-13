@@ -68,8 +68,18 @@ impl Camera {
 /// matrices' product is cancelled out in double precision), for the main view of `aspect` (`mirror`
 /// = the `MIRROR` race option's flip, which both views share).
 pub(crate) fn reprojection(cur: &Camera, prev: &Camera, aspect: f32, mirror: bool) -> Mat4 {
-    let r = vp64(prev, aspect, mirror) * vp64(cur, aspect, mirror).inverse();
-    Mat4::from_cols_array(&r.to_cols_array().map(|v| v as f32))
+    Mat4::from_cols_array(&f32_cols(vp64(prev, aspect, mirror) * vp64(cur, aspect, mirror).inverse()))
+}
+
+/// An item's column-major f32 transform in f64 (the per-object reprojections of ENH-TEMPORAL's vectors and of E27's object
+/// motion are built in double precision, as [`reprojection`]).
+pub(crate) fn dmat(m: &[f32; 16]) -> DMat4 {
+    DMat4::from_cols_array(&m.map(f64::from))
+}
+
+/// An f64 matrix as the column-major f32 array a GPU buffer holds.
+pub(crate) fn f32_cols(m: DMat4) -> [f32; 16] {
+    m.to_cols_array().map(|v| v as f32)
 }
 
 /// `Camera::view_projection_mirrored` in f64.

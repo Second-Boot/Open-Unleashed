@@ -50,6 +50,8 @@ pub(super) struct Layouts {
     pub(super) sky: wgpu::BindGroupLayout,
     pub(super) sprite: wgpu::BindGroupLayout,
     pub(super) mesh: wgpu::PipelineLayout,
+    /// the object buffer's group (ENHANCEMENT E27's object pass binds it too)
+    pub(super) object: wgpu::BindGroupLayout,
 }
 
 /// ENHANCEMENT E7 / the lens flare's frame read-backs ([`Core::set_lens_enabled`]).
@@ -209,4 +211,89 @@ pub(super) struct ReflState {
     /// ENHANCEMENT ENH-COAT: the prefilter of the environment cube's mips (made with the first cube), and whether an
     /// environment face is being drawn now (its frame must not run the prefilter: the faces are not all in yet)
     pub(super) coat: Option<crate::coat::CoatFilter>,
+}
+
+/// The optional passes over the main view's scene, each built at its first use.
+#[derive(Default)]
+pub(super) struct EnhPasses {
+    /// ENHANCEMENT E12: the depth converter (built on first use), and the 1 x 1 image the binding
+    /// holds while no soft depth is bound
+    pub(super) soft: Option<crate::soft::SoftDepth>,
+    /// ENHANCEMENT E12: the split pass's globals bind group with the soft depth image bound, and the image and the plain globals
+    /// bind group it was made from ([`Core::soft_globals_bg`])
+    pub(super) soft_globals: Option<(wgpu::TextureView, wgpu::BindGroup, wgpu::BindGroup)>,
+    /// ENHANCEMENT E14: the corner-shading passes
+    pub(super) ssao: Option<crate::ao::Ssao>,
+    /// ENHANCEMENT E35: SMAA 1x over the tone-mapped image
+    pub(super) smaa: Option<crate::smaa::Smaa>,
+    /// ENHANCEMENT E13: the light-shafts pass
+    pub(super) shafts: Option<crate::shafts::ShaftsPass>,
+    /// ENHANCEMENT E36: the haze pass
+    pub(super) haze: Option<crate::haze::HazePass>,
+    /// ENHANCEMENT E44: the lighthouse beam pass
+    pub(super) lbeam: Option<crate::lbeam::LBeamPass>,
+}
+
+/// ENHANCEMENT E23 (E23-LOWRES): the reduced-size lamps' light pass (`gpu/lamp_low.rs`) and what decides whether it runs.
+#[derive(Default)]
+pub(super) struct LampLow {
+    /// the pass (built on first use)
+    pub(super) pass: Option<lamp_low::LampLowPass>,
+    /// the pass's gate (open, hysteresis)
+    pub(super) gate: lamp_low::LampGate,
+    pub(super) gate_was: bool,
+    /// the sets the open gate draws with are built (`Core::prewarm_lamp_low`)
+    pub(super) sets: bool,
+    /// the pass's pipelines being built on their own thread (for this set of parts)
+    pub(super) build: Option<(u32, std::sync::mpsc::Receiver<lamp_low::LampLowPass>)>,
+    /// the frame's items drawn into the reduced-size prepass
+    pub(super) items: Vec<u32>,
+}
+
+/// ENHANCEMENT ENH-TEMPORAL: the temporal foundation (jitter, motion vectors, masks, the debug pass) and the state of the frame being
+/// encoded.
+pub(super) struct Taa {
+    /// made when `NFS_TEMPORAL_DEBUG` is set or a temporal upscaler is on ([`Core::temporal_want`]); `None` = off, master's frame
+    pub(super) temporal: Option<crate::temporal::Temporal>,
+    /// the object pass's second layout (the reprojection matrices), made at first use
+    pub(super) gpu: Option<crate::temporal::Gpu>,
+    /// the targets and bind group of the frame being encoded (set around `encode_frame`)
+    pub(super) cur: Option<crate::temporal::Cur>,
+    /// the reprojection matrices of the frame being encoded (kept between frames)
+    pub(super) motion: crate::temporal::Motion,
+    /// the last temporal main view's inputs for an upscaler
+    pub(super) inputs: Option<crate::temporal::Inputs>,
+}
+
+/// The 2D pass's pipelines, vertex buffer and colour format.
+pub(super) struct Sprites {
+    pub(super) pipeline: wgpu::RenderPipeline,
+    /// `pipeline` for a sprite pass with no depth image (no sprite of the frame has a depth state)
+    pub(super) flat_pipeline: wgpu::RenderPipeline,
+    /// The front end's depth-state sprites (`Sprite::depth`): depth writes on, the alpha test, the
+    /// compare `LESSEQUAL` \[0\] / `GREATEREQUAL` \[1\].
+    pub(super) depth_pipelines: [wgpu::RenderPipeline; 2],
+    /// ENHANCEMENT E53: the colour format the sprite pipelines are made for, and the front end's sharp-sampling pipelines (made at
+    /// their first use)
+    pub(super) format: wgpu::TextureFormat,
+    pub(super) sharp: Option<fe_sharp::SharpPipelines>,
+    pub(super) buf: wgpu::Buffer,
+}
+
+/// What the frame builds and keeps between frames (no allocation per frame): the per-item arrays, the pass's buckets and the
+/// size-keyed target caches.
+#[derive(Default)]
+pub(super) struct FrameCaches {
+    /// PERF (PERF-B): per item of the frame, its variant ([`fill::ItemVariant::of`])
+    pub(super) item_var: Vec<fill::ItemVariant>,
+    /// ENHANCEMENT E1 (FOLIAGE-OVERDRAW): per item of the frame, whether its alpha test can never fail ([`Core::solid_draws`])
+    pub(super) solid: Vec<bool>,
+    /// ENHANCEMENT E1: multisampled colour + depth targets by (width, height, samples)
+    pub(super) ms: std::collections::HashMap<(u32, u32, u32), (wgpu::TextureView, wgpu::TextureView)>,
+    /// depth targets by size, shared by every offscreen pass of that size (each pass clears it)
+    pub(super) depth: std::collections::HashMap<(u32, u32), wgpu::TextureView>,
+    /// the pass's item indices by stage (sky, opaque, blended, overlay), kept between frames
+    pub(super) buckets: [Vec<u32>; 4],
+    /// the per-item arrays `encode_frame` builds every frame, kept between frames (no allocation per frame)
+    pub(super) scratch: FrameScratch,
 }

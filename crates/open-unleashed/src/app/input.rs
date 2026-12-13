@@ -126,14 +126,14 @@ impl App {
                         .filter_map(|n| Some((*n, quickfix_kinds(n)?)))
                         .collect();
                     let short = self.career.as_ref().is_some_and(|cu| {
-                        let sel = cu.car_sel.min(cu.career.garage.len().saturating_sub(1));
+                        let sel = garage_sel(cu);
                         let total: i64 = ticked.iter().map(|(_, k)| cu.career.repair_cost(&cu.tables, sel, k)).sum();
                         cu.career.money < total
                     });
                     if short {
                         self.fe_raise_dialog(nfs_game::dialog::DialogKind::One, 809, [0, 0], DialogFor::Notice);
                     } else if let Some(cu) = self.career.as_mut() {
-                        let sel = cu.car_sel.min(cu.career.garage.len().saturating_sub(1));
+                        let sel = garage_sel(cu);
                         // each box's fix function (0x50F27D…0x50F354): COSMETIC is 0x4F0750 (the ten
                         // zones and the body part), OVERALL 0x4F0830, the rest their categories
                         for (name, kinds) in &ticked {
@@ -147,6 +147,7 @@ impl App {
                         self.fe.repair_ticks.clear();
                     }
                     self.bind_checks();
+                    self.bind_repair_bars();
                     self.bind_indicator_bars();
                     return;
                 }
@@ -159,7 +160,7 @@ impl App {
                 if let Some(cb @ ("SAVESETTINGS" | "LOADSETTINGS" | "DEFAULTSETTINGS")) = c.callback.as_deref()
                     && let Some(cu) = self.career.as_mut()
                 {
-                    let sel = cu.car_sel.min(cu.career.garage.len().saturating_sub(1));
+                    let sel = garage_sel(cu);
                     if let Some(o) = cu.career.garage.get_mut(sel) {
                         match cb {
                             "SAVESETTINGS" => o.save_setup(),
@@ -228,9 +229,10 @@ impl App {
                     // that does not also change the chronicle year)
                     let year = self.career.as_ref().map_or(nfs_game::track_list::START_YEAR, |cu| cu.career.year as i32);
                     let catalog = self.career.as_ref().map(|cu| cu.tables.catalog.clone()).unwrap_or_else(|| self.fe_car_catalog());
+                    let model_dir = self.paths.car_model_dir();
                     if let Some(m) = self.fe.menu.as_mut().or(self.fe.menu_template.as_mut()) {
                         m.set_track_lists(&self.fe.track_tables, year, t);
-                        m.set_cars(&catalog, t);
+                        m.set_cars(&catalog, t, &model_dir);
                     }
                 }
                 // `SETTYPECAREERMODE` 0x510B50, after the type and 0x4F3E40: `0x5015B0` — the
@@ -388,7 +390,7 @@ impl App {
                 if self.career.is_some() && matches!(c.callback.as_deref(), Some("SELLCAR" | "DONTSELLCAR")) {
                     if c.callback.as_deref() == Some("DONTSELLCAR") {
                         if let Some(cu) = self.career.as_mut() {
-                            let sel = cu.car_sel.min(cu.career.garage.len().saturating_sub(1));
+                            let sel = garage_sel(cu);
                             cu.career.withdraw_from_sale(sel);
                         }
                         self.bind_lists();
@@ -772,6 +774,9 @@ impl App {
             l.set_pressed(down);
         }
         self.fe.mouse_down = down;
+        // ISS4B-HUDDRAG: in a race the button also goes into the HUD's mailbox for the trays (0x435180 /
+        // 0x435200), whatever a dialog does with it
+        self.hud_tray_button(down);
         if !down && self.hud_click(event_loop) {
             return;
         }
@@ -1384,7 +1389,10 @@ impl App {
                 if !self.fe.repair_ticks.remove(*k) {
                     self.fe.repair_ticks.insert(k);
                 }
+                // the screen's tick 0x50F3F0 then clears the nine under OVERALL and shows the ticked rows' bands
+                overall_clears_the_rest(&mut self.fe.repair_ticks);
                 self.bind_checks();
+                self.bind_repair_bars();
                 return;
             }
             if let Some(n) = controls.iter().position(|c| c.index == hit) {

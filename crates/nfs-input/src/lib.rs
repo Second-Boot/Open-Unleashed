@@ -562,6 +562,19 @@ impl InputState {
         }
         self.binding_of(a).is_some_and(|b| matches!(b.kind_class(), bindings::BindingKind::Axis | bindings::BindingKind::Button | bindings::BindingKind::Hat))
     }
+    /// ENHANCEMENT E55 (the drawn camera turned with the right stick, `open-unleashed` `app/orbit.rs`): whether an action
+    /// other than those in `except` reads axis `index` of device `device` through its binding (the Pause row's pad binding
+    /// included). Not in the original: nothing of the race reads it.
+    pub fn axis_taken(&self, device: u32, index: u32, except: &[Action]) -> bool {
+        let on = |b: &bindings::Binding| b.kind_class() == bindings::BindingKind::Axis && b.device == device && b.index == index;
+        ALL_ACTIONS.iter().filter(|a| !except.contains(a)).any(|&a| a != Action::Pause && self.binding_of(a).is_some_and(|b| on(&b)))
+            || (!except.contains(&Action::Pause) && self.pause_pad_row().is_some_and(on))
+    }
+    /// ENHANCEMENT E55: the first standard pad among the device records (`Gamepads::poll`) and its device number, `None`
+    /// without one.
+    pub fn standard_pad(&self) -> Option<(u32, &bindings::PadRecord)> {
+        self.pads.iter().enumerate().find(|(_, r)| r.standard).map(|(i, r)| (i as u32, r))
+    }
     /// `.RAMPS` / `.RAMPG` / `.RAMPB` — 0x51CC00 writes `kind != 1` for the `C1_RIGHT`, `C1_GAS`
     /// and `C1_BRAKE` bindings into option ids 0x222 / 0x223 / 0x224 (0x51CF54…0x51CFFC): every
     /// control but an axis is ramped. Without a binding the port's keyboard is digital.
@@ -790,6 +803,37 @@ mod tests {
         assert!(st.held(Action::Horn) && st.take_pressed(Action::Horn));
         st.release(Action::Horn);
         assert!(!st.held(Action::Horn));
+    }
+
+    /// ENHANCEMENT E55: the right stick of the modern pad layout is the look-left / right rows' only; any other action on
+    /// one of its axes takes that axis, a binding of another device or axis does not.
+    #[test]
+    fn the_right_stick_axes_taken_by_bindings() {
+        let look = [Action::LookLeft, Action::LookRight, Action::LookForward];
+        let mut st = InputState::default();
+        assert!(st.standard_pad().is_none());
+        st.set_pads(&[bindings::PadRecord::default(), bindings::PadRecord { standard: true, ..Default::default() }]);
+        assert_eq!(st.standard_pad().map(|(d, _)| d), Some(1));
+        let defaults = bindings::modern_pad_bindings(1, 0);
+        for (row, b) in defaults.iter().enumerate() {
+            let id = [
+                bindings::id::C1_GAS, bindings::id::C1_BRAKE, bindings::id::C1_HANDBRAKE, bindings::id::C1_LEFT, bindings::id::C1_RIGHT,
+                bindings::id::C1_HORN, bindings::id::C1_SHIFTUP, bindings::id::C1_SHIFTDOWN, bindings::id::I_LOOKBEHIND,
+                bindings::id::C1_LIGHTSON, bindings::id::C1_RESET, bindings::id::I_CYCLECAMERA, bindings::id::I_PAUSE,
+                bindings::id::C1_SIGNALLEFT, bindings::id::C1_SIGNALRIGHT, bindings::id::C1_SIREN, bindings::id::I_LOOKLEFT,
+                bindings::id::I_LOOKRIGHT, bindings::id::I_LOOKFORWARD,
+            ][row];
+            st.bindings.by_id.insert(id, *b);
+        }
+        assert!(st.axis_taken(1, 3, &[]), "the look rows read the right stick's X");
+        assert!(!st.axis_taken(1, 3, &look), "... and nothing else does");
+        assert!(!st.axis_taken(1, 4, &look), "the right stick's Y is free");
+        assert!(st.axis_taken(1, 0, &look), "the left stick steers");
+        st.bindings.by_id.insert(bindings::id::C1_GAS, bindings::Binding { kind: 1, device: 1, index: 4, dir: -1, pov: 0, key: 0 });
+        assert!(st.axis_taken(1, 4, &look), "the gas moved to the right stick's Y");
+        assert!(!st.axis_taken(0, 4, &look), "another device's axis 4");
+        st.bindings.by_id.insert(bindings::id::I_PAUSE, bindings::Binding { kind: 1, device: 1, index: 3, dir: 1, pov: 0, key: 0 });
+        assert!(st.axis_taken(1, 3, &look), "the pad's pause row on the right stick's X");
     }
 
     /// PAD-XBOX: a stick bound to both steering rows (0x51D1D0's `{1, dev, 0, ∓1}`) steers in

@@ -162,7 +162,7 @@ fn golden_car_pages() {
 const GOLD_TRACK: [u64; 2] = [0xe2e52c881072a4b5, 0x344397a4efeca4c3];
 const GOLD_GEOM: [u64; 2] = [0x6a42e496ccaa050c, 0x8e1799c0d66d6d27];
 const GOLD_CAR_TEX: [u64; 12] = [0xe532ca0d3b81756a, 0x95aaf478859b14ac, 0x0c19e920574245b6, 0x314c4c9c9824b3dc, 0x7fff7b8703f03fbc, 0xfae613830639b947, 0xa636f382f32f19ae, 0x484127aa1d9d7f78, 0x9d51afdb7dc9e168, 0x7109762944b06caa, 0xdc7dbef1436f37b6, 0xa06d089067dcf65b];
-const GOLD_PAGES: [u64; 13] = [0x0f25893ed3c8f52a, 0x0b72a814eca1baf0, 0xcf52136dc7fb34c0, 0xc7f1e3807342d50a, 0x202846478c462ead, 0x2b0eb7c2ed5b9c2b, 0x95c27a2ee5db36b6, 0xcc92cb21bfbd9325, 0x131d6ec9446b8d0e, 0xed4962fb018265a8, 0xd496f806f7d978d2, 0x2bb54d28e2bdfb3d, 0x07e4680745796070];
+const GOLD_PAGES: [u64; 13] = [0x0f25893ed3c8f52a, 0x0b72a814eca1baf0, 0xcf52136dc7fb34c0, 0xc7f1e3807342d50a, 0x202846478c462ead, 0x2b0eb7c2ed5b9c2b, 0x95c27a2ee5db36b6, 0xcc92cb21bfbd9325, 0x20d962ca99360ed2, 0xed4962fb018265a8, 0xd496f806f7d978d2, 0x2bb54d28e2bdfb3d, 0x07e4680745796070];
 
 /// Load-time probe (`cargo test -p nfs-assets --test golden timing -- --ignored --nocapture`).
 #[test]

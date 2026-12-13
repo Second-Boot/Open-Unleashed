@@ -89,7 +89,7 @@ impl MoviePlayer {
     pub(super) fn open(r: &mut Renderer, paths: &GamePaths, dir: &str, file: &str, audio: bool) -> Option<Self> {
         let path = GamePaths::find_file(&paths.fe_data().join(dir), file)?;
         let Ok(data) = std::fs::read(&path) else { return None };
-        let tables = nfs_formats::mad::MadTables::load(&paths.root).ok()?;
+        let tables = nfs_formats::mad::MadTables::standard();
         let chunks: Vec<(usize, usize)> = {
             let mut at = 0usize;
             let mut out = Vec::new();

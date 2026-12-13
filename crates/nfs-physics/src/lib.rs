@@ -8,6 +8,7 @@ pub mod collision;
 pub mod comm;
 pub mod lcg;
 pub mod force_feedback;
+pub mod hull;
 pub mod props;
 pub mod quadtree;
 pub mod smackable;
@@ -17,3 +18,4 @@ pub mod vehicle;
 pub mod walls;
 /// The x87 idioms of the physics step (the list is in the module), shared with the AI drive of `nfs-game`.
 pub mod x87;
+pub mod x87mat;
