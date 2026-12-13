@@ -402,11 +402,27 @@ impl LayoutScreen {
 
     /// The offscreen view already handed to this widget, so the caller can render into it again.
     pub fn car_view(&self, index: usize) -> Option<TextureId> {
+        if let Some((k, j)) = self.route(index) {
+            return self.groups.get(&k).and_then(|g| g.car_view(j));
+        }
         self.car_views.get(&index).copied()
     }
 
-    /// The `NFS5.3DCAR` widgets on this screen.
+    /// The `NFS5.3DCAR` widgets on this screen and in the layouts it embeds, by flat index (the one
+    /// [`Self::set_car_view`] routes). The used-car screen's car is one of the embedded kind:
+    /// `ID_Used3DCar` is section 32 of `usedcardamage.lay`, not of `usedcars.lay`.
     pub fn car_3d(&self) -> Vec<Car3dWidget> {
+        let mut out = self.own_car_3d();
+        for (base, g) in self.group_spans() {
+            out.extend(g.car_3d().into_iter().map(|mut w| {
+                w.index += base;
+                w
+            }));
+        }
+        out
+    }
+
+    fn own_car_3d(&self) -> Vec<Car3dWidget> {
         self.layout
             .elements
             .iter()
