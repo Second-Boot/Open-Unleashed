@@ -48,9 +48,11 @@ impl App {
                 // call 0x4AADB0`)
                 if sold {
                     self.fe_sound(10);
-                    // the garage lost a car, so every garage index past it moved down one. The
-                    // car lists, the logo and the 3D car still showed the sold one and it could
-                    // be picked for the next race: forget it and bind the screen again.
+                    // 0x502190 erases the car, re-sorts the garage (0x4F0EE0) and rebuilds
+                    // `OwnedCars.Car`'s list right away (0x501AD0, called at 0x50225D). The port's
+                    // side of that call is `bind_screen_widgets` -> `fe_owned_select`; the garage
+                    // indices past the sold car moved down one, so the slots the list keeps are
+                    // moved with them first, or the sold car stayed listed and could be raced.
                     forget_sold_car(&mut self.fe.owned_slots, i);
                     if let Some(seen) = self.fe.owned_seen.as_mut() {
                         forget_sold_car(seen, i);
