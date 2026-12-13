@@ -2528,12 +2528,13 @@ impl LayoutScreen {
         // 0x51569B takes `0x4D87E0(fade)` — black — and 0x5156AC pushes 14.0 and
         // 1.0 into 0x4D9280. It is the column the price is written against. §4.124.
         let price_x = parts_glass.then(|| self.anchor_x("ID_PRICEPOS")).flatten();
-        // Checked against footage of the original: only the two **section** headers take the
-        // red bar. A part is a plain row with a tree line at its left, a category heading is
-        // `drawPartsHeading`'s centred name between two rules, and the picked part is the one
-        // red row. Which header is a section header comes from 0x5152E0's walk over the whole
-        // list (row 0 and the second section's row), never from the rows on screen: the port
-        // used to count the headers it had drawn, so the bars came and went as it scrolled.
+        // Only kind 0 rows, the two **section** headers, take the 13 px dark red bar
+        // (0x515620). A part is a plain row with a tree line at its left and a bar only when
+        // hovered or selected, and a category heading is `drawPartsHeading`'s centred name
+        // between two rules (below). Which header is a section header comes from 0x5152E0's walk
+        // over the whole list (row 0 and the second section's row), never from the rows on
+        // screen: the port used to count the headers it had drawn, so the bars came and went as
+        // the list scrolled.
         let split = self.list_splits.get(&i).copied();
         for (n, row) in rows.iter().enumerate().skip(first) {
             if acc > panel_h {
@@ -2562,15 +2563,19 @@ impl LayoutScreen {
                 // colour it is handed to its alpha alone (0x4FB328) and places each
                 // column at another widget's x, at the row's own y (no +2)
                 ListRow::Columns(cells) | ListRow::Racer(cells, _) => {
-                    if let Some(c) = bar {
-                        out.push(self.quad(aspect, px, ry, panel_w, row.height(), tint(c)));
-                    }
                     if parts_glass {
-                        // the tree line: down the row's left edge, and a tick across to the name
-                        // at mid-row (0x51574E, one pixel)
+                        // a part's tree line, in the row's fade (0x515A72...0x515AB0): a 1 x 14
+                        // line at the row's x (0x515A85) and an 8 x 1 tick at y + 7 (0x515AB0)
                         let black = [0.0, 0.0, 0.0, 1.0];
-                        out.push(self.quad(aspect, px + 1.0, ry, 1.0, row.height(), black));
-                        out.push(self.quad(aspect, px + 1.0, ry + 7.0, 3.0, 1.0, black));
+                        out.push(self.quad(aspect, px, ry, 1.0, 14.0, black));
+                        out.push(self.quad(aspect, px, ry + 7.0, 8.0, 1.0, black));
+                        // and its bar only in the colour the caller hands it, hovered or
+                        // selected (0x515AE2, `[esp+0xcc]` from 0x4C672E...0x4C67A6), 13 tall
+                        if let Some(c) = bar {
+                            out.push(self.quad(aspect, px, ry, panel_w, 13.0, tint(c)));
+                        }
+                    } else if let Some(c) = bar {
+                        out.push(self.quad(aspect, px, ry, panel_w, row.height(), tint(c)));
                     }
                     for cell in cells {
                         // a cell with no anchor of its own sits at the panel's left edge
@@ -2636,11 +2641,23 @@ impl LayoutScreen {
                         self.text_in(out, aspect, f, t, tx, ry + 2.0, (ry, PART_HEADER_H), panel_w, 0, tint([0xFF, 0xFF, 0xFF, 0xFF]));
                     } else {
                         let black = [0.0, 0.0, 0.0, 1.0];
-                        out.push(self.quad(aspect, px, ry, panel_w, 1.0, black));
-                        out.push(self.quad(aspect, px, ry + PART_HEADER_H, panel_w, 1.0, black));
+                        // `Parts.AllParts` has no heading rows of its own: a part row whose
+                        // category differs from the previous row's (0x5159E4...0x515A03, the
+                        // category is 0x518D60) draws the heading first, at the top of its own
+                        // row. That is the tree line's 1 x 14 (0x515A1C), then 0x518DE0 at the
+                        // row's x across `w - 7` (0x515A2B...0x515A42); the part follows 13 lower
+                        // (0x518EA0). The port lists the heading as a row of its own.
+                        let hw = if parts_glass {
+                            out.push(self.quad(aspect, px, ry, 1.0, 14.0, black));
+                            panel_w - 7.0
+                        } else {
+                            panel_w
+                        };
+                        out.push(self.quad(aspect, px, ry, hw, 1.0, black));
+                        out.push(self.quad(aspect, px, ry + PART_HEADER_H, hw, 1.0, black));
                         // and over it 0x521400's bevel, `(x, y, w, 13.0, fade, 2)` (0x518E7F…); E53 centres the name inside it
-                        let bevel = FeRect::new(px, ry, panel_w, PART_HEADER_H);
-                        self.text_in(out, aspect, f, t, px, ry + 2.0, Self::bevel_cell(bevel, 2.0), panel_w, 1, tint(text_c));
+                        let bevel = FeRect::new(px, ry, hw, PART_HEADER_H);
+                        self.text_in(out, aspect, f, t, px, ry + 2.0, Self::bevel_cell(bevel, 2.0), hw, 1, tint(text_c));
                         self.bevel_heading(out, aspect, bevel, 2.0);
                     }
                 }

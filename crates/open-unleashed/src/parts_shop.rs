@@ -204,9 +204,13 @@ impl PartsShop {
         })?
     }
 
-    /// The row `Parts.AllParts` shows as current for the picked row `sel`: a category heading
-    /// stands for the part under it, so the part's own row lights up; a section header is never
-    /// current.
+    /// The row `Parts.AllParts` shows as current for the picked row `sel`; a section header is
+    /// never current. A category heading stands for the part under it because in the original
+    /// they are one row: the row draw puts the heading at the top of the part's own row when
+    /// its category differs from the previous row's (0x5159E4...0x515A6C), so a click on the
+    /// heading lands on that part's row, and its bar is drawn on the part's line, 13 lower
+    /// (0x518EA0, 0x515AE2). The port lists the heading as a row of its own, so the part's row
+    /// is the next one.
     pub fn all_parts_current(kinds: &[AllPartsRow], sel: Option<usize>) -> Option<usize> {
         let r = sel?;
         match kinds.get(r)? {
