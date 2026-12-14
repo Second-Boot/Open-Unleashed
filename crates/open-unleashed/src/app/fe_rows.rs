@@ -302,7 +302,8 @@ impl App {
                 // own lists are `parts_shop`'s (§4.160).
                 match base {
                     "Parts.AllParts" => {
-                        let (rows, kinds) = parts_shop::PartsShop::all_parts_rows(c, &self.fe.strings, self.fe.parts_open)?;
+                        let (mut rows, kinds) = parts_shop::PartsShop::all_parts_rows(c, &self.fe.strings, self.fe.parts_open)?;
+                        self.fe.shop.grey_basketed(&mut rows, &kinds);
                         // the picked part is the accessor's current row; the port used to hand
                         // the list none, so nothing showed which part BUY would take
                         return Some((rows, parts_shop::PartsShop::all_parts_current(&kinds, self.fe.parts_sel)));
