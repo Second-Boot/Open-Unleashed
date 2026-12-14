@@ -1,9 +1,13 @@
 //! Where the developer's copy of the original game data lives — the one rule for tests and examples
 //! (nothing here is a rule of the original). A dependency of the `[dev-dependencies]` of the crates below
 //! `nfs-assets` (`nfs-formats`, `nfs-audio`, ...), and of `nfs_assets::platform` (which re-exports it).
-//! Without the data every test using it skips itself ([`need_game!`]).
+//! Without the data every test using it skips itself ([`need_game!`]); a test that pins values read from the data
+//! takes them per known copy of the data ([`DataSet`], [`need_data_set!`]) and fails on any other copy.
 
 use std::path::PathBuf;
+
+mod data_set;
+pub use data_set::{identify, known_data_set, DataSet, PerSet, DE30_DIFFERS, FINGERPRINT};
 
 /// The default install folders under the user's home, in search order (the data root holds `GameData`).
 pub const HOME_FALLBACKS: [&str; 2] = ["Games/NFS-Porsche-Unleashed/game_info/data", "Games/NFS-Porsche-Unleashed"];

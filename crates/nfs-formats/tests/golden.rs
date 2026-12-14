@@ -1,13 +1,14 @@
 //! Characterisation ("golden hash") tests recorded from the tree BEFORE the 2026-10-10 refactor:
 //! every optimisation / constant extraction of the parsers must leave these
-//! hashes unchanged. Skipped (with a message) when the original game data is not present.
+//! hashes unchanged. Skipped (with a message) when the original game data is not present; on data that is neither
+//! known set (`nfs_devdata::DataSet`) they fail.
 //!
 //! The hash is FNV-1a 64 over the bytes (or over the `Debug` text) of the decoded value — stable
 //! across Rust versions, unlike `DefaultHasher`. Run with `NFS_GOLDEN_PRINT=1 --nocapture` to
 //! print the current values.
 use nfs_formats::{crp::Crp, fsh::Fsh, refpack};
 use std::fmt::Write as _;
-use nfs_devdata::need_game;
+use nfs_devdata::need_data_set;
 
 struct Fnv(u64);
 impl Fnv {
@@ -45,7 +46,7 @@ fn unpack(root: &std::path::Path, rel: &str) -> Vec<u8> {
 
 #[test]
 fn golden_decompress() {
-    let r = need_game!();
+    let (r, _) = need_data_set!();
     for (rel, expect) in [
         ("GameData/Track/alps.crp", GOLD_DECOMPRESS[0]),
         ("GameData/CarModel/356_1.crp", GOLD_DECOMPRESS[1]),
@@ -86,7 +87,7 @@ fn hash_pack(data: &[u8]) -> u64 {
 
 #[test]
 fn golden_decode_mip() {
-    let r = need_game!();
+    let (r, set) = need_data_set!();
     let one = [
         "GameData/Track/alps.fsh",
         "GameData/Track/alps.env",
@@ -97,7 +98,8 @@ fn golden_decode_mip() {
         "GameData/CarModel/Cabrio.fsh",
         "FEData/Art/FullOval.fsh",
     ];
-    for (rel, expect) in one.iter().zip(GOLD_DECODE) {
+    for (rel, &(retail, repack)) in one.iter().zip(&GOLD_DECODE) {
+        let expect = set.pick(nfs_devdata::per_set!(retail: retail, repack: repack));
         let d = unpack(&r, rel);
         check(&format!("decode_mip {rel}"), hash_pack(&d), expect);
     }
@@ -111,7 +113,10 @@ fn golden_decode_mip() {
         h.bytes(p.file_name().unwrap().to_string_lossy().as_bytes());
         h.u64(hash_pack(&d));
     }
-    check("decode_mip FEData/Art/*.fsh", h.0, GOLD_DECODE[one.len()]);
+    // the German 3.0 data has its own `loadscrn.fsh` (26 of the 45 tiles: the European title, the German caption) and
+    // `racebutton.fsh` (LOS! in 37×24 frames for RACE in 50×24), `nfs_devdata::DE30_DIFFERS`
+    let (retail, repack) = GOLD_DECODE[one.len()];
+    check("decode_mip FEData/Art/*.fsh", h.0, set.pick(nfs_devdata::per_set!(retail: retail, repack: repack, de30: 0x334e_c0a9_f375_1450)));
 }
 
 fn hash_crp(data: &[u8], geometry: &mut Fnv, materials: &mut Fnv) {
@@ -146,7 +151,7 @@ fn hash_crp(data: &[u8], geometry: &mut Fnv, materials: &mut Fnv) {
 
 #[test]
 fn golden_crp_geometry_and_materials() {
-    let r = need_game!();
+    let (r, _) = need_data_set!();
     let files = ["GameData/Track/alps.crp", "GameData/CarModel/356_1.crp", "FEData/Models/garage.crp"];
     for (i, rel) in files.iter().enumerate() {
         let d = unpack(&r, rel);
@@ -163,7 +168,7 @@ fn golden_crp_geometry_and_materials() {
 #[test]
 #[ignore]
 fn timing_decode_levels() {
-    let r = need_game!();
+    let (r, _) = need_data_set!();
     let d = unpack(&r, "GameData/Track/alps.fsh");
     let fsh = Fsh::parse(&d).unwrap();
     let t0 = std::time::Instant::now();
@@ -189,7 +194,7 @@ fn timing_decode_levels() {
 #[test]
 fn golden_mad_frames() {
     use nfs_formats::mad::{chunks, MadDecoder, MadHeader, MadTables};
-    let r = need_game!();
+    let (r, _) = need_data_set!();
     let mut names: Vec<_> = std::fs::read_dir(r.join("FEData/Movies")).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mad"))).collect();
     names.sort();
     let mut h = Fnv::new();
@@ -214,7 +219,7 @@ fn golden_mad_frames() {
 #[test]
 fn golden_bnk_banks() {
     use nfs_formats::bnk::Bnk;
-    let r = need_game!();
+    let (r, _) = need_data_set!();
     let mut files = Vec::new();
     let mut stack = vec![r.join("GameData")];
     while let Some(d) = stack.pop() {
@@ -253,6 +258,17 @@ fn golden_bnk_banks() {
 const GOLD_BNK: u64 = 0xe24136e30db1dce9;
 const GOLD_MAD: u64 = 0x5c3453753ca1e51d;
 const GOLD_DECOMPRESS: [u64; 5] = [0x342c9c5791f9a6d3, 0x3bee828ee76fe5a2, 0xabc780f0f0aa729c, 0x923995eba31be76d, 0xdf0e66fa5601fb75];
-const GOLD_DECODE: [u64; 9] = [0x9f712d2d04930b96, 0x949b4360b9c44a05, 0x410b5a2a996104a1, 0x1e04f3403e49f9b7, 0x342c10a558d34fff, 0x94aef341427df812, 0xa202a965e296a6d0, 0xbd28e77de2432d7c, 0x83001a5babeaef7d];
+/// Per data set (retail, repack): the two differ in the 356's car textures (entries 2, 3) and the front end's art (entry 8).
+const GOLD_DECODE: [(u64, u64); 9] = [
+    (0x9f712d2d04930b96, 0x9f712d2d04930b96),
+    (0x949b4360b9c44a05, 0x949b4360b9c44a05),
+    (0x24f757473f03b6ff, 0x410b5a2a996104a1),
+    (0x601e5839f54d8df9, 0x1e04f3403e49f9b7),
+    (0x342c10a558d34fff, 0x342c10a558d34fff),
+    (0x94aef341427df812, 0x94aef341427df812),
+    (0xa202a965e296a6d0, 0xa202a965e296a6d0),
+    (0xbd28e77de2432d7c, 0xbd28e77de2432d7c),
+    (0x143ac83216120c0a, 0x83001a5babeaef7d),
+];
 const GOLD_GEOMETRY: [u64; 3] = [0xe0fc96135beca73f, 0x71dfcadefaa705b4, 0xae7555d238d5cdea];
 const GOLD_MATERIALS: [u64; 3] = [0xf53647dae4d169f1, 0xb3a0831d18f6265a, 0x6df05f619226a183];

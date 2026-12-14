@@ -237,6 +237,11 @@ pub struct CarStyle {
     /// on `skidpad`, whether the game is a Factory Driver mission (`[0x6573E8] == 9`), which an
     /// entry's `testdrive` key must equal there; `None` off `skidpad`
     pub skidpad: Option<bool>,
+    /// the `[styleN] stripe` bool (0x443EAA / 0x437C33 via 0x523B00): when set, the page build's tint
+    /// slot 6 (`R3DCar+0x34`, the 7th dword of the table at `+0x1C`) is the car's **stripe 1** colour
+    /// (`carinfo+0x21C`), whatever the package's bands say. Only `901.tpg` `[style7]` (the Carrera RS)
+    /// sets it. The code runs at the end of 0x443DB0, also when its fill is skipped (`jae 0x443E6B`).
+    pub stripe: bool,
 }
 
 /// Where the driver's view sits and how it is aimed, from the car's `.tpg`
@@ -346,6 +351,7 @@ impl CarStyle {
         let mut st = Self::default();
         if let Some(sec) = tpg.section(&format!("style{index}")) {
             st.name = sec.get("name").unwrap_or("").to_string();
+            st.stripe = sec.get_i64("stripe").unwrap_or(0) != 0;
             let count = sec.get_atol("count").unwrap_or(0);
             for k in 1..=count {
                 // **`geometry` wins, and the two are exclusive.** `applyStyle` 0x437B00 reads
@@ -498,6 +504,15 @@ impl CarStyle {
     }
 }
 
+/// The `.tpg` `[header]` key `noroof`: `RCar::load` reads it at **0x441CAD** through the ini's
+/// flag getter 0x523B00 (`atol` of the value via 0x523AD0, default 0, then `!= 0`) and stores the
+/// byte at `R3DCar+0x2BC` (0x441CD3), between `drivercamrot` and `hoodextent`. Of the shipped
+/// models only `550.tpg` sets it (`noroof=1`, the 550 Spyder). Its one reader is 0x443EE0, the
+/// player's "open car" test of the audio (`nfs_game::camera::car_is_open`).
+pub fn tpg_no_roof(tpg: &Ini) -> bool {
+    tpg.section("header").and_then(|h| h.get_atol("noroof")).is_some_and(|v| v as i32 != 0)
+}
+
 #[derive(Debug)]
 pub struct CarAssets {
     /// Model name, e.g. `993` (matches `CarModel/<model>.crp`).
@@ -587,11 +602,16 @@ impl CarRecipe {
 /// `[0x5DB748]` (kind 1, 0x4EEDBD → 0x5024E0; 0…9, 8 with no profile) — the draw is still made;
 /// `car+0x52C & 0x10`, a traffic car (0x43AECA),
 /// which gets no driver; and `FEGAME_TYPE [0x6573E8] == 9`, a Factory Driver mission (0x43AEFD).
+/// And the seat beside it: car-info `+0x520` **`.PASSENGER`** (id 0x24C), which the same branch copies
+/// into style slot 59 for every car, traffic included (0x43AEC4…0x43AECC, before the traffic test).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DriverSeat {
     pub driver: u32,
     pub no_driver: bool,
     pub factory_driver: bool,
+    /// `.PASSENGER` `carinfo+0x520`: only the player's car in a Factory Driver mission gets one, the
+    /// mission record's `+0x2A` (0x4EEF39…0x4EEF5A); 0 for every other car (the launch clears the block).
+    pub passenger: u32,
 }
 
 /// The model `RCar::load` falls back to when a car's `.crp` cannot be read (`"%seden2"` 0x5CDC28).
@@ -745,6 +765,11 @@ impl CarAssets {
         self
     }
 
+    /// The `.tpg` `[header]` `noroof` flag ([`tpg_no_roof`]), `R3DCar+0x2BC`.
+    pub fn no_roof(&self) -> bool {
+        tpg_no_roof(&self.tpg)
+    }
+
     /// Build the texture pages the car materials index (`RE/notes/car-model.md` §2.2, CONFIRMED):
     /// each embedded `sf#k` SHPI corresponds to `.tpg` `file(k+1)`; `[file(k+1).details] tpage=N`
     /// selects the page (1-based) — a page with `sourcetpage=M` is built again from page M's file —
@@ -770,7 +795,12 @@ impl CarAssets {
     /// The slot is `None` for a page without HD. `None` for `hd` is exactly the original's build.
     pub fn build_pages_hd(&self, paths: &GamePaths, paint: impl Into<Paint>, style: &CarStyle, hd: Option<&crate::hdpack::HdPack>) -> Result<(Vec<TexturePage>, Vec<Option<TexturePage>>), AssetError> {
         let paint: Paint = paint.into();
-        let tints = paint.tint_table(paths);
+        let mut tints = paint.tint_table(paths);
+        // 0x443E6B…0x443ECA (the tail of 0x443DB0): `style<carinfo+0x568 + 1>` with `stripe` set puts
+        // stripe 1 into slot 6 after the fill (the RS's «Carrera» side stripe and wheels)
+        if style.stripe {
+            tints[6] = paint.stripe1;
+        }
         let crp_path = paths.car_model_dir().join(format!("{}.crp", self.model));
         let hdr = self.tpg.section("header");
         let numfiles = hdr.and_then(|h| h.get_i64("numfiles")).unwrap_or(0) as usize;
@@ -2004,6 +2034,22 @@ mod mirror_page_tests {
         assert!(text[1].rgba != plain[1].rgba, "no race number on page 2");
     }
 
+    /// 0x443E6B…0x443ECA: only `901.tpg` `[style7]` carries `stripe`; with it the page build's tint slot 6 is
+    /// stripe 1 even at package 0 (every band the exterior) — the original's blue «Carrera» side stripe and wheels
+    /// on a white RS (live gdb 2026-12-13, `REFERENCE-2026-12-13-ISS25.md`).
+    #[test]
+    fn the_rs_style_puts_stripe_1_into_tint_slot_6() {
+        let Ok(paths) = GamePaths::locate() else { return };
+        let Ok(car) = CarAssets::load(&paths, "901") else { return };
+        let rs = CarStyle::from_tpg(&car.tpg, 7);
+        assert!(rs.stripe && !CarStyle::from_tpg(&car.tpg, 1).stripe);
+        let paint = Paint { exterior: [255, 255, 255], stripe1: [0, 0, 255], stripe2: [255, 255, 255], interior: [98, 99, 100], package: 0 };
+        let with = car.build_pages(&paths, paint, &rs).unwrap();
+        let without = car.build_pages(&paths, paint, &CarStyle { stripe: false, ..rs.clone() }).unwrap();
+        let blue = |pages: &[TexturePage]| pages.iter().flat_map(|p| p.rgba.chunks(4)).filter(|t| t[3] != 0 && t[2] > 100 && t[0] < t[2] / 2 && t[1] < t[2] / 2).count();
+        assert!(blue(&with) > blue(&without) + 500, "slot 6 not blue: {} vs {}", blue(&with), blue(&without));
+    }
+
     /// The place fields are signed 12-bit (0x444264…0x44427E): the Tbus `eas3`'s front, `fro ` 64x48 at y 0xFFFF,
     /// fills the top-left corner of page 1 (its rows 1…47 on rows 0…46), where the front's faces map.
     #[test]
@@ -2114,5 +2160,43 @@ mod page_format_tests {
         assert_eq!(pal[1], [0, 0, 0, 0]);
         // no palette block: a null pointer
         assert_eq!(clut_block(&d[..0x12], 0), None);
+    }
+}
+
+#[cfg(test)]
+mod no_roof_tests {
+    use super::*;
+
+    /// 0x441CAD: `atol` of the `[header]` value (0x523B00 → 0x523AD0), default 0, `!= 0`
+    #[test]
+    fn noroof_is_the_header_flag() {
+        let tpg = |t: &str| Ini::parse(t);
+        assert!(tpg_no_roof(&tpg("[header]\r\nnoroof=1\r\nhoodextent=-0.15\r\n")));
+        assert!(tpg_no_roof(&tpg("[header]\nnoroof=2\t;comment\n")));
+        assert!(!tpg_no_roof(&tpg("[header]\nnoroof=0\n")));
+        assert!(!tpg_no_roof(&tpg("[header]\nhoodextent=0.15\n")));
+        // a key outside `[header]` is not read
+        assert!(!tpg_no_roof(&tpg("[style1]\nnoroof=1\n")));
+    }
+
+    /// Of the installed models only the 550 Spyder is roofless; the 993 is not.
+    #[test]
+    fn only_the_550_has_no_roof() {
+        let root = nfs_devdata::need_game!();
+        let paths = GamePaths { root };
+        let mut open = Vec::new();
+        for e in std::fs::read_dir(paths.car_model_dir()).unwrap().flatten() {
+            let p = e.path();
+            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("tpg")) {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&std::fs::read(&p).unwrap()).into_owned();
+            if tpg_no_roof(&Ini::parse(&text)) {
+                open.push(p.file_stem().unwrap().to_string_lossy().to_ascii_lowercase());
+            }
+        }
+        assert_eq!(open, ["550"]);
+        assert!(CarAssets::load(&paths, "550").unwrap().no_roof());
+        assert!(!CarAssets::load(&paths, "993").unwrap().no_roof());
     }
 }

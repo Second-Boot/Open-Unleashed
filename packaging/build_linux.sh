@@ -41,8 +41,13 @@ brand_readme packaging/README-linux.txt > "$STAGE/README.txt"
 stage_export_textures "$STAGE" export_textures.sh
 stage_legal "$STAGE" x86_64-unknown-linux-gnu
 OUT=$DIST/$APP_ID-linux-x86_64-$COMMIT$SUFFIX.tar.gz
-# bsdtar (macOS) would add AppleDouble / xattr entries without these flags; GNU tar (a Linux runner) has neither flag
-if tar --version 2>/dev/null | grep -q bsdtar; then TAR_FLAGS="--no-xattrs --no-mac-metadata"; else TAR_FLAGS=""; fi
+# bsdtar (macOS) would add AppleDouble / xattr entries without these flags; GNU tar (a Linux runner) has neither flag.
+# Every entry is owned by root:0 either way, so a hand-made archive does not carry the builder's user and group names.
+if tar --version 2>/dev/null | grep -q bsdtar; then
+  TAR_FLAGS="--no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname root --gname root"
+else
+  TAR_FLAGS="--owner=root:0 --group=root:0"
+fi
 COPYFILE_DISABLE=1 tar $TAR_FLAGS -C "$DIST/stage-linux" -czf "$OUT" "$APP_ID"
 rm -rf "$DIST/stage-linux"
 ls -lh "$OUT"

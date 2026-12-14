@@ -4,7 +4,14 @@
 //! instead of `exists()`. Skipped without the game's files.
 //!
 //! The list is every direct `join` of a fixed data name in the crates' non-test code (audited
-//! 2026-10-01); names built from data (car models, tracks, sounds, art) go through `find_file`.
+//! 2026-10-01, re-checked 2026-12-14); names built from data (car models, tracks, sounds, art) and
+//! `packages.ini` / `pic16.fsh` go through `find_file`.
+//!
+//! Two of the names are **optional**: the port runs without `fe.txt` (read with an empty default,
+//! `FeText::load`) and without `nfs5.exe` (the movies build their tables from the MPEG-1 standard,
+//! `MadTables::standard`; only cross-check tests read the image and skip without it). Their case is
+//! checked when a file of that name exists in some case; a missing one is no failure (GitHub #31:
+//! the European 3.0 data has neither).
 
 use nfs_assets::platform::dev_game_root;
 use std::path::Path;
@@ -28,9 +35,12 @@ fn the_fixed_names_the_port_joins_directly_match_the_disk_case() {
         eprintln!("skipping: original game data not found");
         return;
     };
+    // the case of the optional names, when they are there at all
+    for rel in ["fe.txt", "nfs5.exe"] {
+        let any_case = std::fs::read_dir(&root).unwrap().flatten().any(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(rel));
+        assert!(!any_case || exact(&root, rel), "{rel} is under {} with another case", root.display());
+    }
     let direct = [
-        "fe.txt",
-        "nfs5.exe",
         "GameData/Sounds/track.viv",
         "GameData/Sounds/zzzwzzz.viv",
         "GameData/Sounds/SND_coll.bnk",
@@ -42,11 +52,9 @@ fn the_fixed_names_the_port_joins_directly_match_the_disk_case() {
         "GameData/Music/zzzymus.viv",
         "GameData/Track/castle_audio.scn",
         "GameData/CarModel/carcmn.fsh",
-        "GameData/CarModel/packages.ini",
         "GameData/Render/flare.dat",
         "GameData/Render/particle.dat",
         "GameData/Render/carpart.dat",
-        "GameData/DashHud/pic16.fsh",
         "FEData/Data/nfs5.car",
         "FEData/Data/nfs5.prt",
         "FEData/Data/nfs5.per",

@@ -320,26 +320,54 @@ pub fn draws_own_car(view: u16) -> bool {
     view > 1
 }
 
+/// **0x443EE0** — "the player's car is open": `R3DCar+0x2BC` (the `.tpg` `[header]` `noroof`
+/// byte, 0x441CAD / 0x441CD3, [`nfs_assets::car::tpg_no_roof`]) is not 0, else the car-info
+/// record's `.CABRIODOWN` option `[[car+0xF4]+0x558]+0x50C` (id 0x24B, the roof down) is not 0.
+/// All three callers (0x4A9B22, 0x4A9FF2, 0x4AA2AA) pass `ecx = [[0x5E8B34 + 4·[0x65741C]] +
+/// 0x74C]`, the **player's** car model, never the camera, and nothing else reads `+0x2BC`.
+/// CONFIRMED. *(Until 2026-12-14 the notes named it `Camera_isExteriorView(cam)`, MEDIUM, and the
+/// port read it as "not the driver view": a cockpit was always closed, the 550 Spyder's and a
+/// roof-down cabriolet's too.)*
+pub fn car_is_open(no_roof: bool, cabrio_down: u32) -> bool {
+    no_roof || cabrio_down != 0
+}
+
 /// The engine-audio mode for a view (`engine-audio.md` §4.2, the 16-entry jump table at
-/// `0x4AA95C`): 1 for the bumper view, 2 for the three chase views, and for everything else 3 when
-/// the camera is detached from the car, 0 (the `.cct`/`.clt` cockpit layers) when it is attached
-/// and interior. MEDIUM.
+/// `0x4AA95C`): 1 for views 0 and 15 (0x4AA279), 2 for the three chase views 2…4 (0x4AA285), and
+/// for every other view (0x4AA28E) 3 when the camera is detached from the car, else 1 when the
+/// player's car is open (`0x443EE0`, [`car_is_open`]) and 0 (the `.cct`/`.clt` cockpit layers)
+/// when it is closed. CONFIRMED.
 /// `attached` is `[0x627F43] & 8`, which 0x46596B…0x465986 computes as **`viewId <= 1`** (`cmp word
-/// [0x627F3C], 1 ; setle ; shl 3`), and `interior` is `!0x443EE0(cam)` — the camera's own exterior
-/// flag, MEDIUM (`engine-audio.md` §4.2), which this port reads as "the driver view".
-pub fn audio_mode(view: u16, attached: bool, interior: bool) -> u8 {
+/// [0x627F3C], 1 ; setle ; shl 3`), so the open / closed choice is made on view 1 alone.
+pub fn audio_mode(view: u16, attached: bool, open_car: bool) -> u8 {
     match view {
         0 | 15 => 1,
         2..=4 => 2,
         _ if attached => {
-            if interior {
-                0
-            } else {
+            if open_car {
                 1
+            } else {
+                0
             }
         }
         _ => 3,
     }
+}
+
+/// `[ebp+0x13]` of 0x4AA050: zeroed at 0x4AA264 and written only on the jump table's default arm
+/// when attached (0x4AA28E…0x4AA2B9) with `0x443EE0`'s answer — so it is set on view 1 alone, and
+/// only for an open car. It halves the engine gain (0x4AA884…0x4AA89C) and gates the wind
+/// (0x4AA4D8). The port's `nfs_audio::engine::EngineInput::attached_exterior`.
+pub fn audio_open_flag(view: u16, attached: bool, open_car: bool) -> bool {
+    !matches!(view, 0 | 2..=4 | 15) && attached && open_car
+}
+
+/// The cockpit test of the 3000 Hz strip filter (`Bank_playOneShot` 0x4A9AF5…0x4A9B2B and
+/// `Voice_play`'s update 0x4A9FD6…0x4AA013, `nfs_audio::mixer::voice_play_filter`):
+/// `[0x627F43] & 8`, the view word neither 0 nor 0xF, and `0x443EE0` answering 0 (the player's
+/// car closed). View 1 of a closed car, nothing else; an open car is never filtered.
+pub fn cockpit_filtered(view: u16, attached: bool, open_car: bool) -> bool {
+    attached && !matches!(view, 0 | 0xF) && !open_car
 }
 
 /// The up row of an aimed view's matrix (0x464BF0, the build's aim for `+0xC0 & 0x08`):
@@ -670,9 +698,42 @@ mod tests {
     #[test]
     fn audio_modes() {
         assert_eq!(audio_mode(0, true, false), 1);
-        assert_eq!(audio_mode(1, true, true), 0);
+        assert_eq!(audio_mode(1, true, false), 0);
+        assert_eq!(audio_mode(1, true, true), 1);
         assert_eq!(audio_mode(3, true, false), 2);
         assert_eq!(audio_mode(12, false, false), 3);
+    }
+
+    /// 0x443EE0: the `noroof` byte, else `.CABRIODOWN`
+    #[test]
+    fn open_car_is_noroof_or_roof_down() {
+        // the 550 Spyder (`noroof=1`), whatever its `.CABRIODOWN`
+        assert!(car_is_open(true, 0));
+        // a cabriolet with `Car.Roof` down
+        assert!(car_is_open(false, 1));
+        // a coupé, or a cabriolet with the roof up
+        assert!(!car_is_open(false, 0));
+    }
+
+    /// Which views the open car changes: view 1 alone (the default arm with `viewId <= 1`)
+    #[test]
+    fn open_car_takes_the_exterior_arm_on_view_1_only() {
+        for view in 0u16..=20 {
+            let attached = view <= 1;
+            for open in [false, true] {
+                let flag = audio_open_flag(view, attached, open);
+                let filt = cockpit_filtered(view, attached, open);
+                let mode = audio_mode(view, attached, open);
+                if view == 1 {
+                    assert_eq!(flag, open);
+                    assert_eq!(filt, !open);
+                    assert_eq!(mode, if open { 1 } else { 0 });
+                } else {
+                    assert!(!flag && !filt, "view {view}");
+                    assert_eq!(mode, audio_mode(view, attached, !open), "view {view}");
+                }
+            }
+        }
     }
 
     #[test]

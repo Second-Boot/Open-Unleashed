@@ -67,6 +67,25 @@ impl FeSfx {
 
 #[cfg(test)]
 mod tests {
+    /// The race launch's sound is `fesfx.bnk` slot 20 + rand % 5 (0x4D5B6F…0x4D5B81): the five slots exist and
+    /// each is a clip of seconds (read 2026-12-13, ISS29: the original plays one at the RACE press, 2.5 s before
+    /// the race's audio stage `AudioLoadTrack` 0x4A88A0).
+    #[test]
+    fn the_five_launch_sounds_are_clips_of_seconds() {
+        let Some(root) = nfs_devdata::dev_game_root() else {
+            eprintln!("skipping: original game data not found");
+            return;
+        };
+        let data = std::fs::read(root.join("GameData/Sounds/fesfx.bnk")).unwrap();
+        let bank = nfs_formats::bnk::Bnk::parse(&data).unwrap();
+        for slot in 20..25 {
+            let p = bank.decode_slot(&data, slot).unwrap();
+            let ms = p.samples.len() as u64 * 1000 / (p.rate as u64 * p.channels as u64);
+            eprintln!("fesfx slot {slot}: {ms} ms, {} Hz, {} ch", p.rate, p.channels);
+            assert!(ms > 300, "slot {slot} is {ms} ms");
+        }
+    }
+
     #[test]
     fn the_master_is_squared() {
         assert_eq!(super::level(127, 127), 83);

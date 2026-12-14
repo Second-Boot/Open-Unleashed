@@ -31,7 +31,9 @@ impl App {
     /// `[0x699D58]`, then sets its language (`0x4B73F0`, `0x508C78`). The two shipped triggers —
     /// `dealership.lay`'s `показ`/`carcompare` buttons (`callback=SHOWCASE.DEALERCAR`) and
     /// `QuickRace.lay`/`knockout.lay`/`quickknockout.lay`'s (`callback=CARCOMPARE.MERGEDCAR`) —
-    /// are the *same two* the port already tracks as `self.fe.compare_dealer` (`:17585`); the
+    /// are the two the shipped layouts use, tracked as `self.fe.compare_left` ([`CompareLeft`], which also
+    /// holds the other eight names of the same registration run: a mod's garage can carry a button with
+    /// `SHOWCASE.OWNEDCAR`, 0x50DA80, ISS26); the
     /// registration table at `0x50C257…` (each block pushes the name, inserts it with 0x50E000 and
     /// stores the handler into the returned slot: `SHOWCASE.DEALERCAR` 0x50C2AC → **0x50DB20**,
     /// which hands `DealerCar.Car`'s record (accessor slot 36) to 0x508B70 and the accessor to
@@ -40,7 +42,7 @@ impl App {
     /// stored before it) confirms these are the only two names any shipped `.lay` invokes. The
     /// five `SHOWCASE.*` handlers 0x50DA30…0x50DBA2 are 0x508B70's only callers, so a car's `.loc`
     /// and showcase pack are read for the dealership's car alone: no shipped screen reaches them
-    /// for a garage (mod) car. So `Showcase.Text`'s own car is the same one `self.fe.compare_dealer` already
+    /// for a garage (mod) car. So `Showcase.Text`'s own car is the same one `self.fe.compare_left` already
     /// picks, and the fix is to read it through the same routing `compare_cars`/`CarCompare1`
     /// already implements, not `zMergedList.Car` unconditionally.
     pub(crate) fn showcase_text(&self, index: usize) -> Option<String> {

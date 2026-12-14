@@ -208,7 +208,7 @@ pub(crate) struct PhotoState {
     hint: bool,
     scale_ix: usize,
     /// the replay was frozen by photo mode (and is let go on leaving)
-    froze_replay: bool,
+    pub(crate) froze_replay: bool,
     keys: HashSet<KeyCode>,
     look_drag: bool,
     pad: nfs_input::gamepad::PhotoPad,

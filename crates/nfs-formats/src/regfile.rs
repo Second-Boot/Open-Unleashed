@@ -76,7 +76,9 @@ impl RegFile {
 /// **0x4B73F0** — the language index from the registry value `Language` (the name `[0x5D6F64]`).
 /// A missing value is written as `"English"` (REG_SZ, 0x4B7434…0x4B7474) and read again, so it
 /// counts as `English`. The text maps by exact, case-sensitive `strcmp` (0x4B74DD…0x4B76E6):
-/// `English` 0, `German` 1, `French` 2, `Spanish` 3, `Italian` 4, `Swedish` 5, `PortBrzl` 6;
+/// `English` 0 (0x4B74DD), `French` 1 (0x4B7522), `German` 2 (0x4B756C), `Italian` 3 (0x4B75B6), `Spanish` 4
+/// (0x4B7600), `Swedish` 5 (0x4B764A), `PortBrzl` 6 (0x4B7694) — the order of the `.loc` blocks and of
+/// `FEStrings.csv`'s columns, and the same as the Verok dll's `nfs5.ini` names;
 /// anything else is 0 — a value of another type too (its raw bytes meet the same compares). A
 /// failed query (missing, or longer than the 0xFF-byte buffer) takes the write-and-retry arm; the
 /// name matches none of the seven either way.
@@ -86,7 +88,7 @@ pub fn language_index(v: Option<&RegValue>) -> u16 {
         Some(RegValue::Sz(s)) => s.as_str(),
         Some(_) => return 0,
     };
-    ["English", "German", "French", "Spanish", "Italian", "Swedish", "PortBrzl"].iter().position(|n| *n == s).unwrap_or(0) as u16
+    ["English", "French", "German", "Italian", "Spanish", "Swedish", "PortBrzl"].iter().position(|n| *n == s).unwrap_or(0) as u16
 }
 
 #[cfg(test)]
@@ -105,7 +107,7 @@ mod tests {
             "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\Software\\Electronic Arts\\Need for Speed - Porsche Unleashed]\r\n\"Install Dir\"=\"C:\\\\NFSPU\"\r\n\"Language\"=\"German\"\r\n\r\n[HKEY_LOCAL_MACHINE\\Software\\Electronic Arts\\Need for Speed - Porsche Unleashed\\1.0]\r\n\"Language\"=dword:00000001\r\n",
         ));
         assert_eq!(f.value(GAME_KEY, "Install Dir"), Some(&RegValue::Sz("C:\\NFSPU".into())));
-        assert_eq!(language_index(f.value(GAME_KEY, "language")), 1);
+        assert_eq!(language_index(f.value(GAME_KEY, "language")), 2);
         let sub = format!("{GAME_KEY}\\1.0");
         assert_eq!(language_index(f.value(&sub, "Language")), 0);
     }
@@ -116,6 +118,10 @@ mod tests {
         assert_eq!(language_index(None), 0);
         assert_eq!(language_index(Some(&sz("PortBrzl"))), 6);
         assert_eq!(language_index(Some(&sz("Swedish"))), 5);
+        assert_eq!(language_index(Some(&sz("French"))), 1);
+        assert_eq!(language_index(Some(&sz("German"))), 2);
+        assert_eq!(language_index(Some(&sz("Italian"))), 3);
+        assert_eq!(language_index(Some(&sz("Spanish"))), 4);
         // case-sensitive strcmp: nfs5.ini's lower-case spelling would not match
         assert_eq!(language_index(Some(&sz("german"))), 0);
         assert_eq!(language_index(Some(&sz("Russian"))), 0);

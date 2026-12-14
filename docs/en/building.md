@@ -28,7 +28,11 @@ cargo run --release -p open-unleashed -- --debug-menu # the developer text menu:
 cargo test --workspace
 ```
 
-Tests that read the original data skip themselves when the game is not found.
+Tests that read the original data skip themselves when the game is not found. Tests that check values read from the
+data know three copies of it: the retail English release (USA 2000, the reference), the German European 3.0 disc
+(the retail data with German speech, chapter-movie sound, its own 17 pt font, loading-screen and race-button art) and one
+modded repack. On any other copy (another language or version, modded files) they fail with an `UNKNOWN GAME DATA SET` message listing the files
+that differ: that is not a fault of the port — report it with the message, and the copy is added as a known one.
 
 ## Release archives
 

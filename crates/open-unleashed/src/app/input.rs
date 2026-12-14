@@ -426,10 +426,8 @@ impl App {
                 }
                 // the two showcase callbacks set the accessor the next screen's left car reads
                 // (0x50E6A0) and let the button's `destination` go on
-                match c.callback.as_deref() {
-                    Some("SHOWCASE.DEALERCAR") => self.fe.compare_dealer = true,
-                    Some("CARCOMPARE.MERGEDCAR") => self.fe.compare_dealer = false,
-                    _ => {}
+                if let Some(which) = c.callback.as_deref().and_then(CompareLeft::of_callback) {
+                    self.fe.compare_left = which;
                 }
                 let on_dealer = self.fe.layout_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("dealership")) && self.career.is_some();
                 if on_dealer

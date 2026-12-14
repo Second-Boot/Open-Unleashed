@@ -343,7 +343,7 @@ impl App {
     /// `UsedCar.Car`, no shipped button). So the left car's paint, decal and parts are that
     /// accessor's own.
     fn compare_left_accessor(&self) -> &'static str {
-        if self.fe.compare_dealer { "DealerCar.Car" } else { "zMergedList.Car" }
+        self.fe.compare_left.accessor()
     }
 
     fn fe_car_paint(&self, accessor: Option<&str>, car: &nfs_formats::fedata::CarCatalogEntry) -> Paint {

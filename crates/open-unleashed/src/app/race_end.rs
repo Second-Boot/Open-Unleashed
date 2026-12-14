@@ -380,6 +380,7 @@ impl App {
         // `MusicPlay(NULL, 0)` over its own race-start pick. *(Until REG-AUDIO2 the windowed
         // quit — `paused = false`, then here — left it set.)*
         self.audio_paused = false;
+        self.audio_halt_by_photo = false;
         self.stop_race_audio();
         self.fe.menu = Some(menu);
         self.sim_shutdown();

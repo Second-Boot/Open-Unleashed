@@ -1657,13 +1657,14 @@ fn the_word_wrap_guesses_then_walks_back() {
 }
 
 /// `data.helptext` is a tooltip's string id, and 329 shipped widgets carry one — the key this
-/// port had left unread the longest. `RE/notes/controls.md` §4.52.
+/// port had left unread the longest. `RE/notes/controls.md` §4.52. The retail data has one more
+/// non-zero key than the repack: the Graphics screen's wide-screen combo (`graphicsettings.lay`,
+/// helptext 1227 "Turn wide angle camera view on/off"), which the repack replaced by a texture-detail
+/// combo with none.
 #[test]
 fn every_helptext_names_a_string() {
-    let Ok(paths) = GamePaths::locate() else {
-        eprintln!("skipping: no game data");
-        return;
-    };
+    let (root, set) = nfs_devdata::need_data_set!();
+    let paths = GamePaths { root };
     let s = nfs_game::layout::load_strings(&paths);
     let dir = paths.fe_data().join("Layouts");
     let mut seen = 0;
@@ -1686,7 +1687,7 @@ fn every_helptext_names_a_string() {
             }
         }
     }
-    assert_eq!(seen, 267, "the shipped screens carry this many non-zero helptext keys");
+    assert_eq!(seen, set.pick(nfs_devdata::per_set!(retail: 268, repack: 267)), "the shipped screens carry this many non-zero helptext keys");
     // every one of them resolves — a tooltip that would come up blank is a gap, and there is none
     assert_eq!(seen, answered);
 }
@@ -2760,6 +2761,8 @@ fn every_combo_accessor_is_enumerated_or_recorded() {
         "Car.", "CDPlayer.Options", "CDPlayer.View", "Audio.Quality", "Audio.Mode", "Display.",
         "Graphics.SkyRendering", "Graphics.LensFlare", "Graphics.Headlights", "Graphics.CarChrome",
         "Graphics.TextureDetail", "Graphics.CarDetail", "Graphics.SpecialFX", "Graphics.ViewDistance",
+        // the retail Graphics screen's wide-screen combo (the repack's has a texture-detail one in its place)
+        "Graphics.WideScreen",
         "Comms.Collision", "OwnedCar.PackageNum",
         // §4.91's four families
         "zMergedList.Car", "OpponentCar.Car", "UsedCar.Car", "PrizeCars.Car", "OwnedCars.Car",
@@ -3368,19 +3371,18 @@ fn every_font_the_front_end_asks_for_loads() {
 
 /// `load_strings` reads what the original reads: `FEStrings.loc` for the front end and
 /// `GameData/DashHud/hud.loc` for the HUD, in the `language` of `fe.txt` (0 here), block 0 of both
-/// being Russian Windows-1251 in this install — each byte carried as one char.
+/// being English on the retail data and Russian Windows-1251 on the repack — each byte carried as
+/// one char.
 #[test]
 fn the_strings_are_the_loc_files() {
-    let Ok(paths) = GamePaths::locate() else {
-        eprintln!("skipping: no game data");
-        return;
-    };
+    let (root, set) = nfs_devdata::need_data_set!();
+    let paths = GamePaths { root };
     let s = nfs_game::layout::load_strings(&paths);
     let bytes = |t: Option<&str>| t.map(|t| t.chars().map(|c| nfs_formats::locale::to_cp1252(c).unwrap()).collect::<Vec<u8>>());
-    // 612 "н/д", 18161 "Испытатель" for the front end, "ПРИЗ  " for the HUD
-    assert_eq!(bytes(s.get(612)), Some(vec![0xED, b'/', 0xE4]));
-    assert_eq!(bytes(s.get(18161)).map(|b| b.len()), Some(10));
-    assert_eq!(bytes(s.hud(18161)), Some(vec![0xCF, 0xD0, 0xC8, 0xC7, b' ', b' ']));
+    // 612 "n/a" / "н/д", 18161 "Test Driver" / "Испытатель" for the front end, "WINNINGS" / "ПРИЗ  " for the HUD
+    assert_eq!(bytes(s.get(612)), Some(set.pick(nfs_devdata::per_set!(retail: b"n/a".to_vec(), repack: vec![0xED, b'/', 0xE4]))));
+    assert_eq!(bytes(s.get(18161)).map(|b| b.len()), Some(set.pick(nfs_devdata::per_set!(retail: 11, repack: 10))));
+    assert_eq!(bytes(s.hud(18161)), Some(set.pick(nfs_devdata::per_set!(retail: b"WINNINGS".to_vec(), repack: vec![0xCF, 0xD0, 0xC8, 0xC7, b' ', b' ']))));
     // the HUD reads its own table only: an FE-only id is NULL there (0x536DA0)
     assert_eq!(s.hud(612), None);
     // the opponents' five rows (`opponents.rs`) all resolve

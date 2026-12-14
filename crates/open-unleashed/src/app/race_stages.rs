@@ -594,7 +594,7 @@ impl App {
             // player's own `.DRIVER` (its profile picture, 0x4EEDBD) replaces the value
             let drawn = (driver_rand.next() & 7) as u32;
             let driver = seat_rec.and_then(|r| r.num(nfs_net::launchcar::id::DRIVER)).unwrap_or(drawn);
-            assets.driver = nfs_assets::car::DriverSeat { driver, no_driver: false, factory_driver };
+            assets.driver = nfs_assets::car::DriverSeat { driver, no_driver: false, factory_driver, passenger: 0 };
             let Ok(model) = CarModel::upload_with_env(
                 renderer,
                 &assets,
@@ -853,7 +853,7 @@ impl App {
                         };
                         // a traffic car (`car+0x52C & 0x10`) has no driver: slot 9 = 0 (0x43AED4)
                         let mut assets = assets;
-                        assets.driver = nfs_assets::car::DriverSeat { driver: 0, no_driver: true, factory_driver };
+                        assets.driver = nfs_assets::car::DriverSeat { driver: 0, no_driver: true, factory_driver, passenger: 0 };
                         let model = match CarModel::upload_with_env(
                             renderer,
                             &assets,
@@ -1070,7 +1070,7 @@ impl App {
                             };
                             let paint = if entry.paint_sets.is_empty() { Paint::from([0xE0, 0xE0, 0xE0]) } else { Paint::from_catalogue(entry, 0) };
                             let mut assets = assets;
-                            assets.driver = nfs_assets::car::DriverSeat { driver, no_driver: false, factory_driver };
+                            assets.driver = nfs_assets::car::DriverSeat { driver, no_driver: false, factory_driver, passenger: 0 };
                             let Ok(model) = CarModel::upload_with_env(
                                 renderer,
                                 &assets,

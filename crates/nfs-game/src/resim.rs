@@ -254,6 +254,10 @@ pub fn resolve(pkg: &Package, catalog: &[CarCatalogEntry]) -> Result<Resim, Stri
         speed_units: None,
         // nor the Display globals
         display: None,
+        // the local car's own `.CABRIODOWN` record (the dump's `Car.Roof` through 0x4F1E40, `network.md` §11.12): the word
+        // its live race built the roof, the body and the open-car test from; a network launch writes no `.PASSENGER`
+        cabrio_down: Some(lrec.num(cid::CABRIODOWN).unwrap_or(0)),
+        passenger: Some(0),
     };
     // the lanes: the exchange's receiver (`Client::receive`) pushes, per frame, two entries per car -- the block of the car's player
     // id, decoded with and then without the command bits

@@ -256,6 +256,9 @@ pub(crate) struct App {
     pub(crate) opp_sort_keys: Vec<f32>,
     /// whether the audio has been put into its pause state (0x4AB150 / 0x4AB200)
     pub(crate) audio_paused: bool,
+    /// the current audio halt began as photo mode's own freeze of a playback (D46: port-only, the original has
+    /// neither the freeze nor its resume), so the music was left alone and is not re-picked at the resume
+    pub(crate) audio_halt_by_photo: bool,
     /// The results page whose billboard is open (not closing) this frame, set by `rebuild_scene`.
     pub(crate) results_billboard: Option<u32>,
     /// Which billboard is up: 0 none, 1 the pause menu, 2 its quit question, 10 + page a results
@@ -942,10 +945,9 @@ pub(crate) struct FrontEnd {
     /// The dealership's `DealerCar.Car` / `.Colour` / `.IntColour` rows in a career — its own
     /// list (`fn dealer_cars`), not the quick race's catalogue index.
     pub(crate) dealer: DealerSel,
-    /// `[0x699FE0]` is `DealerCar.Car` — the showcase / compare screen was opened by
-    /// `SHOWCASE.DEALERCAR` (**0x50DB20**) rather than `CARCOMPARE.MERGEDCAR` (**0x50DCC0**) — see
-    /// `App::showcase_text`'s doc comment for the registration-table trail (corrected 2026-12-04)
-    pub(crate) compare_dealer: bool,
+    /// `[0x699FE0]`, the accessor the last `SHOWCASE.*` / `CARCOMPARE.*` callback handed to the
+    /// setter 0x50E6A0 (see [`CompareLeft`])
+    pub(crate) compare_left: CompareLeft,
     /// `Tournament.RemainingTracks`' row (its accessor's own index; `TOURNREMAININC` / `DEC`)
     pub(crate) remaining_sel: usize,
     /// Which row of `Parts.AllParts` the player has clicked — the accessor's own current index in
@@ -1194,6 +1196,55 @@ pub(crate) struct AfterRace {
 /// The front end's entry screen — main's 0x4D3420 call passes `"gamesetup"` (0x4B6C52).
 pub(crate) const FE_ENTRY: &str = "gamesetup";
 
+/// The accessor `[0x699FE0]` holds: what the last `SHOWCASE.*` / `CARCOMPARE.*` callback passed to the
+/// setter 0x50E6A0. The ten callbacks are registered by one run of blocks at 0x50C2AC...0x50C49B
+/// (each pushes its name, inserts it with 0x50E000 and stores the handler in the returned slot);
+/// each handler looks its accessor up by name (0x4B7AB0 / 0x5A134B) and calls 0x50E6A0 with it -
+/// the `SHOWCASE.*` ones first hand the accessor's car record (slot 36, `[vtable+0x90]`) to 0x508B70,
+/// which loads the car's showcase pack and `.loc`. `SHOWCASE.GENERICCAR` 0x50DA30 `GenericCar.Car`,
+/// `OWNEDCAR` 0x50DA80 `OwnedCars.Car`, `USEDCAR` 0x50DAD0 `UsedCar.Car`, `DEALERCAR` 0x50DB20
+/// `DealerCar.Car`, `MERGEDCAR` 0x50DB70 `zMergedList.Car`; `CARCOMPARE.GENERICCAR` 0x50DBC0,
+/// `OWNEDCAR` 0x50DC00, `USEDCAR` 0x50DC40, `DEALERCAR` 0x50DC80, `MERGEDCAR` 0x50DCC0 the same
+/// five accessors without the 0x508B70 call. The shipped layouts use only `SHOWCASE.DEALERCAR` and
+/// `CARCOMPARE.MERGEDCAR`; the layout of a mod (a garage with a showcase button) can use the others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CompareLeft {
+    #[default]
+    Merged,
+    Dealer,
+    Owned,
+    Used,
+    Generic,
+}
+
+impl CompareLeft {
+    /// The accessor a callback name sets, if it is one of the ten.
+    pub(crate) fn of_callback(name: &str) -> Option<Self> {
+        let (family, which) = name.split_once('.')?;
+        if !matches!(family, "SHOWCASE" | "CARCOMPARE") {
+            return None;
+        }
+        match which {
+            "MERGEDCAR" => Some(Self::Merged),
+            "DEALERCAR" => Some(Self::Dealer),
+            "OWNEDCAR" => Some(Self::Owned),
+            "USEDCAR" => Some(Self::Used),
+            "GENERICCAR" => Some(Self::Generic),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn accessor(self) -> &'static str {
+        match self {
+            Self::Merged => "zMergedList.Car",
+            Self::Dealer => "DealerCar.Car",
+            Self::Owned => "OwnedCars.Car",
+            Self::Used => "UsedCar.Car",
+            Self::Generic => "GenericCar.Car",
+        }
+    }
+}
+
 pub(crate) fn after_race_screens(a: &AfterRace) -> (Vec<&'static str>, &'static str, Option<&'static str>) {
     const E: &str = FE_ENTRY;
     if a.replay {
@@ -1245,7 +1296,7 @@ fn after_race_single(a: &AfterRace) -> (Vec<&'static str>, &'static str) {
 
 #[cfg(test)]
 mod after_race_tests {
-    use super::{AfterRace, after_race_screens};
+    use super::{AfterRace, CompareLeft, after_race_screens};
 
     /// the one-layer arms: history under the screen, no second layer
     fn run(a: AfterRace) -> (Vec<&'static str>, &'static str) {
@@ -1285,6 +1336,27 @@ mod after_race_tests {
         assert_eq!(net(4, false), (vec!["gamesetup"], "joingame"));
         // a pause-menu quit of a network race is caught first (0x4D3EF1)
         assert_eq!(run(AfterRace { game_type: 3, aborted: true, net: Some((1, true)), ..Default::default() }), (vec![], "gamesetup"));
+    }
+
+    /// The ten `SHOWCASE.*` / `CARCOMPARE.*` callbacks (registered 0x50C2AC...0x50C49B) each set
+    /// `[0x699FE0]` to their own accessor through 0x50E6A0; anything else sets nothing.
+    #[test]
+    fn showcase_callbacks_pick_their_accessor() {
+        for family in ["SHOWCASE", "CARCOMPARE"] {
+            for (which, acc) in [
+                ("MERGEDCAR", "zMergedList.Car"),
+                ("DEALERCAR", "DealerCar.Car"),
+                ("OWNEDCAR", "OwnedCars.Car"),
+                ("USEDCAR", "UsedCar.Car"),
+                ("GENERICCAR", "GenericCar.Car"),
+            ] {
+                let got = CompareLeft::of_callback(&format!("{family}.{which}")).expect("a registered callback");
+                assert_eq!(got.accessor(), acc);
+            }
+        }
+        assert_eq!(CompareLeft::of_callback("SHOWCASE.NOPE"), None);
+        assert_eq!(CompareLeft::of_callback("SELLCAR"), None);
+        assert_eq!(CompareLeft::default(), CompareLeft::Merged);
     }
 
     /// Test drives (0x4D4347…0x4D4736, 0x4D487E, 0x4D4A5A) and the career's three gates

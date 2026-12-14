@@ -84,7 +84,7 @@ pub struct PartsShop {
 }
 
 /// The alpha a basketed spare's row text is drawn with, `0x4D87E0(0x40)` (0x515B6A).
-pub const BASKETED_FADE: u8 = 0x40;
+pub use nfs_game::layout::BASKETED_FADE;
 
 /// The garage car `OwnedCars.Car` is on.
 fn car_of(c: &CareerUi) -> Option<usize> {
@@ -208,15 +208,20 @@ impl PartsShop {
     }
 
     /// Whether row `row` of `Parts.AllParts` may stay current: `FePartsAllPartsAccessor`'s slot 11,
-    /// 0x515440, looks the part of a part row (kind 1 a table part, kind 2 a spare) up in
-    /// `Parts.ShoppingList` once it is current (0x515532...0x51554E: `[this+0x28]` -> `[+0x24]`,
-    /// each entry's first field against the part), and drops the current row again (slot 0x40,
-    /// 0x515565) when the basket already holds it. With no current part the screen's tick
-    /// 0x519410 turns BUY and SELL off, so a part goes into the basket once. A table part is one
-    /// object however often it is bought, so it is refused a second time too; each spare is its
-    /// own object, so a second copy of a part is still a different entry.
+    /// 0x515440, takes the row's kind from 0x5152E0 (0 a section header, 1 a table part, 2 a
+    /// spare) and only for a **spare** (0x5154D4 `cmp eax,2 / jne 0x515568`) looks it up in
+    /// `Parts.ShoppingList` (0x515532...0x51554E: `[this+0x28]` -> `[+0x24]`, each entry's first
+    /// field against the part), dropping the current row again (slot 0x40, 0x515565) when the
+    /// basket already holds it; with no current part the screen's tick 0x519410 turns SELL off.
+    /// A table part is never searched: the tick's BUY (0x519442...0x51945D) asks only for a
+    /// current part, and BUY 0x519550 adds through 0x5160E0 (no search) and deselects. So the
+    /// same table part can go into the basket twice, and PURCHASE 0x516350 then makes one spare
+    /// per entry (0x5183C0) and charges each.
     pub fn all_parts_selectable(&self, kinds: &[AllPartsRow], row: usize) -> bool {
-        Self::all_parts_pick(kinds, row).is_none_or(|item| !self.basket.contains(&item))
+        match Self::all_parts_pick(kinds, row) {
+            Some(item @ ShopItem::Sell(_)) => !self.basket.contains(&item),
+            _ => true,
+        }
     }
 
     /// Greys the inventory rows whose spare is already in the basket: the row draw searches the
@@ -809,8 +814,9 @@ mod tests {
         let mut shop = PartsShop::default();
         assert!((0..kinds.len()).all(|r| shop.all_parts_selectable(&kinds, r)), "an empty basket refuses nothing");
         shop.basket = vec![ShopItem::Buy(7), ShopItem::Sell(0)];
-        assert!(!shop.all_parts_selectable(&kinds, 2), "the same table part is not bought twice");
-        assert!(!shop.all_parts_selectable(&kinds, 1), "nor through its heading");
+        assert!(shop.all_parts_selectable(&kinds, 2), "a table part is never searched: it can be bought twice (0x5154D4)");
+        assert!(shop.all_parts_selectable(&kinds, 1), "nor is it through its heading");
+        assert!(!shop.all_parts_selectable(&kinds, 5), "a spare's heading stands for the basketed spare under it");
         assert!(shop.all_parts_selectable(&kinds, 3));
         assert!(!shop.all_parts_selectable(&kinds, 6), "the same spare is not sold twice");
         assert!(shop.all_parts_selectable(&kinds, 7), "a second copy is its own spare");

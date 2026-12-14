@@ -16,6 +16,10 @@
 //! Re-pinned 2026-12-05 for `ReplaySetup::display` (section 5, the block's Display globals `0x657DB8…0x657DF0`): the
 //! `Debug` digests print `display: None` (a master-written `.rpl` has no slot fields, so no recorded globals); every
 //! written byte (`.prpl` round trip, the network file, its `.rpl`) is unchanged.
+//! Re-pinned 2026-12-14 for `ReplaySetup::{cabrio_down, passenger}` (section 6, the block's `.CABRIODOWN` / `.PASSENGER` of
+//! the player's slot): the `Debug` digests print `cabrio_down: None, passenger: None` (a master-written `.rpl` has no slot
+//! fields); with those two printed fields stripped every old digest came out again, and every written byte (`.prpl` round
+//! trip, the network file, its `.rpl`) is unchanged.
 use nfs_game::replay::{self, CarRecord, NetSeat, NetSetup, NetTraffic, ReplayFile, ReplaySetup};
 
 /// FNV-1a 64 — a stable digest with no dependency.
@@ -43,9 +47,9 @@ fn prefix_digest(d: &[u8]) -> u64 {
 const TRACKS: [&str; 3] = ["alps", "coastal", "monaco1"];
 
 /// `(parse, every prefix)` digests of the master-written `.prpl`s.
-const PRPL: [(u64, u64); 3] = [(0xcc95_f6ee_d585_4b49, 0x4738_fb7c_c41b_d7a5), (0x0b71_110f_a5a1_a8ff, 0x0db4_2409_3e7f_a1c2), (0x2d17_0ab6_23af_e96d, 0x7ef0_5960_570e_b095)];
+const PRPL: [(u64, u64); 3] = [(0x5997_a805_e6fb_bea8, 0x4aac_fd48_1e88_526f), (0xa626_824d_baf7_9402, 0x3319_ca90_e6a4_7815), (0xeebc_ba40_a085_206c, 0xeee6_590a_b54b_721f)];
 /// `parse_original_rpl` digest of the master-written `.rpl`s, and of the prefixes around the snapshot.
-const RPL: [(u64, u64); 3] = [(0x07a2_2e72_d33b_36c9, 0x959b_3cfa_69e4_05b2), (0x43a4_53da_9ed1_6121, 0xf44b_f8fc_22d3_1548), (0x5f5b_3d7d_bdef_c0bf, 0x3197_8653_4b74_fbef)];
+const RPL: [(u64, u64); 3] = [(0x2be0_e086_43a3_23ae, 0xd1bb_fb26_ebba_8ffe), (0x4b23_c013_c9f6_1aa6, 0x7d42_b833_e3a9_fc5e), (0x8005_82ab_d914_d4a8, 0x8bb0_ddab_6108_6c8f)];
 
 #[test]
 fn master_written_port_replays_parse_and_reserialise_to_the_same_bytes() {
@@ -146,7 +150,7 @@ fn net_file() -> ReplayFile {
 /// A network race's file with every optional section (`NetSetup` with seats / traffic / camera0 /
 /// own words / fe.txt, the launch block, the car records, the mission): the bytes master wrote and
 /// what the reader makes of every prefix.
-const NET: (u64, u64, u64, u64) = (0x4892_63f3_7273_cb45, 0x8e0f_c8df_1277_c7cf, 0x936e_708d_316a_5f17, 0x15ce_a47a_360c_b415);
+const NET: (u64, u64, u64, u64) = (0x4892_63f3_7273_cb45, 0x7c24_48da_184d_7869, 0x936e_708d_316a_5f17, 0x9664_21d7_d00c_1a8c);
 
 #[test]
 fn a_network_replay_reads_back_as_master_wrote_it() {
@@ -180,10 +184,10 @@ const SAV: (u64, u64, u64) = (0x059d_9c5f_e1a1_1c6b, 0xec29_9112_4d45_9b7e, 0x75
 
 #[test]
 fn a_master_written_save_converts_as_before() {
-    let Some(t) = nfs_assets::GamePaths::locate().ok().and_then(|p| nfs_game::career::CareerTables::load(&p).ok()) else {
-        eprintln!("skipping: no game data");
-        return;
-    };
+    // the conversion reads the data's career tables (`nfs5.car` / `.trn` / `.fac` / `.prt` and the strings), so the digests
+    // belong to a data set: the same on the retail data and the repack, unknown data fails (`need_data_set!`)
+    let (root, _) = nfs_devdata::need_data_set!();
+    let t = nfs_game::career::CareerTables::load(&nfs_assets::GamePaths { root }).expect("career tables");
     let d = data("8DRIVER.sav");
     let s = nfs_formats::sav::SaveFile::parse(&d).unwrap();
     let c = nfs_game::save::career_from_sav(&s, &t);

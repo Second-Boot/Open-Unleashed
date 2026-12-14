@@ -197,6 +197,44 @@ fn the_race_roof_line_rewrites_slot_41_and_clears_37() {
     assert_eq!(coupe.geometry.get(&41), Some(&u32::MAX));
 }
 
+/// `.PASSENGER` (id 0x24C, `carinfo+0x520`): the mission record's `+0x2A` (0x4EEF39…0x4EEF5A) is set on exactly
+/// `1m11`, `2m04`, `3m02`, `3m10`, and slot 19's race branch copies it to slot 59 (0x43AEC4…0x43AECC) — so each of
+/// those missions' cars draws its `Passenger` article (type 0x3B, variant 1) with the word, and no car draws one
+/// without it (no `[styleN]` names slot 59).
+#[test]
+fn a_passenger_mission_seats_the_passenger_article() {
+    let Ok(paths) = GamePaths::locate() else {
+        eprintln!("skipping: no game data");
+        return;
+    };
+    let data = paths.fe_data().join("Data");
+    let fac = nfs_formats::career::parse_missions(&std::fs::read(data.join("nfs5.fac")).unwrap()).unwrap();
+    let cars = nfs_formats::fedata::parse_car_catalog(&std::fs::read(GamePaths::find_file(&data, "nfs5.car").unwrap()).unwrap()).unwrap();
+    let mut with: Vec<&str> = fac.iter().filter(|m| m.passenger != 0).map(|m| m.code.as_str()).collect();
+    with.sort_unstable();
+    assert_eq!(with, ["1m11", "2m04", "3m02", "3m10"]);
+    for m in fac.iter().filter(|m| m.passenger != 0) {
+        let rec = cars.iter().find(|c| c.id == m.car_id as u16).expect("mission car");
+        let mut car = nfs_assets::car::CarAssets::load(&paths, &rec.model).unwrap().with_style(rec.variant).with_cabrio(rec.cabrio);
+        let passenger = car
+            .crp
+            .articles(&car.crp_data)
+            .unwrap()
+            .iter()
+            .filter_map(|a| car.crp.article_geometry(&car.crp_data, a).ok())
+            .find(|g| g.name == "Passenger")
+            .and_then(|g| g.base.map(|b| (b.tag[0], b.tag[1])));
+        assert_eq!(passenger, Some((0x3B, 1)), "{}: {} has a Passenger article at slot 59 variant 1", m.code, rec.model);
+        for (word, drawn) in [(0u32, false), (u32::from(m.passenger), true)] {
+            car.driver.passenger = word;
+            let style = nfs_game::world::CarModel::model_style(&car, false, Some(0), None);
+            assert_eq!(style.article_enabled(0x3B, 1), drawn, "{} with .PASSENGER {word}", m.code);
+            // the front end's branch (0x43B003) jumps past the write
+            assert!(!nfs_game::world::CarModel::model_style(&car, false, None, None).article_enabled(0x3B, 1));
+        }
+    }
+}
+
 /// Slot 19's tail (0x43B0B7): a part's `{group, slot, value}` swap replaces the style's slot —
 /// group 0 a geometry slot, group 1 a texture one — and a negative value leaves it.
 #[test]
@@ -214,10 +252,8 @@ fn the_part_overlay_replaces_style_slots() {
 /// `MoveSpoiler` **16**, the pop-up `HeadLight` **17** (`car-model.md`).
 #[test]
 fn the_rotation_channels_bind_the_parts_the_notes_name() {
-    let Ok(paths) = GamePaths::locate() else {
-        eprintln!("skipping: no game data");
-        return;
-    };
+    let (root, set) = nfs_devdata::need_data_set!();
+    let paths = GamePaths { root };
     // the three cars with `headlightextent` are exactly the three with a channel-17 article,
     // and the four with `movespoilerextent` exactly those with a channel-16 one
     let mut with17: Vec<&str> = Vec::new();
@@ -249,7 +285,8 @@ fn the_rotation_channels_bind_the_parts_the_notes_name() {
             with17.push(model);
         }
     }
-    assert_eq!(with17, vec!["914", "928", "944"], "the pop-up headlight cars");
+    // the retail data ships no 928 model (its catalogue entry has no `.crp`; the repack's bonus car adds it)
+    assert_eq!(with17, set.pick(nfs_devdata::per_set!(retail: vec!["914", "944"], repack: vec!["914", "928", "944"])), "the pop-up headlight cars");
     assert_eq!(with16, vec!["996", "boxster"], "the moving-spoiler cars in this set");
 }
 

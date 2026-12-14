@@ -332,11 +332,14 @@ pub(super) const GEAR_GESTURES: [&[u32]; 10] = [
     &[9, 13, 15, 13, 9],
 ];
 
-/// The handbrake's, three frames each (`0x5CD2BC` pulling, `0x5CD334` letting go, 12 bytes apart,
-/// 0x438EB0…0x438F85): to the lever at 16…18 and the held frame 19.
-pub(super) const HANDBRAKE_ON: [[u32; 3]; 10] =
+/// The **horn's**, three frames each (`0x5CD2BC` pressing, `0x5CD334` letting go, 12 bytes apart,
+/// 0x438EB0…0x438F85): the right hand to the wheel's hub at 16…18 and the held frame 19. What drives
+/// them is `car+0xD86` (0x438E3A), the **horn** button (bit 1 of `[0x5E9664]`, `physics.md` §8); the
+/// handbrake `car+0xD85` never reaches the driver (ISS30, `REFERENCE-2026-12-13-ISS30.md`). Until
+/// then these were named for the handbrake and the port fed them `car+0xD85`: Space sent the hand to the hub.
+pub(super) const HORN_ON: [[u32; 3]; 10] =
     [[0, 16, 19], [1, 16, 19], [2, 16, 19], [3, 16, 19], [4, 16, 19], [5, 17, 19], [6, 17, 19], [7, 18, 19], [8, 18, 19], [9, 18, 19]];
-pub(super) const HANDBRAKE_OFF: [[u32; 3]; 10] =
+pub(super) const HORN_OFF: [[u32; 3]; 10] =
     [[19, 16, 0], [19, 16, 1], [19, 16, 2], [19, 16, 3], [19, 16, 4], [19, 17, 5], [19, 17, 6], [19, 18, 7], [19, 18, 8], [19, 18, 9]];
 
 /// The body's turn to look back, by the body frame 0…4 (`0x5CD568` into reverse, `0x5CD590` out
@@ -357,8 +360,8 @@ pub struct DriverInputs {
     pub shift_timer: u32,
     /// `car+0xB50 == 0` and neither pause flag (`[0x606A90]`, `[0x606A98]`) set (0x438CA0…0x438CC2)
     pub racing: bool,
-    /// `car+0xD86`
-    pub handbrake: bool,
+    /// `car+0xD86`: the **horn** button (bit 1 of the packet), not the handbrake (`car+0xD85`)
+    pub horn: bool,
     /// `car+0xD82 == 0`
     pub reverse: bool,
     /// `car+0xE04` / `+0xE08`, the filtered longitudinal and lateral accelerations
@@ -370,8 +373,8 @@ pub struct DriverInputs {
 struct DriverAnim {
     clock_ms: u64,
     players: [KeyPlayer; ANIMS],
-    /// `R3DCar+0x564` / `+0x566`: the handbrake and reverse states the gestures were last started for
-    handbrake: bool,
+    /// `R3DCar+0x564` / `+0x566`: the horn and reverse states the gestures were last started for
+    horn: bool,
     reverse: bool,
 }
 
@@ -1590,6 +1593,9 @@ impl CarModel {
             Some(v) => {
                 style.apply_race_roof(v);
                 style.geometry.insert(42, 0); // 0x43AEB2
+                // slot 59 = `.PASSENGER` `carinfo+0x520` (0x43AEC4…0x43AECC, before the traffic test):
+                // the `Passenger` article (type 0x3B, variant 1) rides along when it is 1
+                style.geometry.insert(59, car.driver.passenger);
                 style.apply_driver_detail(car.driver.driver, car.driver.no_driver, car.driver.factory_driver);
             }
             // slot 19's front-end branch, 0x43B003: slot 41 and slot 6 to 0
@@ -2024,7 +2030,7 @@ impl CarModel {
         };
         self.set_anim(r, 5, f);
         // a gesture already running is copied into the arm's record (0x438C7A → 0x439035);
-        // otherwise the gear change may start one (0x438C92…0x438E18), then the handbrake
+        // otherwise the gear change may start one (0x438C92…0x438E18), then the horn's (`car+0xD86`)
         // (0x438E3A…0x438FEA), and on the frame one starts the arm is not written (0x438FF4)
         let arm = self.driver.players[4];
         if arm.active() {
@@ -2034,14 +2040,14 @@ impl CarModel {
                 let ms = (d.shift_timer as i64 * 2000 / 32) as u64;
                 self.driver.players[4].start(GEAR_GESTURES[index(f)], now, ms);
             }
-            if !self.driver.players[4].active() && d.handbrake != self.driver.handbrake {
-                self.driver.handbrake = d.handbrake;
+            if !self.driver.players[4].active() && d.horn != self.driver.horn {
+                self.driver.horn = d.horn;
                 let i = index(f);
-                let t: &'static [u32] = if d.handbrake { &HANDBRAKE_ON[i] } else { &HANDBRAKE_OFF[i] };
+                let t: &'static [u32] = if d.horn { &HORN_ON[i] } else { &HORN_OFF[i] };
                 self.driver.players[4].start(t, now, 125);
             }
             if !self.driver.players[4].active() {
-                self.set_anim(r, 4, if self.driver.handbrake { 19.0 } else { f });
+                self.set_anim(r, 4, if self.driver.horn { 19.0 } else { f });
             }
         }
         // the body: 2 − 0.1·car+0xE08, the lateral acceleration's dead band 0.1 (0x439091…0x4390D5)
@@ -2789,7 +2795,31 @@ mod driver_tests {
         assert_eq!(p.frame, GEAR_GESTURES[0][9]);
     }
 
-    /// Every gesture starts and ends on its steering frame, and the handbrake and reverse tables
+    /// ISS30: the hand's 16…19 gesture (0x438E3A…0x438FEA) is the **horn's**: the driver half reads
+    /// `car+0xD86`, the horn button, never the handbrake `car+0xD85` (the live original, gdb: Space
+    /// leaves `R3DCar+0x564` 0 and the arm at its steering frame; H sets both and plays `[4, 16, 19]`
+    /// over 125 ms, then holds 19). Pressing steps through 16 to the held frame and stops on it.
+    #[test]
+    fn the_horn_gesture_ends_on_the_held_hub_frame() {
+        let mut p = KeyPlayer::default();
+        p.start(&HORN_ON[4], 1000, 125);
+        p.step(1000);
+        assert_eq!((p.frame, p.next), (4, 4));
+        p.step(1062);
+        assert_eq!((p.frame, p.next), (4, 16));
+        p.step(1100);
+        assert_eq!((p.frame, p.next), (16, 19));
+        p.step(1125);
+        assert!(!p.active());
+        // (the keys stay as the last running frame left them; the arm then holds 19.0, 0x439016)
+        assert_eq!((p.frame, p.next), (16, 19));
+        // letting go goes back to the steering frame
+        p.start(&HORN_OFF[4], 2000, 125);
+        p.step(2100);
+        assert_eq!((p.frame, p.next), (16, 4));
+    }
+
+    /// Every gesture starts and ends on its steering frame, and the horn and reverse tables
     /// meet in the held frame (19 / 7) — the tables as the image has them.
     #[test]
     fn gesture_tables_round_trip() {
@@ -2797,10 +2827,10 @@ mod driver_tests {
             assert_eq!((g[0], *g.last().unwrap()), (i as u32, i as u32));
         }
         for i in 0..10 {
-            assert_eq!(HANDBRAKE_ON[i][0], i as u32);
-            assert_eq!(HANDBRAKE_ON[i][2], 19);
-            assert_eq!(HANDBRAKE_OFF[i][0], 19);
-            assert_eq!(HANDBRAKE_OFF[i][2], i as u32);
+            assert_eq!(HORN_ON[i][0], i as u32);
+            assert_eq!(HORN_ON[i][2], 19);
+            assert_eq!(HORN_OFF[i][0], 19);
+            assert_eq!(HORN_OFF[i][2], i as u32);
         }
         for i in 0..5 {
             assert_eq!(*REVERSE_ON[i].last().unwrap(), 7);

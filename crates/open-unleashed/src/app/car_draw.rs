@@ -300,13 +300,20 @@ impl App {
         let night = self.lamp_bits & lamp_bit::HEADLIGHTS != 0;
         let tiny = self.cheat_bits & CHEAT_TINY != 0;
         // slot 9's driver: `[0x6197C4]` is `CARDETAIL`, the `Graphics.CarDetail` choice (0x44EF80), `detail` above
+        // the opponents' `car+0xD86`: a network seat's own horn (the block's bit 1, `SeatArm::horn`), 0 for the AI arm (0x499279)
+        let local_horn = self.live_horn();
+        let seat_horns: Vec<bool> = match self.net.session.as_ref() {
+            Some(n) => (0..self.road.opponents.len()).map(|k| n.seat_arm(k).horn(local_horn)).collect(),
+            None => Vec::new(),
+        };
         let driver = self.vehicle.as_ref().map(|v| nfs_game::world::DriverInputs {
             detail,
             // channels 1 and 2's `.y`: each front wheel's `+0xB4` over 216, negated when mirrored
             wheel_turns: (v.wheels[0].steer + v.wheels[1].steer) / STEER_UNITS * if self.mirror { -1.0 } else { 1.0 },
             shift_timer: v.shift_timer,
             racing: v.race_state == RaceState::Racing && !self.paused,
-            handbrake: v.handbrake,
+            // `car+0xD86` is the horn button (0x438E3A), the one the horn sound reads; the handbrake is `car+0xD85`
+            horn: local_horn,
             reverse: v.gear == 0,
             long_acc: v.long_filtered,
             lat_acc: v.lateral_filtered,
@@ -326,7 +333,7 @@ impl App {
             // angle `car+0xAC8` / `+0xACC` instead of the wheels' own
             let replaying = self.replay.stream.as_ref().is_some_and(|r| matches!(r.mode, nfs_game::replay::Mode::Playing | nfs_game::replay::Mode::Exhausted));
             let wheel_steer = |v: &nfs_physics::vehicle::Vehicle| if replaying { v.steer_smoothed } else { [v.wheels[0].steer, v.wheels[1].steer] };
-            for o in &self.road.opponents {
+            for (oi, o) in self.road.opponents.iter().enumerate() {
                 let Some(m) = self.road.opponent_models.get_mut(o.model) else { continue };
                 let v = &o.vehicle;
                 m.update_animation(r, anim_ms, v.speed(), o.lamp_bits & lamp_bit::HEADLIGHTS != 0, o.tiny, v.gear == 0);
@@ -338,7 +345,7 @@ impl App {
                         wheel_turns: (v.wheels[0].steer + v.wheels[1].steer) / STEER_UNITS * k,
                         shift_timer: v.shift_timer,
                         racing: v.race_state == RaceState::Racing && !self.paused,
-                        handbrake: v.handbrake,
+                        horn: seat_horns.get(oi).copied().unwrap_or(false),
                         reverse: v.gear == 0,
                         long_acc: v.long_filtered,
                         lat_acc: v.lateral_filtered,

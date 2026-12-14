@@ -97,8 +97,8 @@ use movie::movie_advance_frames;
 /// ```
 ///
 /// 0x4B73F0 maps the registry value `Language` (HKLM, REG_SZ; written as `"English"` when it is
-/// missing, 0x4B7434…0x4B7474) by exact, case-sensitive compare: `English` 0, `German` 1,
-/// `French` 2, `Spanish` 3, `Italian` 4, `Swedish` 5, `PortBrzl` 6, anything else 0
+/// missing, 0x4B7434…0x4B7474) by exact, case-sensitive compare: `English` 0, `French` 1,
+/// `German` 2, `Italian` 3, `Spanish` 4, `Swedish` 5, `PortBrzl` 6, anything else 0
 /// (0x4B74DD…0x4B76E6). The port has no Windows registry; it reads the value from the install's
 /// registry exports (`GamePaths::language`, `game_info/regs/*.reg`), with the original's default.
 /// The same index is what the original copies into the `LANGUAGE` option (id 0x32, `[0x657C84]`,
@@ -820,6 +820,10 @@ pub struct ListBoxWidget {
     pub index: usize,
     pub accessor: Option<String>,
 }
+
+/// The fade `Parts.AllParts` draws a spare already in the basket with: its text in `0x4D87E0(0x40)`
+/// and no bar, even under the pointer (0x515916...0x51594A sets the flag, 0x515ABE -> 0x515B6A).
+pub const BASKETED_FADE: u8 = 0x40;
 
 /// One piece of a column-laid-out list row: a string whose x comes from **another widget of the
 /// same screen**, found by name, plus the accessor's own offset from it. `Track.Records` draws its
