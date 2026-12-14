@@ -302,7 +302,8 @@ impl App {
                 // own lists are `parts_shop`'s (§4.160).
                 match base {
                     "Parts.AllParts" => {
-                        let (rows, _) = parts_shop::PartsShop::all_parts_rows(c, &self.fe.strings, self.fe.parts_open)?;
+                        let (mut rows, kinds) = parts_shop::PartsShop::all_parts_rows(c, &self.fe.strings, self.fe.parts_open)?;
+                        self.fe.shop.grey_basketed(&mut rows, &kinds);
                         return Some((rows, None));
                     }
                     "Parts.ShoppingList" => return Some((self.fe.shop.basket_rows(c, &self.fe.strings).0, self.fe.shop.basket_sel)),

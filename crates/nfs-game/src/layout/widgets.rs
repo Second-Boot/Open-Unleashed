@@ -2539,7 +2539,10 @@ impl LayoutScreen {
                 break;
             }
             acc += row.height();
-            let (bar, fg) = match (hover_row == Some(n), *current == Some(n)) {
+            // a spare already in the basket comes greyed (its cells faded, `grey_basketed`), and
+            // 0x515ABE then skips its bar even under the pointer (0x515B6A)
+            let greyed = parts_glass && matches!(row, ListRow::Columns(cells) if cells.iter().any(|c| c.fade != 0xFF));
+            let (bar, fg) = match (hover_row == Some(n) && !greyed, *current == Some(n)) {
                 (true, _) if hov_c.is_some() => (hov_c, [1.0, 1.0, 1.0, 1.0]),
                 (_, true) => (Some(sel_c), [1.0, 1.0, 1.0, 1.0]),
                 _ => (None, tint(text_c)),

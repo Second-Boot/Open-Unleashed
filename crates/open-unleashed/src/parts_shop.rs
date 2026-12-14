@@ -83,6 +83,9 @@ pub struct PartsShop {
     pub install_sel: Option<usize>,
 }
 
+/// The alpha a basketed spare's row text is drawn with, `0x4D87E0(0x40)` (0x515B6A).
+pub const BASKETED_FADE: u8 = 0x40;
+
 /// The garage car `OwnedCars.Car` is on.
 fn car_of(c: &CareerUi) -> Option<usize> {
     (!c.career.garage.is_empty()).then(|| crate::app::garage_sel(c))
@@ -202,6 +205,34 @@ impl PartsShop {
             AllPartsRow::Buy(id) => Some(Some(ShopItem::Buy(*id))),
             AllPartsRow::Sell(i) => Some(Some(ShopItem::Sell(*i))),
         })?
+    }
+
+    /// Whether row `row` of `Parts.AllParts` may stay current: `FePartsAllPartsAccessor`'s slot 11,
+    /// 0x515440, looks the part of a part row (kind 1 a table part, kind 2 a spare) up in
+    /// `Parts.ShoppingList` once it is current (0x515532...0x51554E: `[this+0x28]` -> `[+0x24]`,
+    /// each entry's first field against the part), and drops the current row again (slot 0x40,
+    /// 0x515565) when the basket already holds it. With no current part the screen's tick
+    /// 0x519410 turns BUY and SELL off, so a part goes into the basket once. A table part is one
+    /// object however often it is bought, so it is refused a second time too; each spare is its
+    /// own object, so a second copy of a part is still a different entry.
+    pub fn all_parts_selectable(&self, kinds: &[AllPartsRow], row: usize) -> bool {
+        Self::all_parts_pick(kinds, row).is_none_or(|item| !self.basket.contains(&item))
+    }
+
+    /// Greys the inventory rows whose spare is already in the basket: the row draw searches the
+    /// basket the same way for a kind 2 row (0x515916...0x51594A) and, when it finds the spare,
+    /// skips the row's bar and draws its text in `0x4D87E0(0x40)` (0x515ABE -> 0x515B6A). A
+    /// table part's row (kind 1) is not searched and never greys.
+    pub fn grey_basketed(&self, rows: &mut [ListRow], kinds: &[AllPartsRow]) {
+        for (row, kind) in rows.iter_mut().zip(kinds) {
+            if let (ListRow::Columns(cells), AllPartsRow::Sell(i)) = (row, kind)
+                && self.basket.contains(&ShopItem::Sell(*i))
+            {
+                for cell in cells {
+                    cell.fade = BASKETED_FADE;
+                }
+            }
+        }
     }
 
     /// `Parts.ShoppingList` — each entry's part with its value at `ID_PRICEPOS` itself: a buy
@@ -740,6 +771,39 @@ mod tests {
         shop.repair.clear();
         assert!(shop.click(Some(&ui), &strings, "Parts.OwnedDamageRepairList", basketed_row));
         assert_eq!(shop.owned_sel, Some(basketed_row), "freed from the basket, selectable again");
+    }
+
+    /// 0x515532...0x515565: a part already in the basket does not stay current, whichever section
+    /// it is in; a second copy of a spare is another entry.
+    #[test]
+    fn a_part_in_the_basket_is_not_picked_again() {
+        let kinds = [AllPartsRow::Header, AllPartsRow::Heading, AllPartsRow::Buy(7), AllPartsRow::Buy(8), AllPartsRow::Header, AllPartsRow::Heading, AllPartsRow::Sell(0), AllPartsRow::Sell(1)];
+        let mut shop = PartsShop::default();
+        assert!((0..kinds.len()).all(|r| shop.all_parts_selectable(&kinds, r)), "an empty basket refuses nothing");
+        shop.basket = vec![ShopItem::Buy(7), ShopItem::Sell(0)];
+        assert!(!shop.all_parts_selectable(&kinds, 2), "the same table part is not bought twice");
+        assert!(!shop.all_parts_selectable(&kinds, 1), "nor through its heading");
+        assert!(shop.all_parts_selectable(&kinds, 3));
+        assert!(!shop.all_parts_selectable(&kinds, 6), "the same spare is not sold twice");
+        assert!(shop.all_parts_selectable(&kinds, 7), "a second copy is its own spare");
+        assert!(shop.all_parts_selectable(&kinds, 0) && shop.all_parts_selectable(&kinds, 4), "headers are the click's own business");
+    }
+
+    /// 0x515916...0x51594A / 0x515B6A: only a basketed spare's row greys, a table part's never.
+    #[test]
+    fn a_basketed_spare_is_drawn_grey() {
+        let row = |t: &str| ListRow::Columns(vec![ListCell { align: None, fade: 0xFF, anchor: String::new(), dx: 3.0, text: t.into() }]);
+        let kinds = [AllPartsRow::Header, AllPartsRow::Buy(7), AllPartsRow::Header, AllPartsRow::Sell(0), AllPartsRow::Sell(1)];
+        let mut rows = vec![ListRow::Header("A".into(), true), row("buy"), ListRow::Header("B".into(), true), row("spare0"), row("spare1")];
+        let shop = PartsShop { basket: vec![ShopItem::Buy(7), ShopItem::Sell(0)], ..PartsShop::default() };
+        shop.grey_basketed(&mut rows, &kinds);
+        let fade = |r: &ListRow| match r {
+            ListRow::Columns(c) => c[0].fade,
+            _ => 0,
+        };
+        assert_eq!(fade(&rows[1]), 0xFF);
+        assert_eq!(fade(&rows[3]), BASKETED_FADE);
+        assert_eq!(fade(&rows[4]), 0xFF);
     }
 
     /// 0x515CC0 / 0x515D60 (`Parts.AllParts`) and 0x516B50 / 0x516BA0 (`Parts.InstallList`) read
