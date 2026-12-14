@@ -1097,6 +1097,7 @@ impl App {
                 // 0x515532...0x515565: a part already in the basket is dropped again at once
                 let in_basket = self.career.as_ref().and_then(|c| parts_shop::PartsShop::all_parts_rows(c, &self.fe.strings, self.fe.parts_open)).is_some_and(|(_, kinds)| !self.fe.shop.all_parts_selectable(&kinds, r));
                 self.fe.parts_sel = (!in_basket).then_some(r);
+                self.bind_lists();
                 self.bind_parts_buttons();
                 return;
             }

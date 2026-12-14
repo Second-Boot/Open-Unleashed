@@ -146,6 +146,15 @@ impl LayoutScreen {
         }
     }
 
+    /// Where `Parts.AllParts`'s second section starts, so the row draw can tell a part to buy
+    /// from a spare whatever the scroll position is.
+    pub fn set_list_split(&mut self, index: usize, split: Option<usize>) {
+        match split {
+            Some(s) => self.list_splits.insert(index, s),
+            None => self.list_splits.remove(&index),
+        };
+    }
+
     /// A colour box's current colour — `FEColourAccessor`'s `[+0x2C]`, which the closed box reads
     /// through its slot 29 0x4C4BF0 → 0x4B94C0 and paints as a swatch (§4.171.4). `None` clears it.
     pub fn set_swatch(&mut self, index: usize, colour: Option<[u8; 4]>) {
