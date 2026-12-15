@@ -273,6 +273,11 @@ pub struct DrawItem {
     /// `Headlights::LayerUVLight` (0x453CA0, class code 0x8004): the `HEAD` decal of
     /// `Render/common.fsh` projected from the same headlight frame (`RE/notes/lighting.md` §5.2).
     pub uv_lit: bool,
+    /// With `uv_lit`: the piece passed 0x453CA0's gate `[0x61C16C]` — `LayerVertexLight` lit at least one of
+    /// its vertices this frame (0x453294 / 0x453406) — so the decal covers the whole item, as the original's
+    /// does. `false` with `uv_lit`: no gate was worked out for the item (no vertices kept), the decal goes
+    /// where the per-vertex weight is positive (the older APPROXIMATION, `lighting.md` §5.2).
+    pub uv_piece: bool,
     /// The car shadow projector's `(u, v)` planes over world positions — `R3DShadowMapTextureLayer`
     /// (0x446130), for an item whose material carries layer class 0x8102 while its car stands near a
     /// kind-4 `ef` part (`RE/notes/crp-geometry.md` §8).
@@ -450,7 +455,7 @@ pub const CSM_SKID: u16 = 64;
 impl Default for DrawItem {
     /// The plain opaque item `new` starts from (mesh and material 0, the identity transform).
     fn default() -> Self {
-        Self { mesh: MeshId::default(), material: MaterialId::default(), transform: Mat4::IDENTITY, light: [1.0; 3], alpha: 1.0, uv_offset: [0.0; 2], layer_light: None, headlit: false, uv_lit: false, shadow: None, early: false, depth_bias: 0, alpha_test: false, alpha_ref: 10, sky: None, main_view_only: false, sky_pass: false, fog_w: 0.0, fakesort_near: false, overlay: false, mirrored: false, csm: 0, soft: 0.0, hdr_boost: 1.0, water: false, particle: 0, wet: 0.0, shadow_only: false, motion_id: 0, cover: 0.0, near_env: false }
+        Self { mesh: MeshId::default(), material: MaterialId::default(), transform: Mat4::IDENTITY, light: [1.0; 3], alpha: 1.0, uv_offset: [0.0; 2], layer_light: None, headlit: false, uv_lit: false, uv_piece: false, shadow: None, early: false, depth_bias: 0, alpha_test: false, alpha_ref: 10, sky: None, main_view_only: false, sky_pass: false, fog_w: 0.0, fakesort_near: false, overlay: false, mirrored: false, csm: 0, soft: 0.0, hdr_boost: 1.0, water: false, particle: 0, wet: 0.0, shadow_only: false, motion_id: 0, cover: 0.0, near_env: false }
     }
 }
 

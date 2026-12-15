@@ -321,9 +321,10 @@ fn headlit(world: vec3<f32>, c: vec4<f32>) -> vec4<f32> {
 // handed to the pass at 0x453D4D.
 //
 // The layer refuses to run unless `byte[0x61C16C]` says the vertex-light layer lit something
-// (0x453CCB), so a piece entirely outside the beam takes no decal at all; here the gate is the
-// same 0x452910 weight but **per vertex**, not per piece, which is the one place the footprint
-// can differ from the original's.
+// (0x453CCB), so a piece entirely outside the beam takes no decal at all, and a piece with one lit
+// vertex takes it all over. The gate is worked out per item on the CPU from the piece's own vertices
+// (`World::gate_decals`) and comes in as `shadow_on.y` = 2; an item without kept vertices falls back
+// to the 0x452910 weight per vertex (`shadow_on.y` = 1, the older APPROXIMATION).
 //
 // The pass's combine is read (`RE/notes/thrash.md` §6c): its `Rs` block, the `Opaque` method's
 // data block under the second pass's key 0x52730003, is `{0, 2, −1, 1, 0}` — blending on, and state 0x38 = −1, which 0x540550 turns
@@ -397,6 +398,18 @@ fn uvlight(uvw: vec3<f32>) -> vec3<f32> {
 // the maths below reads the same values as it did from the per-draw dynamic-offset uniform.
 @group(1) @binding(0) var<storage, read> objects: array<Object>;
 var<private> object: Object;
+// The fragment lies on a back face of a material whose specular / sky-map passes cull back faces (`env_mix.y` bit 2,
+// `gpu/fill.rs` `EnvSlot::layer_cull`): the `Rs` block of those passes, `{1, 2, 0, 1, 0, −1}` (keys 0x52730004 / 0x52730006),
+// sets cull 1 (the view's own) whatever the first pass culls, and the projector pass after them keeps it
+// (`RE/notes/lighting.md` §3.1) — so on a two-sided material seen from behind (a windscreen from the cockpit) only the first
+// pass draws. Set by `face` at the fragment entries.
+var<private> layer_back: bool = false;
+
+// `layer_back` from the rasteriser's facing: bit 4 of `env_mix.y` says the item's winding is flipped (a mirrored scene or item)
+fn face(front: bool) {
+    let bits = u32(object.env_mix.y);
+    layer_back = (bits & 2u) != 0u && front == ((bits & 4u) != 0u);
+}
 // ENHANCEMENT ENH-TEMPORAL: the reprojection matrices (this frame's UN-jittered clip -> the previous frame's clip) of the
 // temporal pass: 0 the static world's, 1 the sky's (the camera's rotation alone), then one per item that moved of its own.
 // Only the `_t` fragment entry points read it; the temporal pipeline layout is the one that has the binding.
@@ -522,7 +535,7 @@ fn vs_main(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
     // env_mix.zw carries a per-object uv offset (the sky layers scroll with it)
     out.uv = in.uv + object.env_mix.zw;
     out.color = in.color;
-    if object.env_mix.y > 0.5 {
+    if (u32(object.env_mix.y) & 1u) != 0u {
         if globals.headlight_on.x > 0.5 {
             out.color = headlit(world.xyz, in.color);
         }
@@ -1290,8 +1303,9 @@ fn shade_tested(in: VsOut) -> vec4<f32> {
 }
 
 @fragment
-fn fs_opaque(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_opaque(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     object = objects[in.obj];
+    face(front);
     e9r_opaque();
     let c = shade_tested(in);
     return held(vec4<f32>(fogged(in, c).rgb, 1.0));
@@ -1302,8 +1316,9 @@ fn fs_opaque(in: VsOut) -> @location(0) vec4<f32> {
 // where the original has it, but the edge is a sharpened coverage ramp (one pixel wide, by the
 // alpha's screen-space slope) instead of a discard, so the cut-out edge is antialiased.
 @fragment
-fn fs_opaque_a2c(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_opaque_a2c(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     object = objects[in.obj];
+    face(front);
     e9r_cutout();
     // (FOREST-E9PERF: no early discard here: a `discard` in this entry, which has none, cost more than it saved — measured 0.3-0.4 ms
     // slower in the open and under the canopy alike; the GPU's early depth test is worth more than the cut-out texels' shading)
@@ -1322,16 +1337,18 @@ fn fs_opaque_a2c(in: VsOut) -> @location(0) vec4<f32> {
 // full coverage everywhere, `fs_opaque` would never discard: the same colour without either, so the GPU keeps its hidden-surface
 // removal (a coverage output or a `discard` turns it off for the draw, and every covered layer of the scene was shaded).
 @fragment
-fn fs_opaque_solid(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_opaque_solid(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     object = objects[in.obj];
+    face(front);
     e9r_opaque();
     let c = shade(in, false);
     return held(vec4<f32>(fogged(in, c).rgb, 1.0));
 }
 
 @fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     object = objects[in.obj];
+    face(front);
     e9r_cutout();
     let c = shade_tested(in);
     return held(soften(in, particle_fx(in, fogged(in, c))));
@@ -1404,8 +1421,9 @@ fn temporal_out(in: VsOut, col: vec4<f32>) -> FsOutT {
 }
 
 @fragment
-fn fs_opaque_t(in: VsOut) -> FsOutT {
+fn fs_opaque_t(in: VsOut, @builtin(front_facing) front: bool) -> FsOutT {
     object = objects[in.obj];
+    face(front);
     let c = shade_tested(in);
     var o: FsOutT;
     o.c = held(vec4<f32>(fogged(in, c).rgb, 1.0));
@@ -1418,16 +1436,18 @@ fn fs_opaque_t(in: VsOut) -> FsOutT {
 // `object.soft.w`: 0 = a blended item that is opaque-like (it writes depth: the pipeline replaces the vector and leaves
 // the masks alone), 1 = a translucent effect (reactive coverage), 2 = a sky layer (writes the vector, no mask)
 @fragment
-fn fs_main_t(in: VsOut) -> FsOutT {
+fn fs_main_t(in: VsOut, @builtin(front_facing) front: bool) -> FsOutT {
     object = objects[in.obj];
+    face(front);
     let c = shade_tested(in);
     return temporal_out(in, held(soften(in, particle_fx(in, fogged(in, c)))));
 }
 
 // ENHANCEMENT ENH-TEMPORAL: `fs_layers` on the temporal set (the blended pair 0 draws only; the layers' coverage is `col.a`)
 @fragment
-fn fs_layers_t(in: VsOut) -> FsOutT {
+fn fs_layers_t(in: VsOut, @builtin(front_facing) front: bool) -> FsOutT {
     object = objects[in.obj];
+    face(front);
     return temporal_out(in, held(layers_color(in)));
 }
 
@@ -1935,6 +1955,12 @@ const RAIN_SKID_SHEEN: f32 = 0.3;
 // `GREATER 10` drops that overlay.
 fn layers_color(in: VsOut) -> vec4<f32> {
     let c = shade(in, true);
+    // each of the original's passes is a draw of its own under the alpha test `GREATER 10` with depth writes on (`RE/notes/
+    // thrash.md` §6d.4): a pixel none of them passes is neither drawn nor written to depth. The layers add coverage only where
+    // they pass (the first pass's is 0 where it fails), so no coverage = no pass: the fragment leaves the depth alone
+    if object.shadow_on.w > 0.0 && c.a <= 0.0 {
+        discard;
+    }
     var fog = globals.fog;
     if object.sky_on.y > 0.5 {
         fog = globals.sky_fog;
@@ -1953,8 +1979,9 @@ fn layers_color(in: VsOut) -> vec4<f32> {
 }
 
 @fragment
-fn fs_layers(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_layers(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     object = objects[in.obj];
+    face(front);
     e9r_cutout();
     return held(layers_color(in));
 }
@@ -1965,7 +1992,8 @@ fn fs_layers(in: VsOut) -> @location(0) vec4<f32> {
 fn shade_coat(in: VsOut, layered: bool, n: vec3<f32>, tex: vec4<f32>, dwx: vec3<f32>, dwy: vec3<f32>, lit0: vec3<f32>, alpha0: f32) -> vec4<f32> {
     var lit = lit0;
     var alpha = alpha0;
-    if object.refl.x > REFL_PAINT - 0.5 && object.refl.x < REFL_GLASS + 0.5 && globals.refl.x > 0.0 && globals.ambient.z < 0.5 && (object.shadow_on.w <= 0.0 || alpha * BYTE >= object.shadow_on.w) {
+    // (not where the original's reflection passes are culled, `layer_back`)
+    if !layer_back && object.refl.x > REFL_PAINT - 0.5 && object.refl.x < REFL_GLASS + 0.5 && globals.refl.x > 0.0 && globals.ambient.z < 0.5 && (object.shadow_on.w <= 0.0 || alpha * BYTE >= object.shadow_on.w) {
         var v = normalize(globals.cam_pos.xyz - in.world);
         let nv = clamp(dot(n, v), COAT_MIN_NV, 1.0);
         let r = reflect(-v, n);
@@ -2347,7 +2375,7 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
     // strength
     var near_geo = vec4<f32>(0.0);
     //@endif
-    if object.env_mix.x > 0.0 && globals.ambient.z < 0.5 {
+    if object.env_mix.x > 0.0 && globals.ambient.z < 0.5 && !layer_back {
         // `R3DSpecularTextureLayer` 0x445520 (the layer class code 0x8100): the normal goes into
         // eye space through a matrix whose translation rows are zeroed (0x4456E6…0x445714), and
         // then, with `t = |z| + 1.0` ([0x5B2750]) and `r` the reciprocal square root of `t` —
@@ -2462,7 +2490,7 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
     // −1}` (`rmthpasses`: key 0x52730006), the layer and the draw — so the section map × the light
     // colour, laid over by its texel alpha under the alpha test `GREATER 10`. The `.env` maps are
     // loaded like `carcmn.fsh` (0x440AAA → 0x44D270), so `CLAMP`, level 0.
-    if object.sky_on.x > 0.5 {
+    if object.sky_on.x > 0.5 && !layer_back {
         let sky = textureSampleLevel(t_sky, s_proj, in.sky_uv, 0.0);
         if sky.a * 255.0 > 10.0 {
             if layered {
@@ -2478,7 +2506,10 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
     // by its alpha under the same `GREATER 10` test
     // the headlight decal, `Opaque`'s second pass: the first pass's pixel × 2 · `HEAD`
     // (0x453CA3: only while lamp 0 of the camera's car is lit, `headlight_on.y`)
-    if object.shadow_on.y > 0.5 && globals.headlight_on.y > 0.5 && in.head_w > 0.0 {
+    // the gate `[0x61C16C]` (0x453CCB): `shadow_on.y` 2 = the piece had a lit vertex this frame (worked out per item on the
+    // CPU, `World::gate_decals`), the whole piece takes the decal; 1 = no gate known for the item, the per-vertex weight
+    // stands in (APPROXIMATION, `lighting.md` §5.2)
+    if (object.shadow_on.y > 1.5 || (object.shadow_on.y > 0.5 && in.head_w > 0.0)) && globals.headlight_on.y > 0.5 {
         var head = uvlight(in.head_uvw);
         if globals.headlight_on.z > 0.0 {
             // ENHANCEMENT E24: a car's lamps fading in or out at a tunnel mouth
@@ -2534,7 +2565,7 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
     }
     //@endif
     //@if !LEANL
-    if object.shadow_on.x > 0.5 {
+    if object.shadow_on.x > 0.5 && !layer_back {
         let uv = vec2<f32>(dot(object.shadow_u.xyz, in.world) + object.shadow_u.w, dot(object.shadow_v.xyz, in.world) + object.shadow_v.w);
         // `sh80`'s material asks for a LOD bias of −1 (`mt+0x40`, `RE/notes/thrash.md` §7)
         let sh = textureSampleBias(t_proj, s_proj, uv, -1.0);

@@ -667,9 +667,6 @@ pub struct LayoutScreen {
     /// is that bar's own presence: `pls1` closed/`min4` open when neither holds, `pls2`
     /// closed/`pls3` open when either does. `[pls1, min4, pls2, pls3]`.
     parts_glyphs: Option<[usize; 4]>,
-    /// a list's scrollbar knob parked at the pointer by a press on the **track**, until the first
-    /// move puts the model somewhere — `RE/notes/controls.md` §4.46, the tail of 0x4D0995
-    knob_at: Option<(usize, f32)>,
     /// where this screen is in its transition
     transition: Transition,
     /// drawn over another screen (the bottom bar, 0x4D39D3) — an overlay must not paint its own fill
@@ -1475,7 +1472,7 @@ impl LayoutScreen {
         let white = r.upload_texture(&TextureData::single(1, 1, vec![255, 255, 255, 255]));
         let art = paths.fe_data().join("Art");
         let mut wanted = Self::wanted_art(&layout, &controls);
-        let TaggedIcons { glint, combo_arrows, colb, parts_glyphs, arcs } = Self::wanted_icons(&layout, &controls, &art, &mut wanted);
+        let TaggedIcons { glint, combo_arrows, colb, parts_glyphs, arcs } = Self::wanted_icons(&layout, &art, &mut wanted);
         let shapes = Self::upload_shapes(r, &art, wanted);
 
         let fonts = Self::upload_fonts(r, &art, &layout, &controls);
@@ -1541,7 +1538,6 @@ impl LayoutScreen {
             chronicle_icons: (String::new(), Default::default()),
             chronicle_captions: Vec::new(),
             combo_arrows,
-            knob_at: None,
             scroll: HashMap::new(),
             hover_ms: 0,
             hover_of: None,
@@ -1661,10 +1657,10 @@ impl LayoutScreen {
         wanted
     }
 
-    /// The `weeicons.fsh` entries the code looks up by tag (the glint, the combo's arrows, the
-    /// colour box's `COLB`, the parts list's collapse icons, the controller setup's arcs), the list
-    /// box's scrollbar, the movie circle's flashes and the pointer, appended to `wanted`.
-    fn wanted_icons(layout: &Layout, controls: &ControlLibrary, art: &std::path::Path, wanted: &mut Vec<(String, usize)>) -> TaggedIcons {
+    /// The `weeicons.fsh` entries the code looks up by tag (the glint, the
+    /// colour box's `COLB`, the parts list's collapse icons, the controller setup's arcs; the combo,
+    /// list and chat boxes' scrollbar arrows), the movie circle's flashes and the pointer, appended to `wanted`.
+    fn wanted_icons(layout: &Layout, art: &std::path::Path, wanted: &mut Vec<(String, usize)>) -> TaggedIcons {
         // A `NFS5.HEADER` sweeps a glint across the screen (§4.25). Its activate builds
         // `"%sweeicons.fsh"` from the art directory and looks the entry up **by its tag**,
         // `"GLNT"` (0x4CADC0), so the port does the same rather than carry the index.
@@ -1686,7 +1682,8 @@ impl LayoutScreen {
         let combo_arrows = layout
             .elements
             .iter()
-            .any(|e| matches!(e.class.as_str(), "NFS5.ComboBoxSlider" | "NFS5.ColorBox"))
+            // a list box's and the chat box's bars are the same class (0x4C516A, 0x4C2C85 → 0x4DADB0; ISS26-SCROLL-TRACK)
+            .any(|e| ["NFS5.ComboBoxSlider", "NFS5.ColorBox", "NFS5.ListBox", "NFS5.CHATDISPLAYBOX"].iter().any(|c| e.class.eq_ignore_ascii_case(c)))
             .then(|| {
                 let p = GamePaths::find_file(art, "weeicons.fsh")?;
                 let d = std::fs::read(p).ok()?;
@@ -1736,19 +1733,6 @@ impl LayoutScreen {
             }
             Some(arcs)
         }).flatten();
-        // A `NFS5.ListBox` that overflows grows a scrollbar of its own — a `NFS5.VerticalSlider`,
-        // which is no widget of any layout, so its art has to be asked for here
-        if layout.elements.iter().any(|e| e.class == "NFS5.ListBox")
-            && let Some(sb) = controls.get("NFS5.VerticalSlider")
-        {
-            for p in sb.state_parts("normal").iter().filter_map(|n| sb.part(n)) {
-                if p.kind() != nfs_formats::ctr::PartKind::Shape {
-                    continue;
-                }
-                let (Some(f), Some(n)) = (p.value("shapePathName"), p.value("shapeIndex").and_then(|v| v.trim().parse::<usize>().ok())) else { continue };
-                wanted.push((f.to_string(), n));
-            }
-        }
         // The pointer belongs to no widget — the front end draws it itself out of
         // `FEData/Art/Pointer.fsh` every frame (§4.152), so its 34 entries have to be asked for
         // here or nothing would ever load them.

@@ -172,6 +172,15 @@ pub struct TrackWorld {
     pub track_lods: Vec<TrackArticleGpu>,
     /// ENHANCEMENT E26: the centre (world space) of each road part's mesh (surface type 1): the point whose slice gives its wetness.
     pub road_centres: HashMap<MeshId, Vec3>,
+    /// The vertices (mesh space) of every mesh whose material lays the `HEAD` decal (`DrawItem::uv_lit`): what
+    /// [`Self::gate_decals`] tests against the headlight frame, as `LayerVertexLight` lights each of a piece's
+    /// vertices before `LayerUVLight` asks its gate (`RE/notes/lighting.md` §5.2).
+    decal_pieces: HashMap<MeshId, DecalPiece>,
+    /// This frame's headlight frame while the decal is on (lamp 0 lit, 0x453CA3), set by the app before the
+    /// lists are built ([`Self::set_decal_frame`]); `None` = no decal, nothing gated.
+    decal_frame: Option<glam::Mat4>,
+    /// The projector's `nght` bytes (128 × 128, `night.psh`, 0x45261B), empty off a night track.
+    head_map: Vec<u8>,
     /// ENHANCEMENT E32: the baked bounce light's state (`crate::gi`); `None` on a night track and in the hard original.
     pub gi: Option<crate::gi::State>,
     /// The `Vis ` segments the walk's occlusion test 0x488B50 uses.
@@ -286,6 +295,53 @@ struct SceneItems {
 
 /// One uploaded LOD of a library article: its LOD number and its meshes with their materials.
 type LodMeshes = (u8, Vec<(MeshId, MaterialId)>);
+
+/// A `HEAD`-decal mesh's vertices, mesh space, and their box ([`World::gate_decals`]).
+#[derive(Debug, Clone)]
+pub(crate) struct DecalPiece {
+    positions: Box<[Vec3]>,
+    lo: Vec3,
+    hi: Vec3,
+}
+
+impl DecalPiece {
+    fn of(mesh: &MeshData) -> Self {
+        let positions: Box<[Vec3]> = mesh.vertices.iter().map(|v| Vec3::from(v.position)).collect();
+        let (lo, hi) = nfs_math::aabb_of(positions.iter().copied()).unwrap_or(nfs_math::EMPTY_AABB);
+        Self { positions, lo, hi }
+    }
+
+    /// Whether the box, through `m` (mesh to headlight frame), can hold a point 0x452910 weighs above 0: rows
+    /// `fistp(z·1.28)` 1…126 (z from 0.39 to 98.83), columns `fistp(x·3.62)` −62…62 (|x| under 17.27), and
+    /// `|fistp(y·32)|` under the brightest byte 255 (|y| under 7.98). A conservative test: a box that passes may
+    /// still have no lit vertex.
+    fn reachable(&self, m: &glam::Mat4) -> bool {
+        if self.positions.is_empty() {
+            return false;
+        }
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for k in 0..8 {
+            let c = Vec3::new(if k & 1 == 0 { self.lo.x } else { self.hi.x }, if k & 2 == 0 { self.lo.y } else { self.hi.y }, if k & 4 == 0 { self.lo.z } else { self.hi.z });
+            let p = m.transform_point3(c);
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        hi.z >= 0.39 && lo.z <= 98.83 && hi.x >= -17.27 && lo.x <= 17.27 && hi.y >= -7.98 && lo.y <= 7.98
+    }
+}
+
+/// 0x452910's weight above 0 for a point in the headlight frame (`RE/notes/lighting.md` §5; the shader's
+/// `headlight_w`): `row = fistp(z·1.28)` in 1…126, `col = fistp(x·3.62)` in −62…62, and
+/// `nght[row·128 + col + 64] − |fistp(y·32)|` positive. `fistp` rounds to nearest even.
+pub fn head_weight_lit(p: Vec3, nght: &[u8]) -> bool {
+    let row = (p.z * 1.28).round_ties_even() as i32;
+    let col = (p.x * 3.62).round_ties_even() as i32;
+    if row <= 0 || row >= 127 || col <= -63 || col >= 63 {
+        return false;
+    }
+    let y = (p.y * 32.0).round_ties_even().abs();
+    nght.get((row * 128 + col + 64) as usize).is_some_and(|&b| f32::from(b) - y > 0.0)
+}
 
 /// The buffers [`TrackWorld::track_draw_lists_into`] fills, kept between frames.
 #[derive(Default)]
@@ -990,7 +1046,12 @@ impl TrackWorld {
             .map(|a| a.index)
             .collect();
         // ENHANCEMENT E26: `road_centres`, the wet road's mesh centres
-        let (mut track_lods, road_centres) = Self::upload_track_lods(r, &geometry, &materials, &|k| breakable_articles.contains(&k) || smackable_articles.contains(&k), &mut material_for);
+        // the materials whose method builds `Headlights::LayerUVLight` (as `mark_lit_items` reads them): their meshes'
+        // vertices are kept for the decal's per-piece gate
+        let uv_methods = nfs_assets::track::uv_light_methods(&track.crp, &track.crp_data);
+        let uv_material = |id: u16| materials.get(id as usize).is_some_and(|m| uv_methods.contains(&m.render_method));
+        let mut decal_pieces: HashMap<MeshId, DecalPiece> = HashMap::new();
+        let (mut track_lods, road_centres) = Self::upload_track_lods(r, &geometry, &materials, &|k| breakable_articles.contains(&k) || smackable_articles.contains(&k), &mut material_for, &uv_material, &mut decal_pieces);
         let mut lists = ItemLists::default();
         let broken = Self::breakables(r, track, &geometry, &props, &person_articles, &mut lists, &mut material_for);
         let (moved, smack_anims) = Self::upload_track_smackables(r, track, &geometry, &track_smackables, &mut lists, &mut material_for);
@@ -1002,7 +1063,7 @@ impl TrackWorld {
         // (0x477A0E) and sampled on the race clock from phase 0. CONFIRMED; the full trace:
         // `RE/notes/game-history.md` §33.3.
         let animated_sound = Self::animated_sound(track, &geometry, &sound_articles);
-        let lib_gpu = Self::upload_library(r, &geometry, &mut material_for);
+        let lib_gpu = Self::upload_library(r, &geometry, &mut material_for, &uv_material, &mut decal_pieces);
         let arts = track.crp.articles(&track.crp_data).unwrap_or_default();
         let mut item_element = vec![None; lists.items.len()];
         let SceneItems { animated, smackables, instance_flares, scene_items } = Self::upload_scene_items(track, &geometry, &lib_gpu, &arts, &mut lists, &mut item_element);
@@ -1105,6 +1166,9 @@ impl TrackWorld {
             article_seq,
             track_lods,
             road_centres,
+            decal_pieces,
+            decal_frame: None,
+            head_map: Vec::new(),
             gi,
             occluders,
             instance_culls,
@@ -1148,6 +1212,8 @@ impl TrackWorld {
         materials: &[nfs_formats::crp::Material],
         skip: &dyn Fn(usize) -> bool,
         material_for: &mut dyn FnMut(&mut Renderer, u16) -> MaterialId,
+        uv_material: &dyn Fn(u16) -> bool,
+        decal_pieces: &mut HashMap<MeshId, DecalPiece>,
     ) -> (Vec<TrackArticleGpu>, HashMap<MeshId, Vec3>) {
         let mut track_lods: Vec<TrackArticleGpu> = Vec::new();
         let mut road_centres: HashMap<MeshId, Vec3> = HashMap::new();
@@ -1163,6 +1229,9 @@ impl TrackWorld {
                     // (surface type `flags & 0xF` = 0, `collision_grid`) also casts one
                     (*lod, meshes.iter().map(|mm| {
                         let mesh = r.upload_mesh(&mm.mesh);
+                        if uv_material(mm.material) {
+                            decal_pieces.insert(mesh, DecalPiece::of(&mm.mesh));
+                        }
                         let surface = materials.get(mm.material as usize).map(|m| m.flags & 0xF);
                         // ENHANCEMENT E26: surface type 1 (tarmac, the type the original's wet spray tests, `wheel_input`) is the road
                         // the rain wets; its mesh centre (world space) is kept for the slice lookup of its wetness
@@ -1295,7 +1364,13 @@ impl TrackWorld {
     }
 
     /// The library articles' meshes, every LOD, uploaded once per tag.
-    fn upload_library(r: &mut Renderer, geometry: &nfs_assets::track::TrackGeometry, material_for: &mut dyn FnMut(&mut Renderer, u16) -> MaterialId) -> HashMap<u32, Vec<LodMeshes>> {
+    fn upload_library(
+        r: &mut Renderer,
+        geometry: &nfs_assets::track::TrackGeometry,
+        material_for: &mut dyn FnMut(&mut Renderer, u16) -> MaterialId,
+        uv_material: &dyn Fn(u16) -> bool,
+        decal_pieces: &mut HashMap<MeshId, DecalPiece>,
+    ) -> HashMap<u32, Vec<LodMeshes>> {
         // every LOD of each library article, by tag (the first article with it, as 0x478640 finds
         // the template); every shipped one has a single LOD
         let mut lib_gpu: HashMap<u32, Vec<LodMeshes>> = HashMap::new();
@@ -1303,7 +1378,19 @@ impl TrackWorld {
             if lib_gpu.contains_key(&art.tag) {
                 continue;
             }
-            let lods = art.lods.iter().map(|(lod, meshes)| (*lod, meshes.iter().map(|mm| (r.upload_mesh(&mm.mesh), material_for(r, mm.material))).collect())).collect();
+            let lods = art
+                .lods
+                .iter()
+                .map(|(lod, meshes)| {
+                    (*lod, meshes.iter().map(|mm| {
+                        let mesh = r.upload_mesh(&mm.mesh);
+                        if uv_material(mm.material) {
+                            decal_pieces.insert(mesh, DecalPiece::of(&mm.mesh));
+                        }
+                        (mesh, material_for(r, mm.material))
+                    }).collect())
+                })
+                .collect();
             lib_gpu.insert(art.tag, lods);
         }
         lib_gpu
@@ -1500,7 +1587,7 @@ impl TrackWorld {
     /// original meshes). The first call with the switch on reads the cache or starts the bake; the copies are
     /// uploaded once the samples are there and rewritten when the level changes. Drawing only.
     pub fn gi_update(&mut self, r: &mut Renderer, level: u8) {
-        let Self { gi, track_lods, road_centres, .. } = self;
+        let Self { gi, track_lods, road_centres, decal_pieces, .. } = self;
         let Some(gi) = gi.as_mut() else { return };
         let params = crate::gi::params(level);
         if params.is_none() || gi.poll().is_none() {
@@ -1530,6 +1617,9 @@ impl TrackWorld {
                         let id = r.upload_mesh(&mesh);
                         if let Some(c) = road_centres.get(&t.original).copied() {
                             road_centres.insert(id, c);
+                        }
+                        if let Some(p) = decal_pieces.get(&t.original).cloned() {
+                            decal_pieces.insert(id, p);
                         }
                         t.variant = Some(id);
                     }
@@ -1911,6 +2001,45 @@ impl TrackWorld {
                 }
             }
         }
+        self.gate_decals(lists);
+    }
+
+    /// The headlight frame of this frame while the `HEAD` decal is on, `None` while it is off (lamp 0 out, no
+    /// car): the app sets it from the projector before the track lists are built.
+    pub fn set_decal_frame(&mut self, frame: Option<glam::Mat4>) {
+        self.decal_frame = frame;
+    }
+
+    /// The projector's `nght` bytes (`nfs_assets::track::night_map`), the same the renderer gets.
+    pub fn set_head_map(&mut self, map: &[u8]) {
+        self.head_map = map.to_vec();
+    }
+
+    /// 0x453CA0's gate `[0x61C16C]`, per piece: `LayerVertexLight` (slot 0, 0x453110, and `_Ambient`) clears it on
+    /// entry (0x45315E / 0x453617) and sets it when one vertex of the piece gets a positive weight from 0x452910
+    /// (0x453294 / 0x453406); `LayerUVLight` then lays the decal over the **whole** piece, or not at all (0x453CCB).
+    /// A decal item of the lists gets `uv_piece` when one of its vertices is lit, loses `uv_lit` when none is;
+    /// an item whose vertices were not kept keeps the per-vertex stand-in. The piece's box goes through the
+    /// frame first: a box the projector cannot reach (rows 1…126, columns −62…62, `|y|` under 8) is skipped
+    /// without a vertex being looked at, so only the few pieces in front of the car are walked.
+    fn gate_decals(&self, lists: &mut TrackLists) {
+        let Some(frame) = self.decal_frame else { return };
+        if self.head_map.len() < 128 * 128 {
+            return;
+        }
+        let gate = |it: &mut DrawItem| {
+            if !it.uv_lit {
+                return;
+            }
+            let Some(piece) = self.decal_pieces.get(&it.mesh) else { return };
+            let m = frame * it.transform;
+            let lit = piece.reachable(&m) && piece.positions.iter().any(|&p| head_weight_lit(m.transform_point3(p), &self.head_map));
+            it.uv_piece = lit;
+            it.uv_lit = lit;
+        };
+        lists.near.iter_mut().for_each(|(_, it)| gate(it));
+        lists.far.iter_mut().for_each(|(_, it)| gate(it));
+        lists.rest.iter_mut().for_each(gate);
     }
 
     /// The breakable props of the world (`BBOX`, the crate stacks): each world article whose prop

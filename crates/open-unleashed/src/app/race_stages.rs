@@ -188,6 +188,34 @@ impl App {
         }
     }
 
+    /// **Nine cars at most.** 0x4ED382…0x4ED399 add cops, players, opponents and traffic and, when that exceeds 9, cut
+    /// the traffic to `9 − players − opponents − cops`: the number of traffic cars the launch builds.
+    pub(super) fn traffic_slots(&self) -> u32 {
+        let cops: u32 = if self.road.cops_enabled { self.road.cop_count } else { 0 };
+        let room = 9u32.saturating_sub(1 + self.num_opponents + cops);
+        self.road.traffic_count.min(room)
+    }
+
+    /// 0x4ECF00's traffic loop at the launch, for a race that is not a network one (whose colours are the host's
+    /// records, `net_race_apply`): per traffic car four draws of the front end's 0x538040, before the car's record
+    /// is even looked at (0x4ED4E4…0x4ED51A), `a << 24 | (b & 0xFF) << 16 | (c & 0xFF) << 8 | (d & 0xFF)` — the
+    /// colour the car's constructor takes as its exterior and its three other colours (0x4ED53B…0x4ED542). The
+    /// launch runs before the race load, which reseeds the generator for a new session (0x428C2D): call it
+    /// before that reseed. The cars take the colours in slot order (`race_stage_grid`).
+    pub(super) fn launch_traffic_colours(&mut self) {
+        if self.net.session.is_some() || !self.road.traffic_colours.is_empty() {
+            return;
+        }
+        let n = self.traffic_slots();
+        let rng = &mut self.fe_rng;
+        self.road.traffic_colours = (0..n)
+            .map(|_| {
+                let (_a, b, c, d) = (rng.next_u32(), rng.next_u32(), rng.next_u32(), rng.next_u32());
+                Some([b as u8, c as u8, d as u8])
+            })
+            .collect();
+    }
+
     /// Stage "cars" — steps 8 → 9: the grid pose, the player's seat, the opponents, the police and the traffic; hands back the slice table, the start frame and the player's grid slot.
     pub(super) fn race_stage_grid(&mut self, renderer: &mut Renderer, world: &mut TrackWorld, car_env: nfs_game::world::CarEnv, driver_rand: &mut nfs_game::movie_overlay::CRand, factory_driver: bool) -> (Option<SliceTable>, glam::Mat3, Option<(usize, Vec3, Vec3)>, Vec<(usize, usize, Vec3, Vec3)>) {
         // start pose from the slice-based grid rule (pole position, single racer)
@@ -772,7 +800,7 @@ impl App {
         // Which of the race's car slots take which id is not in the notes (§8, UNKNOWN), so
         // the ids are handed out in table order and cycled when more cars than ids are asked
         // for (the heavy career setting wants eight).
-        // the host's per-slot colours are for this launch only (set by `net_race_apply`)
+        // the per-slot colours are for this launch only (`launch_traffic_colours`, or the host's from `net_race_apply`)
         let net_colours = std::mem::take(&mut self.road.traffic_colours);
         self.road.traffic = None;
         self.road.traffic_models.clear();
@@ -783,9 +811,7 @@ impl App {
         // and, when that exceeds 9, cut the traffic to `9 − players − opponents − cops` —
         // so a full grid of eight leaves room for one traffic car, and with the four cops
         // of a cops race none; a police mission's two count likewise.
-        let cops: u32 = if self.road.cops_enabled { self.road.cop_count } else { 0 };
-        let room = 9u32.saturating_sub(1 + self.num_opponents + cops);
-        let traffic_count = self.road.traffic_count.min(room);
+        let traffic_count = self.traffic_slots();
         if traffic_count > 0 {
             let trk = std::fs::read(self.paths.fe_data().join("Data").join("nfs5.trk"))
                 .ok()
@@ -804,7 +830,9 @@ impl App {
             let mut plan: Vec<TrafficSpec> = Vec::new();
             // id -> the *first* car's slot of that catalogue id (the template every repeat
             // instantiates its own damage resources from, `car-model.md` §13.1)
-            let mut template_slot: std::collections::HashMap<u16, usize> = std::collections::HashMap::new();
+            // keyed by the model and the car's colour: the paint is baked into the model's pages, so only a repeat
+            // with the same colour (a network host's record that keeps the model's own) can share them
+            let mut template_slot: std::collections::HashMap<(u16, Option<[u8; 3]>), usize> = std::collections::HashMap::new();
             // per model slot: half the LOD-1 box 0x445090 takes for traffic, and the
             // `BndP` body points `RCar::load` builds (`car_body`) for its `RigidBody`
             let mut boxes: Vec<Vec3> = Vec::new();
@@ -826,7 +854,8 @@ impl App {
                 };
                 let bus = entry.sound_set.eq_ignore_ascii_case("sbus")
                     || entry.sound_set.eq_ignore_ascii_case("tbus");
-                let slot: usize = match template_slot.get(&id) {
+                let colour = net_colours.get(k).copied().flatten();
+                let slot: usize = match template_slot.get(&(id, colour)) {
                     // a repeat of a shared catalogue model: this car's own crush meshes
                     // and decal-page materials, a cheap clone of the template's GPU ids —
                     // everything else (body/wheel/light geometry) stays shared with it
@@ -845,8 +874,9 @@ impl App {
                                 continue;
                             }
                         };
-                        let paint = match net_colours.get(k).copied().flatten() {
-                            // the host's `.COLOUR` for this slot, where it differs (network race)
+                        let paint = match colour {
+                            // the launch's colour for this slot (`launch_traffic_colours`), or the host's `.COLOUR`
+                            // where it differs from the model's own (network race)
                             Some(c) => Paint::from(c),
                             None if entry.paint_sets.is_empty() => Paint::from([0x8C, 0x8C, 0x90]),
                             None => Paint::from_catalogue(entry, 0),
@@ -878,7 +908,7 @@ impl App {
                         boxes.push(half);
                         points.push(pts);
                         let slot = self.road.traffic_models.len() - 1;
-                        template_slot.insert(id, slot);
+                        template_slot.insert((id, colour), slot);
                         slot
                     }
                 };
@@ -886,7 +916,7 @@ impl App {
                 // `car-model.md` §12) — `car+0x3AC` is also how far the body origin sits
                 // above the model's ground (`TrafficCar::draw_origin`)
                 self.road.traffic_sets.push(entry.sound_set.clone());
-                self.road.traffic_paints.push(net_colours.get(k).copied().flatten().unwrap_or_else(|| {
+                self.road.traffic_paints.push(colour.unwrap_or_else(|| {
                     entry.paint_sets.first().map(|p| p.colours[0]).unwrap_or([0x8C, 0x8C, 0x90])
                 }));
                 plan.push(TrafficSpec {
@@ -966,6 +996,7 @@ impl App {
                 // `Cars_resetAll`'s placement of the traffic slots (`Grid_slot` 0x410580): the start slice
                 // the human's grid uses, the racers `[0x5E8AE8]`, each slot's `.STARTINGPOS` — what a
                 // slot 0x4ECF00 never wrote holds: 0 (a fresh process; an `fe = 0` race reads `fe.txt`)
+                let cops: u32 = if self.road.cops_enabled { self.road.cop_count } else { 0 };
                 let first_slot = 1 + self.num_opponents as usize + cops as usize;
                 let startingpos: Vec<i32> = (0..plan.len()).map(|k| if fe0 { super::glue::pa_trace::fe0_startingpos(&self.paths.root, first_slot + k) } else { 0 }).collect();
                 set.grid_init = Some(nfs_game::race::GridInit { start, n: n_cars, rule: grid_rule, startingpos });

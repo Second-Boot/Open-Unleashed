@@ -73,6 +73,12 @@ pub struct CarModel {
     /// Each `body` entry's LOD and pass bytes ([`PartInfo`]): the model holds **every** LOD, and
     /// the car draw 0x444E00 picks per pass which one a part is drawn from ([`CarPass`]).
     body_info: Vec<PartInfo>,
+    /// PORT-DEVIATION D71: the LODs (bit `l − 1`) that hold a `.TINYCAR` aerial part (article type 0x3A, `Ant`) and,
+    /// per `body` entry, whether it is one. The shipped CRPs carry the aerial only at LODs 2…4; the exe's own three
+    /// car-detail tiers (bias 0x5CD5B8 = 3, 3, 2) always draw one of those, the two finer tiers `nfs5.dll` adds (LODs
+    /// 0/1) and the coarsest (LODs 5+) do not have it. The port draws the nearest LOD's aerial at those too.
+    aerial_lods: u8,
+    body_aerial: Vec<bool>,
     /// `R3DCarLOD+0x10` of each LOD 1…7 — how many parts 0x43C1B0 listed for it (the admitted
     /// articles with a `Base` LOD record for that LOD); the LOD pick 0x43A0DC…0x43A117 stops at
     /// the first empty one
@@ -905,6 +911,8 @@ struct CarParts {
     body_half: Vec<f32>,
     /// each `body` entry's article index, for its place in the LOD list after the loop
     body_art: Vec<usize>,
+    /// each `body` entry: an aerial part (article type 0x3A), PORT-DEVIATION D71
+    body_aerial: Vec<bool>,
     wheels: Vec<CarWheelModel>,
     wheel_art: Vec<usize>,
 }
@@ -944,6 +952,7 @@ impl CarParts {
         keep_only(&mut self.body_info, &keep_body);
         keep_only(&mut self.body_half, &keep_body);
         keep_only(&mut self.body_art, &keep_body);
+        keep_only(&mut self.body_aerial, &keep_body);
         keep_only(&mut self.wheels, &keep_wheel);
         keep_only(&mut self.wheel_art, &keep_wheel);
         let order = |lod: u8, ai: usize| order_of.get(&(lod, ai)).copied().unwrap_or(u32::MAX);
@@ -970,6 +979,18 @@ fn effect_part(car: &CarAssets, style: &nfs_assets::car::CarStyle, a: &nfs_forma
                     .find(|&o| bytes::get_u16(d, o + 8) == Some(u16::from(lod)))
                     .is_some_and(|o| d.get(o + 1).is_some_and(|&b| b != 0))
         })
+}
+
+/// A lamp's normal as the glare pass makes it (0x43CF80…0x43D159): `0x532880(L+0x20, L+0x10)` =
+/// `axis2 × axis1` (0x56E8F5, `a × b`), taken through the lamp's matrix with its centre
+/// (0x53A330 on `pos + n` minus on `pos`), normalised (0x5328D0) and dotted with the view's forward
+/// axis (0x532910), and the dot negated (0x43D159 `fchs`). Returned here with that negation folded
+/// in, `axis1 × axis2`, so the draw's `facing · view` is the original's value. The stored `L+0x30`
+/// is this same direction on every shipped lamp but not on some mod cars' (ISS36-LAMP-FACING: one
+/// copied direction on every lamp, ~140° off), so it is not used. `MODEL_TO_BODY` is a rotation, so
+/// the product is the same in the body frame. Not normalised here (the draw normalises after its frame).
+pub fn lamp_normal(axis1: Vec3, axis2: Vec3) -> Vec3 {
+    -axis2.cross(axis1)
 }
 
 /// A glare article's lamps (`particles.md` §4): its `ef` record of type 5 as a [`CarLight`] and,
@@ -1014,7 +1035,9 @@ fn glare_lamps(car: &CarAssets, a: &nfs_formats::crp::Article, lod: u8) -> Optio
             position: to_body(v(0)),
             axis1: dir_body(v(0x10)),
             axis2: dir_body(v(0x20)),
-            facing: dir_body(v(0x30)),
+            // `L+0x30` is not read by the glare (0x43CDD0 never touches it): the normal is the
+            // half-axes' cross product, see [`lamp_normal`]
+            facing: lamp_normal(dir_body(v(0x10)), dir_body(v(0x20))),
             colour: [u(0x40), u(0x44)],
             kind: b[8 + 0x4C],
             slot,
@@ -1032,7 +1055,8 @@ fn glare_lamps(car: &CarAssets, a: &nfs_formats::crp::Article, lod: u8) -> Optio
                 position: flip(lamp.position),
                 axis1: -lamp.axis1,
                 axis2: flip(lamp.axis2),
-                facing: flip(lamp.facing),
+                // 0x43CDD0 rebuilds it from the copy's own axes too
+                facing: lamp_normal(-lamp.axis1, flip(lamp.axis2)),
                 slot: b[8 + 0x4E],
                 // 0x43DB5B…0x43DC0D: the `tr` copied with its translation zeroed, transposed
                 // (0x53A650), and `T(−t.x, t.y, t.z) · that` (0x539B80, 0x539B00) — in
@@ -1473,6 +1497,7 @@ impl CarAccum {
                     let refined = match kind {
                         nfs_assets::round::Kind::Wheel => nfs_assets::round::refine_wheel(&mesh, round.wheel_min_segments, round.wheel_max_n),
                         nfs_assets::round::Kind::Smooth => nfs_assets::round::refine_pn(&mesh, round.pn_n, round.crease_cos),
+                        nfs_assets::round::Kind::Lamp => nfs_assets::round::refine_lamp(&mesh, round.pn_n, round.crease_cos),
                     };
                     round_stats.2 += started.elapsed();
                     if let Some((m, rs)) = refined {
@@ -1532,6 +1557,7 @@ impl CarAccum {
             lists.wheel_art.push(ai);
         } else {
             lists.body_art.extend(std::iter::repeat_n(ai, parts.len()));
+            lists.body_aerial.extend(std::iter::repeat_n(ty == 0x3A, parts.len()));
             lists.body_info.extend(std::iter::repeat_n(info, parts.len()));
             lists.body.extend(parts);
             lists.body_channel.extend(part_channels);
@@ -1686,7 +1712,8 @@ impl CarModel {
         let MaterialCache { light: material_light, shadowed, .. } = mats;
         let (body_order, unlisted) = lists.order(&mut lod_lists.list);
         let seam_stretch = if car.front_end_room && car.model.eq_ignore_ascii_case("trackwall") { wall_seam_stretch(&lists.body, &lists.body_channel, &lists.body_half) } else { Vec::new() };
-        let CarParts { body, body_channel, body_info, wheels, .. } = lists;
+        let CarParts { body, body_channel, body_info, body_aerial, wheels, .. } = lists;
+        let aerial_lods = body_info.iter().zip(&body_aerial).filter(|(_, a)| **a).fold(0u8, |m, (info, _)| m | 1 << (info.lod - 1));
         if e42 > 0 {
             tracing::info!(level = e42, tris_before = round_stats.0, tris_after = round_stats.1, ms = round_stats.2.as_secs_f32() * 1000.0, "round parts refined (ENHANCEMENT E42)");
         }
@@ -1703,6 +1730,8 @@ impl CarModel {
             seam_closed: false,
             body_order,
             body_info,
+            aerial_lods,
+            body_aerial,
             lod_parts: lod_lists.parts,
             lod_moves: lod_lists.moves,
             material_light,
@@ -2319,6 +2348,15 @@ impl CarModel {
         out
     }
 
+    /// PORT-DEVIATION D71: the LOD whose aerial a pass at `lod` draws when `lod` itself has none (the nearest
+    /// one holding it, the finer on a tie); `None` when `lod` has its own or the model has no aerial (not a `.TINYCAR`).
+    fn aerial_from(&self, lod: u8) -> Option<u8> {
+        if self.aerial_lods == 0 || !(1..=7).contains(&lod) || self.aerial_lods & 1 << (lod - 1) != 0 {
+            return None;
+        }
+        (1..=7u8).filter(|l| self.aerial_lods & 1 << (l - 1) != 0).min_by_key(|l| (l.abs_diff(lod), *l))
+    }
+
     /// [`Self::draw_items`] appending to `out` with the caller's scratch buffers, so a frame's cars
     /// allocate nothing per car beyond `out` itself.
     pub fn draw_items_into(&self, out: &mut Vec<DrawItem>, scratch: &mut DrawScratch, pose: CarPose, passes: &[CarPass]) {
@@ -2338,8 +2376,12 @@ impl CarModel {
         let DrawScratch { items, order } = scratch;
         for pass in passes {
             items.clear();
+            // PORT-DEVIATION D71: a pass whose LOD has no aerial borrows the nearest LOD's that has one
+            let aerial_from = self.aerial_from(pass.lod);
             for (i, (mesh, material, local)) in self.body.iter().enumerate() {
-                let Some(info) = self.body_info.get(i).filter(|info| info.in_pass(pass)) else { continue };
+                let borrowed = aerial_from.is_some() && self.body_aerial.get(i).copied().unwrap_or(false);
+                let pass_lod = if borrowed { CarPass { lod: aerial_from.unwrap_or(pass.lod), ..*pass } } else { *pass };
+                let Some(info) = self.body_info.get(i).filter(|info| info.in_pass(&pass_lod)) else { continue };
                 // A part bound to a rotation channel turns about **its own origin**: 0x43CA19…
                 // 0x43CA38 compose Rx·Ry·Rz and 0x43CA43 multiplies that into the part's transform,
                 // so the rotation is on the right of the part's own matrix.
@@ -2367,7 +2409,8 @@ impl CarModel {
                     Some(s) if self.seam_closed && s != 1.0 => *local * Mat4::from_scale(Vec3::new(1.0, s, 1.0)) * (local.inverse() * m),
                     _ => m,
                 };
-                items.push((self.body_order.get(i).copied().unwrap_or(u32::MAX), DrawItem::new(*mesh, *material, to_body * m)));
+                let order = if borrowed { u32::MAX } else { self.body_order.get(i).copied().unwrap_or(u32::MAX) };
+                items.push((order, DrawItem::new(*mesh, *material, to_body * m)));
             }
             for w in self.wheels.iter().filter(|w| w.info.in_pass(pass)) {
                 let idx = match (w.is_front, w.is_left) {
@@ -2648,6 +2691,54 @@ mod anim_clock_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod lamp_normal_tests {
+    use super::*;
+
+    /// ISS36-LAMP-FACING: on the shipped cars the lamp normal made from the half-axes (as the glare
+    /// pass does, [`lamp_normal`]) is close to the stored `L+0x30` for the lamp and its mirrored copy:
+    /// never more than ~27° off (108 of 1734 more than 5°, `-- --nocapture` lists them), so the
+    /// sign and the axes' order are right. Some mod cars carry one copied `L+0x30` ~140° off.
+    #[test]
+    fn lamp_normal_matches_the_stored_facing_on_shipped_cars() {
+        let root = nfs_devdata::need_game!();
+        let dir = root.join("GameData").join("CarModel");
+        let (mut lamps, mut worst, mut off) = (0, 1.0f32, 0);
+        let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("crp"))).collect();
+        files.sort();
+        for p in &files {
+            let data = nfs_formats::refpack::decompress_vec(std::fs::read(p).unwrap()).unwrap();
+            let crp = nfs_formats::crp::Crp::parse(&data).unwrap();
+            for a in crp.articles(&data).unwrap() {
+                let Some(ef) = a.parts.iter().find(|e| e.is_part(b"ef")) else { continue };
+                let b = crp.entry_data(&data, ef).unwrap();
+                if b.len() < 88 || bytes::read_u32(b, 0) != 5 {
+                    continue;
+                }
+                let v = |o: usize| MODEL_TO_BODY.transform_vector3(Vec3::new(bytes::read_f32(b, 8 + o), bytes::read_f32(b, 12 + o), bytes::read_f32(b, 16 + o)));
+                let (a1, a2, stored) = (v(0x10), v(0x20), v(0x30));
+                let flip = |d: Vec3| Vec3::new(-d.x, d.y, d.z);
+                let mut pairs = vec![(lamp_normal(a1, a2), stored)];
+                if b[8 + 0x48] & 8 != 0 {
+                    pairs.push((lamp_normal(-a1, flip(a2)), flip(stored)));
+                }
+                for (n, s) in pairs {
+                    let d = n.normalize_or_zero().dot(s.normalize_or_zero());
+                    assert!(d > 0.85, "{}: lamp normal {n} vs stored {s} (dot {d})", p.display());
+                    if d < 0.996 {
+                        eprintln!("{}: dot {d:.3} ({:.0} deg)", p.file_name().unwrap().display(), d.acos().to_degrees());
+                        off += 1;
+                    }
+                    worst = worst.min(d);
+                    lamps += 1;
+                }
+            }
+        }
+        eprintln!("{lamps} lamps, {off} more than 5 deg off, the lowest dot {worst}");
+        assert!(lamps > 500, "only {lamps} lamps checked");
     }
 }
 

@@ -642,22 +642,6 @@ impl App {
                 }
             }
         }
-        // Dragging the scrollbar's knob. `FeScrollBar`'s slot 8, 0x4D0F20: with the knob
-        // grabbed (`[this+0x10C] == 3`) and the pointer still on the bar, it sets the
-        // model's position to
-        // `grabPosition + (y - grabY) · (positions - 1) / (trackHeight - knobHeight)`
-        // — the exact inverse of the placement at 0x4D0BBE — and re-places the knob.
-        if let (Some((index, gy, at)), Some((_, cy))) = (self.fe.list_drag, self.fe.cursor) {
-            let span = self.fe.layout_preview.as_ref().and_then(|l| l.list_scrollbar(index)).map(|b| (b.span, b.positions));
-            if let Some((span, positions)) = span
-                && span > 0.0
-                && positions > 1
-                && let Some(l) = self.fe.layout_preview.as_mut()
-            {
-                let moved = ((cy - gy) * (positions - 1) as f32 / span).round() as i32;
-                l.set_list_scroll(index, at as i32 + moved);
-            }
-        }
         // The open combo's **own** scrollbar knob drag — same arithmetic, `combo_scroll_track`'s
         // numbers instead of `list_scrollbar`'s (§4.90's bar, not `NFS5.VerticalSlider`'s).
         // User report 2026-09-30 (b). Shared with the `NFS_FE_CLICKS=drag:…` diagnostic.

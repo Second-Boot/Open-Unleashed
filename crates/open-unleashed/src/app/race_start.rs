@@ -1264,6 +1264,8 @@ impl App {
         // constructor, 0x428C2D; see `fe_rng`), which comes before the loop's pass remakes the sky
         // (0x4B6878 before 0x4B6DB4 → 0x4690A0 → 0x45DD00): the pass's sky and weather draw from
         // it. `NFS_FE_TIME=<seconds>` pins `time(0)` (diagnostic).
+        // the launch's traffic colours come first: 0x4ECF00 draws them in the front end, before this load
+        self.launch_traffic_colours();
         if !race_pass {
             let t = nfs_game::config::cfg().nfs_fe_time.as_str().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or_else(|| {
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32)
@@ -1560,7 +1562,7 @@ impl App {
     /// Stage "finish" — the end of `start_race`: the weather layer a pass keeps, the skid marks' tree, the trackside cameras, the player's
     /// model and dash, the damage option on every car, the load barrier, the first scene and the scripted run or still that waits for it
     /// (moved out whole; nothing follows it in `start_race`).
-    fn race_stage_finish(&mut self, mut renderer: Renderer, window: Option<Arc<Window>>, world: TrackWorld, car: CarModel, race_pass: bool, event_loop: &LoopCtl) {
+    fn race_stage_finish(&mut self, mut renderer: Renderer, window: Option<Arc<Window>>, mut world: TrackWorld, car: CarModel, race_pass: bool, event_loop: &LoopCtl) {
         // **A pass keeps the weather layer.** The session's track load makes it (0x469092 →
         // 0x458B80 → 0x458C90) and the session's end deletes it (0x4690F0 → 0x458BB0); every pass
         // in between — the race, a restart, the automatic replay — only runs 0x4690A0 from 0x414EB0,
@@ -1605,6 +1607,7 @@ impl App {
             && let Some(m) = nfs_assets::track::night_map(&self.paths)
         {
             renderer.set_headlight_map(&m);
+            world.set_head_map(&m);
         }
         self.world = Some(world);
         let mut car = car;

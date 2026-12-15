@@ -439,9 +439,9 @@ fn the_list_scrollbar_is_drawn_after_the_rows() {
     l.set_list_rows(list, rows, None);
     let strings = Strings::default();
     let sprites = l.sprites(640.0 / 480.0, &strings, None, &|_| None);
-    // the track is the one amber quad (0xFFBB00) of the screen; the heading rows are black quads
-    let amber = |s: &Sprite| (s.color[0] - 1.0).abs() < 0.01 && (s.color[1] - 0.733).abs() < 0.02 && s.color[2] < 0.01;
-    let track = sprites.iter().rposition(|s| amber(s)).expect("the scrollbar track");
+    // the trough is `FeListScrollBar`'s 0x80FEDD81 (0x4DB592, ISS26-SCROLL-TRACK); the heading rows are black quads
+    let trough = |s: &Sprite| (s.color[0] - 0.996).abs() < 0.01 && (s.color[1] - 0.867).abs() < 0.01 && (s.color[2] - 0.506).abs() < 0.01 && (s.color[3] - 0.502).abs() < 0.01;
+    let track = sprites.iter().rposition(|s| trough(s)).expect("the scrollbar trough");
     // the heading rows' black rules that lie inside the track's vertical span
     let (top, bottom) = (sprites[track].pos[1], sprites[track].pos[1] + sprites[track].size[1]);
     let last_row = sprites.iter().rposition(|s| s.color[..3] == [0.0, 0.0, 0.0] && s.size[0] > 0.1 && s.pos[1] >= top && s.pos[1] < bottom).expect("a row rule");

@@ -82,7 +82,7 @@ impl LayoutScreen {
         // knob travel is the scrollbar model's own **count** (§4.59's `+2`), not the row total —
         // `combo_scroll_geom`'s doc comment has the read.
         if scrolls {
-            self.combo_scrollbar(out, aspect, px + rect_w, py, max_h, self.last_first_row(i, rows) + 2, self.scroll.get(&i).copied().unwrap_or(0), &tint);
+            self.combo_scrollbar(out, aspect, i, px + rect_w, py, max_h, self.last_first_row(i, rows) + 2, self.scroll.get(&i).copied().unwrap_or(0), &tint);
         }
         for (bx, by, bw, bh) in [(px, py, rect_w, 1.0), (px, py + rows_h - 1.0, rect_w, 1.0), (px, py, 1.0, rows_h), (px + rect_w - 1.0, py, 1.0, rows_h)] {
             out.push(self.quad(aspect, bx, by, bw.max(1.0), bh.max(1.0), black));

@@ -880,19 +880,13 @@ pub(crate) struct FrontEnd {
     pub(crate) pad_serial: u32,
     /// the combo whose list is open, by the flattened index `combo_sliders` uses
     pub(crate) layout_open_combo: Option<usize>,
-    /// a list whose scrollbar knob is being dragged: which list, where the grab was, and the
-    /// position it was on — `[this+0x104]` and `[this+0x108]` in the original (0x4D0973)
-    pub(crate) list_drag: Option<(usize, f32, usize)>,
-    /// the open combo's **own** scrollbar being dragged (§4.90's `FeListScrollBar`, not
-    /// `NFS5.VerticalSlider`) — same shape as `list_drag`: which combo, the grab's y
+    /// an open combo's or a list box's `FeListScrollBar` being dragged (§4.90): which widget, the grab's y
     /// (`combo_scroll_grab`), and the position it was on
     pub(crate) combo_drag: Option<(usize, f32, usize)>,
-    /// a held scrollbar arrow: which list, which way, and how long since the last step
-    pub(crate) list_repeat: Option<(usize, i32, u32)>,
     /// a held **combo drop-down's own** scrollbar arrow — `FeListScrollBar::onPress` 0x4DB040
-    /// (vtable 0x5B6A64, §4.101; a distinct class from `list_repeat`'s `NFS5.VerticalSlider`).
+    /// (vtable 0x5B6A64, §4.101; a list box's bar too).
     /// Arm 1/2 sets `[this+0xDC] = ∓1`, starts `0x529220(this, 0x96, 1)` — the same 150 ms
-    /// repeating timer `list_repeat`/`setting_repeat` use — stores the handle at `[+0xD8]` and
+    /// repeating timer `setting_repeat` uses — stores the handle at `[+0xD8]` and
     /// steps once immediately (slot 19, the direction). Every firing whose `[ev+8]` matches that
     /// handle and whose `[+0xEC] == [+0xF0]` (0x4DB1D0) steps again; the release 0x4DB180 kills
     /// the timer with 0x5292D0 and clears `[+0xD8]`/`[+0xDC]`. `(index, region, ms since last step)`.

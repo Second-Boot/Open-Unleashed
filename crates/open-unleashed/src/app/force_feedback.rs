@@ -111,7 +111,8 @@ impl App {
         // device gain from `FF.TotalVolume`, 0x5333A0), else a pad's rumble
         let total = self.ff_levels().total;
         if let Some(wheel) = self.gamepads.haptic_arm(total) {
-            tracing::info!("force feedback: armed — {}", self.gamepads.haptic_describe());
+            let levels = self.ff_levels();
+            tracing::info!(?levels, "force feedback: armed — {}", self.gamepads.haptic_describe());
             self.ff = Some(ForceFeedback::new(true, wheel));
             return;
         }

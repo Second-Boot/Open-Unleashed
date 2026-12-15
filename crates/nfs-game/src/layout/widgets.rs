@@ -2230,7 +2230,7 @@ impl LayoutScreen {
             // arrangement, which is why `combo_scrollbar` serves both.
             let count = rows.len().saturating_sub(fit) + 1;
             if count > 1 {
-                self.combo_scrollbar(out, aspect, x + w - LIST_SCROLLBAR_W, y, h, count, first, &tint);
+                self.combo_scrollbar(out, aspect, i, x + w - LIST_SCROLLBAR_W, y, h, count, first, &tint);
             }
         }
         // The three input boxes share one class — `NFS5.INPUTBOX`,
@@ -2463,29 +2463,14 @@ impl LayoutScreen {
         super::fe_depth::set_alpha_test(Some(1));
         let inside_from = out.len();
         let inside = nfs_renderer::SpriteDepth { alpha_test: Some(1), ..mask.inside };
-        // The scrollbar the list grows when it clamps is a `NFS5.VerticalSlider`, and
-        // `VerticalSlider.ctr` says what it is: a `track` the full height in
-        // **0xffffbb00**, `weeicons.fsh` entry **13** at `0,7` for the up arrow, entry
-        // **14** at the bottom for the down arrow, and a `knob` of
-        // `decrement_button.size.width × 15` in **0x80ffffff** starting at
-        // `decrement_button.size.height`. The knob then moves by the scrollbar helper's
-        // own rule, the vertical branch of 0x4D0BBE:
-        // `dy = index · (trackHeight − knobHeight) / (count − 1)`.
-        //
-        // It lives in the sixteen pixels the panel gave up: 0x4C5421 takes exactly
-        // 0x4DB030's **16** off the selection box's width and leaves its x alone, so
-        // the strip freed is the one to its right. The bar is drawn at the strip's
-        // left edge — **settled 2026-09-28** (was approximation), below. The constructor
-        // that plants the four boxes, 0x4DAF10 (§4.75), is a clean 3-arg `(x, y, h)`
-        // `ret 0xC` — `trough.x = x` unmodified, `trough.y = y`, no width argument at all
-        // (0x10 is a constant).
-        //
-        // `x = parent.+0x38 + self0.+0x38 + rect.x`, `y = self0.+0x3c + rect.y` (refreshRows' tail
-        // 0x4C5796…0x4C57C9), `rect` 0x4C8670's answer: the widget's own box `[this+0x34]`
-        // translated by its owner's position (`dynamic_cast<FERT::Control*>([this+0xD0])`,
-        // 0x525310) — for every shipped case the port's `px, py` (a panel's offset is applied by
-        // `embedded()`). The knob's index is the port's own scroll position (§4.45). The full
-        // trace (settled 2026-09-28): `RE/notes/game-history.md` §33.4.
+        // The scrollbar the list grows when it clamps is `FeComboBox`'s own `FeListScrollBar` `[this+0x1B8]` (0x4C516A
+        // builds it with 0x4DADB0), painted by 0x4DB530 at 0x4C693D — the combo drop-down's and the chat box's bar
+        // (`combo_scrollbar`): a trough of 0x80FEDD81 with §4.21's bevel, the `WeeIcons.fsh` arrows by tag and the
+        // pale blue-over-cream knob. *(Until ISS26-SCROLL-TRACK, 2026-12-16, this read `VerticalSlider.ctr`'s amber
+        // `0xffffbb00` track and 15-pixel white knob; no shipped layout names that class, and the original's list
+        // shows the pale trough.)* It lives in the sixteen pixels the panel gave up: 0x4C5421 takes exactly 0x4DB030's
+        // **16** off the selection box's width and leaves its x alone, so the strip freed is the one to its right
+        // (`list_scroll_geom`; position trace `RE/notes/game-history.md` §33.4).
         // The draw order is the original's: the row loop (0x4C670B...0x4C6917, its foot test at
         // 0x4C6915), then the scrollbar `0x4DB530` at 0x4C693D - it covers the rows in its strip.
         // `textcolor` is black and the two highlights amber and dark red, all three
@@ -2712,32 +2697,10 @@ impl LayoutScreen {
             }
             ry += row.height();
         }
-        if scrolls {
-            self.list_scrollbar_sprites(out, aspect, i, px + panel_w, py, panel_h);
+        if scrolls && let Some((sx, sy, sh, positions, first)) = self.list_scroll_geom(i) {
+            self.combo_scrollbar(out, aspect, i, sx, sy, sh, positions, first, &tint);
         }
         super::fe_depth::apply(&mut out[inside_from..], inside);
-    }
-
-    /// The list box's `NFS5.VerticalSlider` (see [`Self::draw_list_box`]): the track, the two
-    /// `weeicons.fsh` arrows (entries 13 / 14) and the knob, at the strip `sx` the panel gave up.
-    fn list_scrollbar_sprites(&self, out: &mut Vec<Sprite>, aspect: f32, i: usize, sx: f32, py: f32, panel_h: f32) {
-        let art = |n: usize| self.shapes.get(&("weeicons.fsh".to_string(), n)).copied();
-        let (up, down) = (art(13), art(14));
-        let track_w = down.map(|(_, w, _)| w).or(up.map(|(_, w, _)| w)).unwrap_or(LIST_SCROLLBAR_W);
-        out.push(self.quad(aspect, sx, py, track_w, panel_h, tint([0xff, 0xbb, 0x00, 0xff])));
-        if let Some((tex, aw, ah)) = up {
-            let (pos, size) = self.place(aspect, sx, py + 7.0, aw, ah);
-            out.push(Sprite { texture: tex, pos, size, uv_min: [0.0, 0.0], uv_max: [1.0, 1.0], color: [1.0, 1.0, 1.0, 1.0], rotation: 0.0, pivot: [0.5, 0.5], tri: None, corner_colors: None, depth: None });
-        }
-        if let Some((tex, aw, ah)) = down {
-            let (pos, size) = self.place(aspect, sx, py + panel_h - ah, aw, ah);
-            out.push(Sprite { texture: tex, pos, size, uv_min: [0.0, 0.0], uv_max: [1.0, 1.0], color: [1.0, 1.0, 1.0, 1.0], rotation: 0.0, pivot: [0.5, 0.5], tri: None, corner_colors: None, depth: None });
-        }
-        // the knob's own travel, straight out of `list_scrollbar` so that where
-        // it is drawn and where a drag puts it are the same arithmetic
-        let knob_w = up.map(|(_, w, _)| w).unwrap_or(track_w);
-        let ky = self.list_scrollbar(i).map(|b| b.knob.1).unwrap_or(py);
-        out.push(self.quad(aspect, sx, ky, knob_w, LIST_KNOB_H, tint([0xff, 0xff, 0xff, 0x80])));
     }
 
     /// The hovered row of list `i` (`FeListBox`'s slot 8, 0x4C6F60; see [`Self::draw_list_box`]):

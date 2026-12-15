@@ -265,7 +265,7 @@ impl App {
         let streaks = wet > 0.05 && self.enh.is_on(nfs_renderer::E26);
         let car = streaks.then(|| {
             let mut cars = self.ambient.rain.cars.borrow_mut();
-            cars.push(super::rain::CarBox { pos, rot, min: model.bbox_min, max: model.bbox_max });
+            cars.push(super::rain::CarBox { pos, rot, min: model.bbox_min * model.scale, max: model.bbox_max * model.scale });
             cars.len() - 1
         });
         // `cam[+0xC]` = `far · near / (far − near)` of the view's planes (0x467247…0x467261)
@@ -280,12 +280,17 @@ impl App {
             // `CarModel::lamp_frames`): the glare's for the sprite, the reflection and the beam's
             // rings, the beam's own (no x turn) for its forward
             let (gf, bf) = model.lamp_frames(l);
-            let (centre, ax1, ax2) = (gf.transform_point3(l.position), gf.transform_vector3(l.axis1), gf.transform_vector3(l.axis2));
+            // the centre goes through the car's matrix, which carries the model's scale (0.4 for a
+            // `.TINYCAR`, 0x4433D2): the glare sits on the small car. The sprite's size is not
+            // scaled: its corners are the camera's rows times offsets sized from the raw `|L+0x10|` /
+            // `|L+0x20|` (0x43CF77…0x43CFF8, 0x43D2AB…0x43D399), and so is the reflection's
+            let s = model.scale;
+            let (centre, ax1, ax2) = (gf.transform_point3(l.position) * s, gf.transform_vector3(l.axis1), gf.transform_vector3(l.axis2));
             let world = pos + rot * centre;
             let to_cam = self.camera.position - world;
             let d2 = to_cam.length_squared();
-            // the lamp's normal (`L+0x30`, the half-axes' cross product 0x532880, pointing into the
-            // car) against the view's forward axis — the camera's, not the line to the lamp
+            // the lamp's normal (the half-axes' cross product 0x532880, `CarModel::lamp_normal`, not the
+            // stored `L+0x30`) against the view's forward axis — the camera's, not the line to the lamp
             // (0x43D0BE…0x43D159)
             let facing = (rot * gf.transform_vector3(l.facing)).normalize_or_zero();
             let mut b = facing.dot(view).min(1.0);
@@ -353,8 +358,10 @@ impl App {
             }
             // the beam, whatever the glare's `b` (0x43DA7C…0x43DAAA)
             if l.night && !front_end && self.track.is_night() {
-                let (a1, a2) = (rot * ax1, rot * ax2);
-                let dir = rot * bf.transform_vector3(Vec3::Z);
+                // 0x43D4F0 builds both rings in the model's frame and sends them through the car's
+                // matrix: under a `.TINYCAR` the whole beam is at 0.4
+                let (a1, a2) = (rot * ax1 * s, rot * ax2 * s);
+                let dir = rot * bf.transform_vector3(Vec3::Z) * s;
                 let rgb = [((l.colour[0] >> 16) & 0xFF) as f32 / 255.0, ((l.colour[0] >> 8) & 0xFF) as f32 / 255.0, (l.colour[0] & 0xFF) as f32 / 255.0];
                 let mut v = [nfs_renderer::Vertex { position: [0.0; 3], normal: [0.0, 1.0, 0.0], uv: [0.0; 2], color: [0.0; 4] }; 18];
                 for (k, &(t0, t1)) in T.iter().enumerate() {
@@ -407,7 +414,7 @@ impl App {
                 continue;
             }
             let (gf, bf) = model.lamp_frames(l);
-            let world = pos + rot * gf.transform_point3(l.position);
+            let world = pos + rot * gf.transform_point3(l.position) * model.scale;
             let fwd = (rot * bf.transform_vector3(Vec3::Z)).normalize_or_zero();
             if fwd == Vec3::ZERO {
                 continue;

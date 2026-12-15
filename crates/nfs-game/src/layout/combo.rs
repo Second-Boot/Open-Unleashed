@@ -49,7 +49,12 @@ impl LayoutScreen {
     /// 0xCC000000 at 0x521620…0x521636, each left in `eax` and clobbered by the next call), and
     /// nine more follow. Re-read from the image 2026-09-21 and it agrees with §4.98 exactly. The knob's travel is the
     /// port's own scroll position, the same reading §4.45 makes for the list box.
-    pub(super) fn combo_scrollbar(&self, out: &mut Vec<Sprite>, aspect: f32, x: f32, y: f32, h: f32, rows: usize, first: usize, tint: &dyn Fn([u8; 4]) -> [f32; 4]) {
+    ///
+    /// **The list box's bar is this one too** (ISS26-SCROLL-TRACK, 2026-12-16): `FeListBox` draws in `FeComboBox`'s
+    /// slot 27 0x4C5810 and its bar is `[this+0x1B8]`, the object 0x4C516A builds with 0x4DADB0 and 0x4C693D paints with
+    /// 0x4DB530 (the only callers of 0x4DB530 are 0x4C2FA6, the chat box, and 0x4C693D). No shipped layout names
+    /// `NFS5.VerticalSlider`. `index` is the widget the bar belongs to, for the hovered / held arrow frame.
+    pub(super) fn combo_scrollbar(&self, out: &mut Vec<Sprite>, aspect: f32, index: usize, x: f32, y: f32, h: f32, rows: usize, first: usize, tint: &dyn Fn([u8; 4]) -> [f32; 4]) {
         const W: f32 = 16.0;
         const ARROW_H: f32 = COMBO_ARROW_H;
         out.push(self.quad(aspect, x, y, W, h, tint([0xFE, 0xDD, 0x81, 0x80])));
@@ -60,7 +65,7 @@ impl LayoutScreen {
             // it against the region the hit test 0x4DB2F0 wrote. §4.101.
             let frame = |base: usize, region: u32| {
                 a[base + match self.combo_scroll {
-                    Some((_, r, held)) if r == region => usize::from(held) + 1,
+                    Some((i, r, held)) if i == index && r == region => usize::from(held) + 1,
                     _ => 0,
                 }]
             };
@@ -136,6 +141,9 @@ impl LayoutScreen {
     /// combo's own geometry passed the plain row count instead, which is why the combo scrollbar's
     /// knob height, travel and hit-test disagreed with the list box's for the same shape of list.
     pub(super) fn combo_scroll_geom(&self, i: usize) -> Option<(f32, f32, f32, usize, usize)> {
+        if self.classes.get(i) == Some(&WidgetClass::ListBox) {
+            return self.list_scroll_geom(i);
+        }
         let e = self.layout.elements.get(i)?;
         let (rows, _) = self.lists.get(&i)?;
         if rows.is_empty() {
@@ -184,6 +192,14 @@ impl LayoutScreen {
                 0 => None,
                 n => Some((i, n)),
             };
+        }
+        // a list box's bar is the same `FeListScrollBar` (ISS26-SCROLL-TRACK): its hit test 0x4DB2F0 too
+        for i in (0..self.layout.elements.len()).filter(|&i| self.classes.get(i) == Some(&WidgetClass::ListBox)) {
+            if let Some((x, y, h, rows, first)) = self.list_scroll_geom(i)
+                && let n @ 1.. = scrollbar_region(x, y, h, rows, first, px, py)
+            {
+                return Some((i, n));
+            }
         }
         let mut keys: Vec<usize> = self.groups.keys().copied().collect();
         keys.sort_unstable();

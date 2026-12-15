@@ -240,25 +240,13 @@ impl LayoutScreen {
         n
     }
 
-    /// A list's scrollbar, in design coordinates, when it has one.
-    ///
-    /// The regions are the ones `0x4D0CC0` hit-tests: **1** the decrement button `[+0xE0]`, **2**
-    /// the increment button `[+0xE4]`, **3** the knob `[+0xDC]`, and 4 / 5 the track either side
-    /// of it. `VerticalSlider.ctr` places them — `decrement_button` at `0,7` with `weeicons.fsh`
-    /// **13**, `increment_button` at the bottom with **14**, the knob
-    /// `decrement_button.size.width × 15`.
-    pub fn list_scrollbar(&self, index: usize) -> Option<ListScrollbar> {
-        if let Some((k, j)) = self.route(index) {
-            let g = self.groups.get(&k)?;
-            let (gx, gy) = self.position_of(self.layout.elements.get(k)?);
-            let mut b = g.list_scrollbar(j)?;
-            for r in [&mut b.up, &mut b.down, &mut b.knob] {
-                r.0 += gx;
-                r.1 += gy;
-            }
-            b.track_top += gy;
-            return Some(b);
-        }
+    /// A list box's bar, `(x, y, height, positions, first)` — the numbers `combo_scrollbar` and the hit test
+    /// `scrollbar_region` take. The bar is `FeComboBox`'s own `FeListScrollBar` (0x4DADB0, laid out by 0x4DAF10, §4.90),
+    /// at the strip the selection box gave up (0x4C5421 takes 0x4DB030's 16 off its width) and the box's full
+    /// `selectionboxmaxheight`; its model answers `rowsWalkedUp + 2` positions (0x4C550A, §4.59). `None` while the rows
+    /// fit. *(Until ISS26-SCROLL-TRACK, 2026-12-16, the port drew and hit-tested the list box's bar as
+    /// `VerticalSlider.ctr`'s amber track; no shipped layout uses that class.)*
+    pub(super) fn list_scroll_geom(&self, index: usize) -> Option<(f32, f32, f32, usize, usize)> {
         let e = self.layout.elements.get(index)?;
         let (rows, _) = self.lists.get(&index)?;
         let max_h = self.attr_num(e, "selectionboxmaxheight").unwrap_or(0.0) as f32;
@@ -272,33 +260,32 @@ impl LayoutScreen {
             Some(v) => self.ev_pair(e, v, 0).map(|(a, b)| (x + a as f32, y + b as f32)).unwrap_or((x, y)),
             None => (x, y),
         };
-        let sx = px + width - LIST_SCROLLBAR_W;
-        let art = |n: usize| self.shapes.get(&("weeicons.fsh".to_string(), n)).copied();
-        let (uw, uh) = art(13).map(|(_, w, h)| (w, h)).unwrap_or((LIST_SCROLLBAR_W, 8.0));
-        let (dw, dh) = art(14).map(|(_, w, h)| (w, h)).unwrap_or((LIST_SCROLLBAR_W, 8.0));
-        let base = py + uh;
-        let span = (max_h - LIST_KNOB_H - uh).max(0.0);
-        // `+2`, not `+1`: the list's tick hands the scrollbar `rowsWalkedUp + 2` (0x4C550A) and
-        // the model keeps that as its **count** (`[model+0x14]`, slot 24 at 0x4BC310), so there is
-        // one position past the last full page — the list can be scrolled one row further and show
-        // a blank line. §4.59.
         let positions = self.last_first_row(index, rows) + 2;
-        let at = self.scroll.get(&index).copied().unwrap_or(0);
-        let dy = if positions > 1 { at as f32 * span / (positions - 1) as f32 } else { 0.0 };
-        // A press on the **track** (regions 4 and 5, 0x4D0995) leaves the model alone and moves the
-        // knob's own rect so its top sits at the pointer (0x4D0A0A / 0x4D0A18 → 0x5276E0), then
-        // re-runs the hit test so the region becomes the knob. It lasts until the first move, which
-        // puts the model somewhere and re-places the knob from it (slot 11).
-        let ky = match self.knob_at {
-            Some((i, y)) if i == index => y,
-            _ => base + dy,
-        };
+        Some((px + width - LIST_SCROLLBAR_W, py, max_h, positions, self.scroll.get(&index).copied().unwrap_or(0)))
+    }
+
+    /// A list's scrollbar, in design coordinates, when it has one: the four rectangles of
+    /// [`Self::list_scroll_geom`]'s `FeListScrollBar` (0x4DAF10's layout, the knob 0x4DB220's).
+    pub fn list_scrollbar(&self, index: usize) -> Option<ListScrollbar> {
+        if let Some((k, j)) = self.route(index) {
+            let g = self.groups.get(&k)?;
+            let (gx, gy) = self.position_of(self.layout.elements.get(k)?);
+            let mut b = g.list_scrollbar(j)?;
+            for r in [&mut b.up, &mut b.down, &mut b.knob] {
+                r.0 += gx;
+                r.1 += gy;
+            }
+            b.track_top += gy;
+            return Some(b);
+        }
+        let (x, y, h, positions, at) = self.list_scroll_geom(index)?;
+        let (ky, knob_h, travel) = combo_knob(y, h, positions, at);
         Some(ListScrollbar {
-            up: (sx, py + 7.0, uw, uh),
-            down: (sx, py + max_h - dh, dw, dh),
-            knob: (sx, ky, uw, LIST_KNOB_H),
-            track_top: base,
-            span,
+            up: (x, y, LIST_SCROLLBAR_W, COMBO_ARROW_H),
+            down: (x, y + h - COMBO_ARROW_H, LIST_SCROLLBAR_W, COMBO_ARROW_H),
+            knob: (x + 1.0, ky, 14.0, knob_h),
+            track_top: y + COMBO_ARROW_H,
+            span: travel as f32,
             positions,
             at,
         })
@@ -315,8 +302,6 @@ impl LayoutScreen {
         let Some((rows, _)) = self.lists.get(&index) else { return };
         let last = self.last_first_row(index, rows) as i32;
         self.scroll.insert(index, at.clamp(0, last + 1) as usize);
-        // the model moved, so slot 11 re-places the knob from it and the parked position is gone
-        self.knob_at = None;
     }
 
     /// Which row of a list the pointer is on, in the same walk `FeListBox`'s slot 8 uses —
@@ -377,19 +362,6 @@ impl LayoutScreen {
         }
         let row = (y.floor() as i32 - top).wrapping_mul(7) / span;
         usize::try_from(row).ok().filter(|r| *r < rows)
-    }
-
-    /// Park a list's knob where a press on the **track** put it, until the model moves
-    /// (`RE/notes/controls.md` §4.46 — the tail of 0x4D0995). `None` gives it back to the model.
-    pub fn park_knob(&mut self, index: usize, y: Option<f32>) {
-        if let Some((k, j)) = self.route(index) {
-            let dy = self.layout.elements.get(k).map(|e| self.position_of(e).1).unwrap_or(0.0);
-            if let Some(g) = self.groups.get_mut(&k) {
-                g.park_knob(j, y.map(|v| v - dy));
-            }
-            return;
-        }
-        self.knob_at = y.map(|v| (index, v));
     }
 
     /// Hand an `NFS5.3DCAR` the offscreen view its car was rendered into. The view covers the whole
