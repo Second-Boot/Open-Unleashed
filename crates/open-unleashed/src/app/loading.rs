@@ -54,8 +54,12 @@ impl App {
             n.send_loading_step(step);
             input.rows = n.loading_rows(r);
         }
+        // ISS36-VRAM-LEAK: the loading screen outlives the race (`gpu_owned.rs`): what it makes is not the race's
+        r.capture_barrier();
         let rl = self.fe.race_loading.get_or_insert_with(|| nfs_game::layout::loading::RaceLoading::new(r));
-        rl.step(r, &self.paths, step, &input)
+        let shown = rl.step(r, &self.paths, step, &input);
+        r.capture_end();
+        shown
     }
 
     /// **0x4A4A70(`step`)**, drawn and presented at once — the loading screen between the front

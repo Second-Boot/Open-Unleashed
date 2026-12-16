@@ -1209,6 +1209,9 @@ impl App {
 
     /// Stage "pools" — after step 9: the sprite, beam, skid, flare, particle and weather draws out of `common.fsh` / `particle.fsh`.
     pub(super) fn race_stage_pools(&mut self, renderer: &mut Renderer) {
+        // ISS36-VRAM-LEAK: the front end's own glare sprites (`fe_load_lamp_sprites`) are replaced by the race's below: given back
+        // (their slots wait for the race's release to be handed out again, `gpu_owned.rs`)
+        renderer.release_set(std::mem::take(&mut self.draws.fe_lamp_gpu));
         // `GameData/Render/common.fsh`: `SKDP` is the skid marks' texture (the one the original's
         // per-surface table points at throughout, 0x5D00E8) and `SHAD` the shadow every car casts
         // (0x43B960 looks it up by that FourCC)

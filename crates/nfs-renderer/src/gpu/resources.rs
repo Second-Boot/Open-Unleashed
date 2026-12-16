@@ -98,16 +98,17 @@ impl Core {
                 Cmd::ReleaseTexture(t) => self.release_texture(t),
                 Cmd::ReleaseMesh(m) => self.release_mesh(m),
                 Cmd::RecycleReleased => self.recycle_released(),
+                Cmd::ReleaseMaterial(m) => self.release_material(m),
                 Cmd::Resize(w, h) => self.resize(w, h),
                 Cmd::LensProbe(on) => self.set_lens_enabled(on),
-                Cmd::CreateMaterial(d) => {
-                    self.create_material(d);
+                Cmd::CreateMaterial(d, at) => {
+                    self.create_material_at(d, at);
                 }
-                Cmd::DuplicateMaterial { id, texture } => {
-                    self.duplicate_material_texture(id, texture);
+                Cmd::DuplicateMaterial { id, texture, at } => {
+                    self.duplicate_material_texture_at(id, texture, at);
                 }
-                Cmd::DynamicMesh(m) => {
-                    self.upload_dynamic_mesh(&m);
+                Cmd::DynamicMesh(m, at) => {
+                    self.upload_dynamic_mesh(&m, at);
                 }
                 Cmd::ReflUpload(size, faces) => self.upload_refl_faces(size, &faces),
                 Cmd::ReflFace(j) => self.render_refl_face(&j),
@@ -152,8 +153,9 @@ impl Core {
     }
 
     /// A mesh whose vertices are rewritten every frame — [`Self::write_mesh_vertices`]. The index
-    /// buffer and the index count are fixed at upload; only the vertex data moves.
-    pub fn upload_dynamic_mesh(&mut self, mesh: &MeshData) -> MeshId {
+    /// buffer and the index count are fixed at upload; only the vertex data moves. ISS36-VRAM-REUSE: at slot `at`, the one the front
+    /// handed out (a released mesh's, or the next).
+    pub fn upload_dynamic_mesh(&mut self, mesh: &MeshData, at: MeshId) -> MeshId {
         let vertex_buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("dynamic mesh vb"),
             contents: bytemuck::cast_slice(&mesh.vertices),
@@ -172,8 +174,7 @@ impl Core {
             (c, r * DYNAMIC_BOUNDS_SLACK)
         };
         let alpha_one = crate::solid::vertex_bytes_alpha_one(bytemuck::cast_slice(&mesh.vertices));
-        self.res.meshes.push(GpuMesh::dynamic(vertex_buf, index_buf, serial, mesh.indices.len() as u32, bounds, alpha_one));
-        MeshId(self.res.meshes.len() as u32 - 1)
+        self.add_mesh(GpuMesh::dynamic(vertex_buf, index_buf, serial, mesh.indices.len() as u32, bounds, alpha_one), at)
     }
 
     /// Queue a vertex write for the next frame's encoder (`flush_mesh_writes`); empty writes are
@@ -233,14 +234,29 @@ impl Core {
         self.submit_frame();
     }
 
-    /// ENHANCEMENT ENH-LIVELEAK: a static mesh's table slot - a recycled one (a released twin's, see [`Self::recycle_released`]) or a new one.
-    pub(super) fn add_mesh(&mut self, m: GpuMesh) -> MeshId {
-        if let Some(i) = self.res.free_mesh.pop() {
-            self.res.meshes[i as usize] = m;
-            return MeshId(i);
+    /// ENHANCEMENT ENH-LIVELEAK: a mesh's table slot. ISS36-VRAM-REUSE: the front hands the slot out (`Renderer::upload_mesh` /
+    /// `upload_dynamic_mesh`: a released one's after a recycle, or the next), static and dynamic meshes alike, so the front's mirror and
+    /// this table agree on every id without a round trip.
+    pub(super) fn add_mesh(&mut self, m: GpuMesh, at: MeshId) -> MeshId {
+        // ISS36-VRAM-LEAK: one more live mesh in its arena chunk
+        if m.arena
+            && let Some(c) = self.res.arena_live.get_mut(&m.vb_serial)
+        {
+            c.0 += 1;
         }
-        self.res.meshes.push(m);
-        MeshId(self.res.meshes.len() as u32 - 1)
+        let i = at.0 as usize;
+        if i < self.res.meshes.len() {
+            debug_assert!(self.res.meshes[i].released, "mesh slot {i} handed out while live");
+            self.res.meshes[i] = m;
+            // ISS36-VRAM-LEAK: a recycled slot inherits no refined twin
+            if let Some(t) = self.res.mesh_twin.get_mut(i) {
+                *t = None;
+            }
+        } else {
+            debug_assert_eq!(i, self.res.meshes.len(), "mesh id handed out by the front differs from the core's");
+            self.res.meshes.push(m);
+        }
+        at
     }
 
     /// ENHANCEMENT ENH-LIVELEAK: a texture's table slot, as [`Self::add_mesh`].
@@ -248,21 +264,25 @@ impl Core {
         if let Some(i) = self.res.free_tex.pop() {
             self.res.textures[i as usize] = t;
             self.res.released_textures.remove(&i);
+            // ISS36-VRAM-LEAK: a recycled slot inherits no HD twin
+            if let Some(w) = self.res.tex_twin.get_mut(i as usize) {
+                *w = None;
+            }
             return TextureId(i);
         }
         self.res.textures.push(t);
         TextureId(self.res.textures.len() as u32 - 1)
     }
 
-    /// ENHANCEMENT ENH-LIVELEAK: the texture / mesh slots released so far may be handed out again. The app calls it when a live pass is
+    /// ENHANCEMENT ENH-LIVELEAK: the texture slots released so far may be handed out again. The app calls it when a live pass is
     /// complete: until then a model that has not adopted its new twins yet may still release an id the first one already released, and
-    /// that must not hit a new owner of the slot.
+    /// that must not hit a new owner of the slot. (ISS36-VRAM-REUSE: the mesh slots are the front's to hand out, `Renderer::recycle_released`.)
     pub(crate) fn recycle_released(&mut self) {
         self.res.free_tex.append(&mut self.res.pending_tex);
-        self.res.free_mesh.append(&mut self.res.pending_mesh);
     }
 
-    pub fn upload_mesh(&mut self, mesh: &MeshData) -> MeshId {
+    /// A static mesh into the arena, at slot `at` (the front's, see [`Self::add_mesh`]).
+    pub fn upload_mesh(&mut self, mesh: &MeshData, at: MeshId) -> MeshId {
         // a queued write below lands before the next submit: the passes recorded so far (which may draw a released mesh's
         // ranges this one reuses) go first
         self.submit_frame();
@@ -286,7 +306,7 @@ impl Core {
             }
             let (c, r, shape) = csm::mesh_bounds(&mesh.vertices);
             let (vertex, index) = (BufRange { buf: f.vertex_buf, offset: f.vertex_offset, len: vlen, cap: f.vertex_cap }, BufRange { buf: f.index_buf, offset: f.index_offset, len: ilen, cap: f.index_cap });
-            return self.add_mesh(GpuMesh::in_arena(vertex, index, f.serial, mesh.indices.len() as u32, (c, r), shape, crate::solid::vertex_bytes_alpha_one(vbytes)));
+            return self.add_mesh(GpuMesh::in_arena(vertex, index, f.serial, mesh.indices.len() as u32, (c, r), shape, crate::solid::vertex_bytes_alpha_one(vbytes)), at);
         }
         let fits = self.res.arena.as_ref().is_some_and(|a| a.vertex_used + vreserve <= a.vertex_buf.size() && a.index_used + ireserve <= a.index_buf.size());
         if !fits {
@@ -298,9 +318,11 @@ impl Core {
             let make = |label: &'static str, usage: wgpu::BufferUsages, need: u64| {
                 self.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: ARENA_CHUNK.max(need), usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: true })
             };
-            self.res.arena_bytes += 2 * ARENA_CHUNK.max(vreserve.max(ireserve));
+            let chunk = 2 * ARENA_CHUNK.max(vreserve.max(ireserve));
+            self.res.arena_bytes += chunk;
             let serial = self.res.buffer_serial;
             self.res.buffer_serial += 1;
+            self.res.arena_live.insert(serial, (0, chunk));
             self.res.arena = Some(MeshArena {
                 serial,
                 vertex_buf: make("mesh arena vb", wgpu::BufferUsages::VERTEX, vreserve),
@@ -332,7 +354,7 @@ impl Core {
         let (centre, radius, shape) = csm::mesh_bounds(&mesh.vertices);
         let (vertex, index) = (BufRange { buf: a.vertex_buf.clone(), offset: vertex_offset, len: vlen, cap: vreserve }, BufRange { buf: a.index_buf.clone(), offset: index_offset, len: ilen, cap: ireserve });
         let g = GpuMesh::in_arena(vertex, index, a.serial, mesh.indices.len() as u32, (centre, radius), shape, crate::solid::vertex_bytes_alpha_one(vbytes));
-        self.add_mesh(g)
+        self.add_mesh(g, at)
     }
 
     /// Unmap the mesh arena so the GPU can read it: what [`Self::upload_mesh`] copied into the mapped
@@ -504,7 +526,20 @@ impl Core {
     /// ENHANCEMENT ENH-LIVELEAK: the stub is one shared image (no allocation per release), the writes still queued for the texture are
     /// dropped, and a second release of the same id does nothing.
     pub(crate) fn release_texture(&mut self, id: TextureId) {
-        if id == self.res.white || id.0 as usize >= self.res.textures.len() || self.offscreen.contains_key(&id.0) || !self.res.released_textures.insert(id.0) {
+        if id.0 as usize >= self.res.textures.len() || self.offscreen.contains_key(&id.0) || self.res.released_textures.contains(&id.0) {
+            return;
+        }
+        self.retire_texture(id);
+        // ISS36-VRAM-LEAK: the texture's HD twin goes with it (nothing shows a twin of a released texture)
+        if let Some(twin) = self.res.tex_twin.get_mut(id.0 as usize).and_then(Option::take) {
+            self.release_texture(twin);
+        }
+    }
+
+    /// ISS36-VRAM-LEAK: a texture slot no owner holds any more (an offscreen target replaced by one of another size): the shared stub
+    /// in its place, its queued writes dropped, the slot waiting for the next recycle.
+    pub(super) fn retire_texture(&mut self, id: TextureId) {
+        if id == self.res.white || !self.res.released_textures.insert(id.0) {
             return;
         }
         if self.res.stub_texture.is_none() {
@@ -531,19 +566,48 @@ impl Core {
             self.res.buffer_serial += 1;
         }
         let (svb, sib, stub_serial) = self.res.mesh_stub.clone().expect("stub made");
-        self.res.pending_mesh.push(id.0);
         let m = &mut self.res.meshes[i];
         let old = std::mem::replace(m, GpuMesh::stub(svb, sib, stub_serial));
         if old.arena {
-            self.res.free_slots.push(FreeMeshSlot { serial: old.vb_serial, vertex_buf: old.vertex_buf, vertex_offset: old.vertex_offset, vertex_cap: old.cap.0, index_buf: old.index_buf, index_offset: old.index_offset, index_cap: old.cap.1 });
+            let serial = old.vb_serial;
+            self.res.free_slots.push(FreeMeshSlot { serial, vertex_buf: old.vertex_buf, vertex_offset: old.vertex_offset, vertex_cap: old.cap.0, index_buf: old.index_buf, index_offset: old.index_offset, index_cap: old.cap.1 });
+            self.arena_mesh_gone(serial);
         } else {
             self.res.arena_bytes = self.res.arena_bytes.saturating_sub(old.cap.0 + old.cap.1);
+        }
+        // ISS36-VRAM-LEAK: the mesh's refined twin goes with it
+        if let Some(twin) = self.res.mesh_twin.get_mut(i).and_then(Option::take) {
+            self.release_mesh(twin);
+        }
+    }
+
+    /// ISS36-VRAM-LEAK: a mesh of arena chunk `serial` was released. When it was the chunk's last live one, its free ranges are
+    /// forgotten: an old chunk is dropped (its buffers go with the last clone, the GPU's own frames in flight keep theirs until done),
+    /// the chunk being filled starts again from its beginning.
+    fn arena_mesh_gone(&mut self, serial: u32) {
+        let Some(c) = self.res.arena_live.get_mut(&serial) else { return };
+        c.0 = c.0.saturating_sub(1);
+        if c.0 > 0 {
+            return;
+        }
+        let bytes = c.1;
+        self.res.free_slots.retain(|f| f.serial != serial);
+        match self.res.arena.as_mut().filter(|a| a.serial == serial) {
+            Some(a) => {
+                a.vertex_used = 0;
+                a.index_used = 0;
+            }
+            None => {
+                self.res.arena_live.remove(&serial);
+                self.res.arena_bytes = self.res.arena_bytes.saturating_sub(bytes);
+            }
         }
     }
 
     /// ENHANCEMENT ENH-LIVELEAK: what is resident now (see [`ResourceStats`]).
     pub(crate) fn resource_stats(&self) -> ResourceStats {
-        let mut st = ResourceStats { textures: self.res.textures.len(), meshes: self.res.meshes.len(), materials: self.res.materials.len(), arena_bytes: self.res.arena_bytes, ..Default::default() };
+        let mut st = ResourceStats { textures: self.res.textures.len(), meshes: self.res.meshes.len(), materials: self.res.materials.len(), arena_bytes: self.res.arena_bytes, arena_chunks: self.res.arena_live.len(), ..Default::default() };
+        st.materials_live = self.res.materials.iter().filter(|m| !m.released).count();
         for (i, t) in self.res.textures.iter().enumerate() {
             if self.res.released_textures.contains(&(i as u32)) {
                 continue;

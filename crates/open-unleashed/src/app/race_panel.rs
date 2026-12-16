@@ -440,12 +440,15 @@ impl App {
         }
         let Some(r) = self.renderer.as_mut() else { return };
         self.panel.font_tried = true;
+        // ISS36-VRAM-LEAK: loaded once for the whole run, not a race's (`gpu_owned.rs`)
+        r.capture_barrier();
         self.panel.white = Some(r.upload_texture(&TextureData::single(1, 1, vec![255, 255, 255, 255])));
         let dir = self.paths.game_data().join("DashHud");
         self.panel.font = GamePaths::find_file(&dir, "UniversC12b.ffn")
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|d| nfs_formats::fnt::Font::parse(&d).ok())
             .map(|f| BitmapFont::upload(r, f));
+        r.capture_end();
         if self.panel.font.is_none() {
             tracing::warn!("race panel: UniversC12b.ffn not found, no text");
         }

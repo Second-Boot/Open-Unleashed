@@ -4,16 +4,19 @@
 //! own car, the opponents, the traffic, the police: [`crate::Spots`]) at the lamp centres of the car
 //! model's `CARG` slots 0 / 1, shining along the car's forward axis pitched a little down. The main
 //! shader (`shader.wgsl`, `spot_light`) adds, to every receiver, `texture * E` where `E` is the sum of
-//! the lamps' irradiance: a smooth cone ([`CONE_OUTER_DEG`] / [`CONE_INNER_DEG`] half angles), a range
+//! the lamps' irradiance: a headlamp's beam (`spot_shape`; ISS32-ENH-OVERLAP, 2026-12-16): an oval wide sideways (about
+//! ±40 deg, a brighter middle about ±10 deg), low, cut off just below the lamp's horizon so nothing above it is lit (TEST GLUE
+//! `NFS_E15_SHAPE=wide`: the round cone of [`CONE_OUTER_DEG`] / [`CONE_INNER_DEG`] half angles instead, variant B), a range
 //! falloff to [`RANGE`] metres, a warm white, `n.l` with a floor on the track (it has no lighting
 //! model of its own: its colour is baked vertex light x texture, so the road lit at a grazing angle is
-//! given the floor instead of a physical 0.02). It is laid **over** what the original made - the
-//! projected `night.psh` beam, the `HEAD` decal and the glare sprites stay as they are - so the spot
-//! only adds. Receivers are the ones E9 has: the track's items ([`crate::CSM_RECEIVE`]) and the cars
+//! given the floor instead of a physical 0.02). The camera's own car's pair takes the place of the original's own light of
+//! that car - the projected `night.psh` beam and the `HEAD` decal fade by `Spots::own_share` - and is as bright on the road
+//! as that light was ([`GAIN_OVAL`]); the other cars' spots add (the original lights nothing with them), the glare sprites
+//! stay. Receivers are the ones E9 has: the track's items ([`crate::CSM_RECEIVE`]) and the cars
 //! (a `R3DLightLayer` with a direction).
 //!
-//! Shadows (level 2): the camera's own car's lamp pair shares one perspective shadow map, 1024^2, from
-//! the pair's midpoint along its axis ([`FOV_DEG`] wide, near [`NEAR`], far [`RANGE`] + 10). The casters
+//! Shadows (level 2): the camera's own car's lamp pair shares one perspective shadow map, 2048^2, from
+//! the pair's midpoint along its axis ([`FOV_H_DEG`] x [`FOV_V_DEG`] wide, near [`NEAR`], far [`RANGE`] + 10). The casters
 //! are E9's (`csm_caster`: the cars, the roadside scenery); the car itself is left out (it stands at the
 //! lamp). The other cars' lamps are lights without shadows. Reuses E9's two shadow pipelines and the
 //! `shadow.wgsl` vertex stage: the matrix is a perspective one, the vertex stage's `z` pancake
@@ -25,16 +28,33 @@ use super::*;
 use bytemuck::Zeroable;
 use glam::{Mat4, Vec3, Vec4};
 
-/// Half angle of the cone where it has faded to nothing, degrees.
-pub(super) const CONE_OUTER_DEG: f32 = 17.0;
-/// Half angle up to which it is at full strength, degrees.
-pub(super) const CONE_INNER_DEG: f32 = 6.0;
+/// ISS32-ENH-OVERLAP variant B (TEST GLUE `NFS_E15_SHAPE=wide`, comparison only): the round cone's half angle where it has faded to
+/// nothing and up to which it is at full strength, degrees (until 2026-12-16 the only shape, 17 / 6).
+pub(super) const CONE_OUTER_DEG: f32 = 32.0;
+pub(super) const CONE_INNER_DEG: f32 = 12.0;
+/// ENHANCEMENT E15 (ISS32-ENH-OVERLAP, APPROXIMATION: enhancement content by eye): the light masks' (`light_mask.rs`) conservative
+/// half angle off the lamp's axis, degrees: wider than either shape reaches (the oval's ±40 deg sideways, ±71 deg in its widest
+/// foreground fan, its floor 35 deg down;
+/// `shader.wgsl` `spot_shape`; B's 32 deg)
+pub(super) const MASK_HALF_DEG: f32 = 80.0;
+/// The spots' strength per shape (oval, wide round), tuned so the lit road is as bright as the original's own pool (projector
+/// + `HEAD` decal, which the camera car's spots take over: `Spots::own_share`); the measured road crops are in
+/// `RE/notes/ENHANCEMENTS.md` E15 ISS32-ENH-OVERLAP
+pub(super) const GAIN_OVAL: f32 = 3.2;
+pub(super) const GAIN_WIDE: f32 = 3.0;
+/// The foreground taper (MONACO-TUNNEL, ISS32-ENH-OVERLAP): the share of the light at the lamp and the distance (m) where it is
+/// whole. Was 0.15 / 20 while the spots were laid over the original's pool; now they stand for it, and it is brightest near the car
+pub(super) const NEAR_FLOOR: f32 = 0.15;
+pub(super) const NEAR_END: f32 = 20.0;
 /// The reach of a lamp, metres.
 pub(super) const RANGE: f32 = 70.0;
-/// The shadow frustum's full angle: the cone and the offset between the two lamps.
-const FOV_DEG: f32 = 44.0;
+/// The shadow frustum's full angles, horizontal and vertical (the oval and the offset between the two lamps; tall enough for the
+/// road from the bonnet's edge to the cut-off)
+const FOV_H_DEG: f32 = 84.0;
+const FOV_V_DEG: f32 = 34.0;
 const NEAR: f32 = 0.8;
-const SHADOW_SIZE: u32 = 1024;
+/// the map's side (2048: the frustum is about twice the old 44 deg one sideways, the texels stay as fine)
+const SHADOW_SIZE: u32 = 2048;
 /// The first two lamps' casters are left out within this distance of the pair's midpoint (the own car).
 const SELF_CLEAR: f32 = 2.8;
 /// A caster whose bounding sphere is larger than this (m) is left out (a hillside would fill the map).
@@ -61,6 +81,9 @@ pub(super) struct SpotUniform {
     mat: [[f32; 4]; 4],
     /// xyz the shadow's origin, w one texel in map coordinates
     origin: [f32; 4],
+    /// ISS32-ENH-OVERLAP: x the shape (1 the oval, 2 the wide round cone of `params.y` / `.z`), y the strength, z the foreground
+    /// taper's floor at the lamp, w the distance (m) where it is whole
+    shape: [f32; 4],
 }
 
 pub(super) struct SpotState {
@@ -107,19 +130,24 @@ pub(super) fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
 /// The shadow frustum's matrix for a lamp pair at `origin` shining along `dir` (unit): x, y the
 /// light's axes over `tan(fov / 2)`, `w` the distance along the axis, `z / w` 0 at `near`, 1 at `far`.
 pub(super) fn shadow_matrix(origin: Vec3, dir: Vec3, near: f32, far: f32) -> Mat4 {
-    shadow_matrix_tan(origin, dir, near, far, (FOV_DEG.to_radians() * 0.5).tan())
+    shadow_matrix_tan2(origin, dir, near, far, (FOV_H_DEG.to_radians() * 0.5).tan(), (FOV_V_DEG.to_radians() * 0.5).tan())
 }
 
 /// [`shadow_matrix`] with the frustum's `tan(half angle)` given (ENHANCEMENT E47's lamp maps fit theirs per frame).
 pub(super) fn shadow_matrix_tan(origin: Vec3, dir: Vec3, near: f32, far: f32, t: f32) -> Mat4 {
+    shadow_matrix_tan2(origin, dir, near, far, t, t)
+}
+
+/// [`shadow_matrix_tan`] with its own `tan(half angle)` across (`tx`, along `light_axes`' first, level axis) and up (`ty`).
+pub(super) fn shadow_matrix_tan2(origin: Vec3, dir: Vec3, near: f32, far: f32, tx: f32, ty: f32) -> Mat4 {
     let (ax, ay) = csm::light_axes(dir);
     let a = far / (far - near);
     let b = -far * near / (far - near);
-    let (ox, oy, od) = (ax.dot(origin) / t, ay.dot(origin) / t, dir.dot(origin));
+    let (ox, oy, od) = (ax.dot(origin) / tx, ay.dot(origin) / ty, dir.dot(origin));
     Mat4::from_cols(
-        Vec4::new(ax.x / t, ay.x / t, dir.x * a, dir.x),
-        Vec4::new(ax.y / t, ay.y / t, dir.y * a, dir.y),
-        Vec4::new(ax.z / t, ay.z / t, dir.z * a, dir.z),
+        Vec4::new(ax.x / tx, ay.x / ty, dir.x * a, dir.x),
+        Vec4::new(ax.y / tx, ay.y / ty, dir.y * a, dir.y),
+        Vec4::new(ax.z / tx, ay.z / ty, dir.z * a, dir.z),
         Vec4::new(-ox, -oy, -od * a + b, -od),
     )
 }
@@ -139,6 +167,11 @@ impl Core {
             u.dir[i] = [d.x, d.y, d.z, 0.0];
         }
         u.params = [(s.n as usize).min(crate::MAX_SPOTS) as f32, CONE_OUTER_DEG.to_radians().cos(), CONE_INNER_DEG.to_radians().cos(), RANGE];
+        // ISS32-ENH-OVERLAP: the oval (variant A); TEST GLUE `NFS_E15_SHAPE=wide` the wide round cone (variant B), `NFS_E15_GAIN` a strength
+        let f = crate::dbg::flags();
+        let (shape, gain) = if f.e15_wide { (2.0, GAIN_WIDE) } else { (1.0, GAIN_OVAL) };
+        let (floor_, end) = f.e15_near.unwrap_or((NEAR_FLOOR, NEAR_END));
+        u.shape = [shape, f.e15_gain.unwrap_or(gain), floor_, end];
         let far = RANGE + SPOT_FAR_MARGIN;
         let mut shadow = None;
         if level >= 2 && s.shadowed > 0 {
@@ -147,7 +180,8 @@ impl Core {
             let dir = (a.dir + b.dir).normalize_or_zero();
             if dir != Vec3::ZERO {
                 let m = shadow_matrix(origin, dir, NEAR, far);
-                u.shadow = [s.shadowed as f32, 2.0 * (FOV_DEG.to_radians() * 0.5).tan() / SHADOW_SIZE as f32, NEAR, far];
+                // (the texel's world size at 1 m: the wider, horizontal one)
+                u.shadow = [s.shadowed as f32, 2.0 * (FOV_H_DEG.to_radians() * 0.5).tan() / SHADOW_SIZE as f32, NEAR, far];
                 u.mat = m.to_cols_array_2d();
                 u.origin = [origin.x, origin.y, origin.z, 1.0 / SHADOW_SIZE as f32];
                 shadow = Some((m, origin, dir));
@@ -170,7 +204,7 @@ impl Core {
         self.spot.uniform.write(&mut self.belt, encoder, &frame.uniform);
         let Some((m, origin, dir)) = frame.shadow else { return };
         self.spot.light.write(&mut self.belt, encoder, 0, &m.to_cols_array_2d());
-        let half = (FOV_DEG * 0.5).to_radians();
+        let half = (FOV_H_DEG * 0.5).to_radians();
         let mut list = std::mem::take(&mut self.spot.list);
         list.clear();
         list.extend(
@@ -226,7 +260,7 @@ mod tests {
         assert!((mid.x / mid.w).abs() < 1e-4 && (mid.y / mid.w).abs() < 1e-4);
         // a point at the frustum's edge angle lands on the border
         let (ax, _) = csm::light_axes(d);
-        let edge = o + d * 30.0 + ax * (30.0 * (FOV_DEG.to_radians() * 0.5).tan());
+        let edge = o + d * 30.0 + ax * (30.0 * (FOV_H_DEG.to_radians() * 0.5).tan());
         let e = m * edge.extend(1.0);
         assert!(((e.x / e.w).abs() - 1.0).abs() < 1e-3, "{e:?}");
     }

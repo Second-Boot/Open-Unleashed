@@ -423,6 +423,11 @@ impl App {
         self.sky = None;
         self.scene = Scene::default();
         self.hud_teardown();
+        // ISS36-VRAM-LEAK: the race's GPU resources go with it (`gpu_owned.rs`; without a renderer in hand now, at the next race)
+        if let Some(mut r) = self.renderer.take() {
+            self.race_gpu_release(&mut r);
+            self.renderer = Some(r);
+        }
     }
 
     /// **The HUD torn down — 0x425330**, from the sim shutdown 0x4B68F0 (0x4B6A23), which runs only

@@ -7,7 +7,8 @@
 //! * a street lamp's term is 0 where the point is at or beyond its radius (`dist >= radius`: `continue`) and where the point is
 //!   not below the lamp (the downward cone `smoothstep(LAMP_CONE_START, .., l.y)` is 0 for `l.y <= 0.1`); a lamp of colour 0 (faded
 //!   out) adds `0 * w` and never takes a shadow slot (`gpu/lamps.rs` skips it), so it is left out too;
-//! * a spot's term is 0 at or beyond the range (`r = 0`) and outside its outer cone (`smoothstep(cos_outer, ..)` 0).
+//! * a spot's term is 0 at or beyond the range (`r = 0`) and more than `spot::MASK_HALF_DEG` off its axis (the oval's and the
+//!   wide round cone's shapes are 0 there, `shader.wgsl` `spot_shape`).
 //!
 //! An item's points lie in its mesh's bounding sphere (`GpuMesh::bounds`, taken at upload) moved by its transform (radius times
 //! the largest axis scale; the vertex stage moves no vertex off `model * position`), with a margin for the fragments' interpolation
@@ -62,7 +63,7 @@ impl LightCull {
         for (o, p) in spots.iter_mut().zip(s.lamps.iter().take(ns)) {
             *o = (p.pos, p.dir.normalize_or_zero());
         }
-        Self { lamps, nl, spots, ns, half: (spot::CONE_OUTER_DEG + MARGIN_DEG).to_radians(), range: spot::RANGE }
+        Self { lamps, nl, spots, ns, half: (spot::MASK_HALF_DEG + MARGIN_DEG).to_radians(), range: spot::RANGE }
     }
 
     /// The masks of every light of the frame (an item without usable bounds).
@@ -143,7 +144,7 @@ mod tests {
         let lamps = [(Vec3::new(0.0, 8.0, 0.0), 20.0), (Vec3::new(40.0, 8.0, 0.0), 20.0), (Vec3::new(0.0, -2.0, 0.0), 30.0), (Vec3::new(-30.0, 6.0, 10.0), -24.0)];
         let spots = [(Vec3::new(0.0, 0.7, -20.0), Vec3::new(0.0, -0.05, 1.0).normalize()), (Vec3::new(10.0, 0.7, 0.0), Vec3::X)];
         let c = cull(&lamps, &spots);
-        let cos_outer = spot::CONE_OUTER_DEG.to_radians().cos();
+        let cos_outer = spot::MASK_HALF_DEG.to_radians().cos();
         let mut rng = 12345u32;
         let mut rnd = || {
             rng ^= rng << 13;

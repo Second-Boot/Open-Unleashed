@@ -386,6 +386,16 @@ impl LayoutScreen {
         self.car_views.get(&index).copied()
     }
 
+    /// ISS36-VRAM-REUSE (port-side resource management): every offscreen view this screen and its embedded screens show, so the
+    /// front end hands a view no screen shows any more to the next screen's widget instead of making another.
+    pub fn car_view_ids(&self) -> Vec<TextureId> {
+        let mut v: Vec<TextureId> = self.car_views.values().copied().collect();
+        for g in self.groups.values() {
+            v.extend(g.car_view_ids());
+        }
+        v
+    }
+
     /// The `NFS5.3DCAR` widgets on this screen.
     pub fn car_3d(&self) -> Vec<Car3dWidget> {
         self.layout

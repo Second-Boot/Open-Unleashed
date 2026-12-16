@@ -345,6 +345,11 @@ impl LayoutScreen {
     /// Load the fourteen pieces (`hud.fsh` entries 1…14, 0x4CB685 keeps all fifteen) into every
     /// screen of this tree that holds an `NFS5.HUD`.
     pub fn load_hud_preview_art(&mut self, r: &mut Renderer, paths: &GamePaths) {
+        // ISS36-VRAM-LEAK: what it makes is the screen's own (given back when the screen is dropped)
+        self.own(r, |s, r| s.load_hud_preview_art_owned(r, paths))
+    }
+
+    fn load_hud_preview_art_owned(&mut self, r: &mut Renderer, paths: &GamePaths) {
         let keys: Vec<usize> = self.groups.keys().copied().collect();
         for k in keys {
             if let Some(g) = self.groups.get_mut(&k) {

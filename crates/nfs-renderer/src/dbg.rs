@@ -70,6 +70,13 @@ pub(crate) struct Flags {
     /// TEST GLUE `NFS_CPU_FRAME=1` (CPU-FRAME, with `--perf-bench`): the CPU time of the frame's stages and its command counts
     /// logged (`prof::cpu_span`), on from the start
     pub cpu_frame: bool,
+    /// TEST GLUE `NFS_E15_SHAPE=wide` (ENHANCEMENT E15, ISS32-ENH-OVERLAP variant B, for comparison stills): the round cone made wider
+    /// instead of the oval one; unset = the oval (variant A)
+    pub e15_wide: bool,
+    /// TEST GLUE `NFS_E15_GAIN=<x>` (ENHANCEMENT E15, ISS32-ENH-OVERLAP): the spots' strength in place of the shape's own, for tuning
+    pub e15_gain: Option<f32>,
+    /// TEST GLUE `NFS_E15_NEAR=<floor>,<metres>` (ENHANCEMENT E15, ISS32-ENH-OVERLAP): the foreground taper, for tuning
+    pub e15_near: Option<(f32, f32)>,
 }
 
 /// TEST GLUE `NFS_E50_PERF=<comma-separated parts>` (ENHANCEMENT E50, E50-PERF): each part puts one of E50-PERF's renderer changes
@@ -182,6 +189,12 @@ impl Flags {
             e9_recv: std::env::var("NFS_E9_RECV").map(|v| E9Recv::parse(&v)).unwrap_or_default(),
             e50_perf: std::env::var("NFS_E50_PERF").map(|v| E50Perf::parse(&v)).unwrap_or_default(),
             cpu_frame: std::env::var("NFS_CPU_FRAME").is_ok_and(|v| matches!(v.trim(), "1" | "2")),
+            e15_wide: std::env::var("NFS_E15_SHAPE").is_ok_and(|v| v.trim() == "wide"),
+            e15_gain: std::env::var("NFS_E15_GAIN").ok().and_then(|v| v.trim().parse().ok()),
+            e15_near: std::env::var("NFS_E15_NEAR").ok().and_then(|v| {
+                let (a, b) = v.split_once(',')?;
+                Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+            }),
         }
     }
 }

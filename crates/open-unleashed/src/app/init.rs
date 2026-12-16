@@ -223,6 +223,8 @@ impl App {
                 ms: nfs_game::config::cfg().nfs_fe_clock.as_str().and_then(|v| v.parse().ok()).unwrap_or(0),
                 dealer_row: None,
                 dealer_prev: None,
+                car_cache: Default::default(),
+                car_view_pool: Vec::new(),
                 room_car_half: None,
                 garage_shadow_prev: None,
                 enh_room: Vec::new(),

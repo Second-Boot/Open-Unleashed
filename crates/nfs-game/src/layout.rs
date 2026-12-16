@@ -671,6 +671,15 @@ pub struct LayoutScreen {
     transition: Transition,
     /// drawn over another screen (the bottom bar, 0x4D39D3) — an overlay must not paint its own fill
     overlay: bool,
+    /// ISS36-VRAM-LEAK (port-side resource management): the textures this screen made itself (its art, fonts, pictures, movies;
+    /// an embedded or background screen has its own), given back when it is dropped (`nfs_renderer::release_later`)
+    gpu: nfs_renderer::GpuSet,
+}
+
+impl Drop for LayoutScreen {
+    fn drop(&mut self) {
+        nfs_renderer::release_later(std::mem::take(&mut self.gpu));
+    }
 }
 
 /// One analogue device as the front end sees it — this port's stand-in for a record of the
@@ -1204,6 +1213,11 @@ impl LayoutScreen {
     /// options' tabs and the enhancement panel's page), or a switch made from the panel left those in the old letters until
     /// they were loaded again (ENH-FONT-LIVE).
     pub fn refresh_fonts(&mut self, r: &mut Renderer) {
+        // ISS36-VRAM-LEAK: what it makes is the screen's own (given back when the screen is dropped)
+        self.own(r, |s, r| s.refresh_fonts_owned(r))
+    }
+
+    fn refresh_fonts_owned(&mut self, r: &mut Renderer) {
         for f in self.fonts.values_mut() {
             f.refresh(r);
         }
@@ -1236,6 +1250,41 @@ impl LayoutScreen {
     /// Load `FEData/Layouts/<name>.lay`, the background screen it names, and every `.fsh` entry
     /// they reference.
     pub fn load(r: &mut Renderer, paths: &GamePaths, name: &str) -> anyhow::Result<Self> {
+        Self::owned_load(r, |r| Self::load_owned(r, paths, name))
+    }
+
+    /// ISS36-VRAM-LEAK: a screen loaded by `load` with what the load made as its own (under a barrier: a screen loaded while a race's
+    /// capture is open is not the race's).
+    fn owned_load(r: &mut Renderer, f: impl FnOnce(&mut Renderer) -> anyhow::Result<Self>) -> anyhow::Result<Self> {
+        r.capture_barrier();
+        r.capture_begin();
+        let out = f(r);
+        let made = r.capture_end();
+        r.capture_end();
+        match out {
+            Ok(mut s) => {
+                s.gpu.append(made);
+                Ok(s)
+            }
+            Err(e) => {
+                r.release_set(made);
+                Err(e)
+            }
+        }
+    }
+
+    /// ISS36-VRAM-LEAK: run `f`, and what it makes is this screen's own (under a barrier, as [`Self::owned_load`]).
+    fn own<T>(&mut self, r: &mut Renderer, f: impl FnOnce(&mut Self, &mut Renderer) -> T) -> T {
+        r.capture_barrier();
+        r.capture_begin();
+        let out = f(self, r);
+        let made = r.capture_end();
+        r.capture_end();
+        self.gpu.append(made);
+        out
+    }
+
+    fn load_owned(r: &mut Renderer, paths: &GamePaths, name: &str) -> anyhow::Result<Self> {
         let controls = Arc::new(load_controls(paths));
         let fe_strings = Arc::new(if crate::enhanced::enabled() { crate::enhanced::with_extras(load_strings(paths)) } else { load_strings(paths) });
         let mut screen = Self::load_one(r, paths, name, controls.clone(), fe_strings.clone())?;
@@ -1279,6 +1328,11 @@ impl LayoutScreen {
     /// a panel's slot 27 load (0x4CEA90, `[panel+0x14C]` from the layout loader) the first time it
     /// opens, then 0x4CEC60 (show) or 0x4CEC50 (hide). Answers whether the panel was found.
     pub fn set_panel(&mut self, r: &mut Renderer, paths: &GamePaths, name: &str, open: bool) -> bool {
+        // ISS36-VRAM-LEAK: what it makes is the screen's own (given back when the screen is dropped)
+        self.own(r, |s, r| s.set_panel_owned(r, paths, name, open))
+    }
+
+    fn set_panel_owned(&mut self, r: &mut Renderer, paths: &GamePaths, name: &str, open: bool) -> bool {
         let found = self.layout.elements.iter().position(|e| e.class == "NFS5.PANEL" && e.get("name").is_some_and(|n| n.eq_ignore_ascii_case(name)));
         if let Some(i) = found {
             if !open {
@@ -1314,6 +1368,11 @@ impl LayoutScreen {
     /// `name` (here or in a panel this screen holds) with the layout `file` — the «Улучшения» panel's
     /// page button. The panel keeps its place and its open / closed state. Answers whether found.
     pub fn swap_panel(&mut self, r: &mut Renderer, paths: &GamePaths, name: &str, file: &str) -> bool {
+        // ISS36-VRAM-LEAK: what it makes is the screen's own (given back when the screen is dropped)
+        self.own(r, |s, r| s.swap_panel_owned(r, paths, name, file))
+    }
+
+    fn swap_panel_owned(&mut self, r: &mut Renderer, paths: &GamePaths, name: &str, file: &str) -> bool {
         let found = self.layout.elements.iter().position(|e| e.class == "NFS5.PANEL" && e.get("name").is_some_and(|n| n.eq_ignore_ascii_case(name)));
         if let Some(i) = found {
             if let Ok(mut g) = Self::load_one(r, paths, file, self.controls.clone(), self.fe_strings.clone()) {
@@ -1429,9 +1488,12 @@ impl LayoutScreen {
     }
 
     fn load_one(r: &mut Renderer, paths: &GamePaths, name: &str, controls: Arc<ControlLibrary>, fe_strings: Arc<Strings>) -> anyhow::Result<Self> {
-        let text = Self::layout_text(paths, name)?;
-        let layout = Layout::parse(&text);
-        Self::build_one(r, paths, name, layout, controls, fe_strings)
+        // ISS36-VRAM-LEAK: every screen (an embedded one, a background) owns what its own load made
+        Self::owned_load(r, |r| {
+            let text = Self::layout_text(paths, name)?;
+            let layout = Layout::parse(&text);
+            Self::build_one(r, paths, name, layout, controls, fe_strings)
+        })
     }
 
     /// The text of the layout file `name` as the loader reads it (0x4E1200), with the port's own
@@ -1481,7 +1543,7 @@ impl LayoutScreen {
         tracing::info!(name, elements = layout.elements.len(), art = shapes.len(), fonts = fonts.len(), skipped = unrendered.len(), "layout loaded");
         let classes: Vec<WidgetClass> = layout.elements.iter().map(|e| WidgetClass::from_class(&e.class)).collect();
         let hoverable: Vec<bool> = layout.elements.iter().map(|e| controls.get(&e.class).is_some_and(|c| c.has_state("hover"))).collect();
-        let screen = Self { layout, background: None, shapes, fonts, white, cursor_ms: 0, cursor_shape_at: std::cell::Cell::new((usize::MAX, 0)), cursor_held: std::cell::Cell::new(false), cursor_btn_at: std::cell::Cell::new((false, 0)), cursor_btn: false, car_spin: 0.0, car_parts: HashMap::new(), car_roof: Default::default(), covered: false, combo_hover: std::cell::Cell::new(None), overlay_mask: std::cell::Cell::new(None), unrendered, logos: HashMap::new(), checks: HashMap::new(), knobs: HashMap::new(), closed: std::collections::HashSet::new(), groups: HashMap::new(), bars: HashMap::new(), lists: HashMap::new(), list_splits: HashMap::new(), swatches: HashMap::new(), car_views: HashMap::new(), track_maps: HashMap::new(), movies: HashMap::new(), ko_strip: HashMap::new(), badges: HashMap::new(),
+        let screen = Self { gpu: nfs_renderer::GpuSet::default(), layout, background: None, shapes, fonts, white, cursor_ms: 0, cursor_shape_at: std::cell::Cell::new((usize::MAX, 0)), cursor_held: std::cell::Cell::new(false), cursor_btn_at: std::cell::Cell::new((false, 0)), cursor_btn: false, car_spin: 0.0, car_parts: HashMap::new(), car_roof: Default::default(), covered: false, combo_hover: std::cell::Cell::new(None), overlay_mask: std::cell::Cell::new(None), unrendered, logos: HashMap::new(), checks: HashMap::new(), knobs: HashMap::new(), closed: std::collections::HashSet::new(), groups: HashMap::new(), bars: HashMap::new(), lists: HashMap::new(), list_splits: HashMap::new(), swatches: HashMap::new(), car_views: HashMap::new(), track_maps: HashMap::new(), movies: HashMap::new(), ko_strip: HashMap::new(), badges: HashMap::new(),
             // `NFS_FE_CLOCK` preloads the screen clock in milliseconds, so a still can be taken
             // part way through an animation the front end would otherwise only show in motion
             clock_ms: crate::config::cfg().nfs_fe_clock.as_str().and_then(|v| v.parse().ok()).unwrap_or(0), glint, colb, arcs, parts_glyphs,
@@ -2367,6 +2429,11 @@ impl LayoutScreen {
     ///   `number` 0…7 to widgets whose `size` matches entry `number`'s dimensions on all eight
     ///   (128×90, 127×90, 128×91, 127×91, twice). CONFIRMED by that match.
     pub fn set_pack_picture(&mut self, r: &mut Renderer, paths: &GamePaths, dir: &str, index: usize, file: &str, entry: usize) {
+        // ISS36-VRAM-LEAK: what it makes is the screen's own (given back when the screen is dropped)
+        self.own(r, |s, r| s.set_pack_picture_owned(r, paths, dir, index, file, entry))
+    }
+
+    fn set_pack_picture_owned(&mut self, r: &mut Renderer, paths: &GamePaths, dir: &str, index: usize, file: &str, entry: usize) {
         if let Some((k, j)) = self.route(index) {
             if let Some(g) = self.groups.get_mut(&k) {
                 g.set_pack_picture(r, paths, dir, j, file, entry);
@@ -2399,6 +2466,11 @@ impl LayoutScreen {
     /// Load one entry of a pack into the shape cache, without binding it to a widget — the
     /// timeline's icons are ten cells inside a single widget, not ten widgets (§4.123).
     pub fn load_pack_entry(&mut self, r: &mut Renderer, paths: &GamePaths, dir: &str, file: &str, entry: usize) {
+        // ISS36-VRAM-LEAK: what it makes is the screen's own (given back when the screen is dropped)
+        self.own(r, |s, r| s.load_pack_entry_owned(r, paths, dir, file, entry))
+    }
+
+    fn load_pack_entry_owned(&mut self, r: &mut Renderer, paths: &GamePaths, dir: &str, file: &str, entry: usize) {
         let key = (file.to_string(), entry);
         if self.shapes.contains_key(&key) {
             return;
@@ -2424,6 +2496,11 @@ impl LayoutScreen {
     /// (`mad.md` §14) whether it has its own `SC**` track at all; that track is decoded here but
     /// only started by the first [`LayoutScreen::advance_movies`] call that has a sound device.
     pub fn set_movie(&mut self, r: &mut Renderer, paths: &GamePaths, index: usize, dir: &str, file: &str, audio: bool) {
+        // ISS36-VRAM-LEAK: what it makes is the screen's own (given back when the screen is dropped)
+        self.own(r, |s, r| s.set_movie_owned(r, paths, index, dir, file, audio))
+    }
+
+    fn set_movie_owned(&mut self, r: &mut Renderer, paths: &GamePaths, index: usize, dir: &str, file: &str, audio: bool) {
         if let Some((k, j)) = self.route(index) {
             if let Some(g) = self.groups.get_mut(&k) {
                 g.set_movie(r, paths, j, dir, file, audio);
@@ -2749,6 +2826,11 @@ impl LayoutScreen {
     }
 
     pub fn advance_movies(&mut self, r: &mut Renderer, dt_ms: u32, audio_out: Option<&nfs_audio::AudioOutput>, music_level: u8) {
+        // ISS36-VRAM-LEAK: what it makes is the screen's own (given back when the screen is dropped)
+        self.own(r, |s, r| s.advance_movies_owned(r, dt_ms, audio_out, music_level))
+    }
+
+    fn advance_movies_owned(&mut self, r: &mut Renderer, dt_ms: u32, audio_out: Option<&nfs_audio::AudioOutput>, music_level: u8) {
         for m in self.movies.values_mut() {
             m.advance(r, dt_ms, audio_out, music_level);
         }
@@ -2783,6 +2865,11 @@ impl LayoutScreen {
     /// entries 0 (the map) and 1/2 (the start and finish markers) are uploaded at the position the
     /// entry header itself carries — see [`nfs_assets::texture::TextureImage::place`].
     pub fn set_track_map(&mut self, r: &mut Renderer, paths: &GamePaths, index: usize, events: &[TrackMapEvent]) {
+        // ISS36-VRAM-LEAK: what it makes is the screen's own (given back when the screen is dropped)
+        self.own(r, |s, r| s.set_track_map_owned(r, paths, index, events))
+    }
+
+    fn set_track_map_owned(&mut self, r: &mut Renderer, paths: &GamePaths, index: usize, events: &[TrackMapEvent]) {
         if let Some((k, j)) = self.route(index) {
             if let Some(g) = self.groups.get_mut(&k) {
                 g.set_track_map(r, paths, j, events);
@@ -2824,6 +2911,11 @@ impl LayoutScreen {
     /// the player's name (0x501270 returns the global the front end keeps it in), `rank` the line
     /// under it and `colour` the colour the name is printed in. The drop shadow is loaded here too.
     pub fn set_badge(&mut self, r: &mut Renderer, paths: &GamePaths, index: usize, pack: &str, name: &str, rank: &str, colour: [f32; 4]) {
+        // ISS36-VRAM-LEAK: what it makes is the screen's own (given back when the screen is dropped)
+        self.own(r, |s, r| s.set_badge_owned(r, paths, index, pack, name, rank, colour))
+    }
+
+    fn set_badge_owned(&mut self, r: &mut Renderer, paths: &GamePaths, index: usize, pack: &str, name: &str, rank: &str, colour: [f32; 4]) {
         if let Some((k, j)) = self.route(index) {
             if let Some(g) = self.groups.get_mut(&k) {
                 g.set_badge(r, paths, j, pack, name, rank, colour);
@@ -2859,6 +2951,11 @@ impl LayoutScreen {
     /// group at `[0x5DBA44]`, the year mod 100, a 1-based index within the year, and a variant
     /// `'a' + n`. `.mad` is the same name for the movie. So one whole image, drawn on its own.
     pub fn set_chronicle_picture(&mut self, r: &mut Renderer, paths: &GamePaths, index: usize, file: &str) {
+        // ISS36-VRAM-LEAK: what it makes is the screen's own (given back when the screen is dropped)
+        self.own(r, |s, r| s.set_chronicle_picture_owned(r, paths, index, file))
+    }
+
+    fn set_chronicle_picture_owned(&mut self, r: &mut Renderer, paths: &GamePaths, index: usize, file: &str) {
         if let Some((k, j)) = self.route(index) {
             if let Some(g) = self.groups.get_mut(&k) {
                 g.set_chronicle_picture(r, paths, j, file);
@@ -2940,6 +3037,11 @@ impl LayoutScreen {
     /// `FEData/Art/<pack>.fsh` (`NFS5.CarLogo::update` 0x4C1A63 — the index is the pair doubled,
     /// and the pair past the end of the pack draws nothing, 0x4C1AF6). CONFIRMED.
     pub fn set_car_logo(&mut self, r: &mut Renderer, paths: &GamePaths, index: usize, pack: &str, pair: i16) {
+        // ISS36-VRAM-LEAK: what it makes is the screen's own (given back when the screen is dropped)
+        self.own(r, |s, r| s.set_car_logo_owned(r, paths, index, pack, pair))
+    }
+
+    fn set_car_logo_owned(&mut self, r: &mut Renderer, paths: &GamePaths, index: usize, pack: &str, pair: i16) {
         if let Some((k, j)) = self.route(index) {
             if let Some(g) = self.groups.get_mut(&k) {
                 g.set_car_logo(r, paths, j, pack, pair);
@@ -3722,6 +3824,11 @@ impl LayoutScreen {
     /// A button's `panel` names a `NFS5.PANEL` of the screen that holds the strip
     /// (0x4D01F0 looks it up three windows up).
     pub fn tab_click(&mut self, r: &mut Renderer, paths: &GamePaths, index: usize) -> bool {
+        // ISS36-VRAM-LEAK: what it makes is the screen's own (given back when the screen is dropped)
+        self.own(r, |s, r| s.tab_click_owned(r, paths, index))
+    }
+
+    fn tab_click_owned(&mut self, r: &mut Renderer, paths: &GamePaths, index: usize) -> bool {
         let Some((k, j)) = self.route(index) else { return false };
         let is_tab = |c: &str| c == "NFS5.TABBUTTON" || c == "NFS5.GRAPHICTABBUTTON";
         let strip_here = self.layout.elements.get(k).is_some_and(|e| e.class == "NFS5.RADIOGROUP")

@@ -733,6 +733,9 @@ impl App {
                 spots.push(l);
             }
             spots.shadowed = spots.n;
+            // ISS32-ENH-OVERLAP: the pair's light takes the place of the original's projector and `HEAD` decal (the renderer
+            // fades those by it, `nfs_renderer::Spots::own_share`) as ENH-CONES fades the beam strips: by the spot's intensity
+            spots.own_share = spots.lamps[..spots.n as usize].iter().map(|l| l.intensity).fold(0.0, f32::max).clamp(0.0, 1.0);
             let eye = self.camera.position;
             // ENH-CONES: every lit lamp's intensity, the pairs' positions as `spot_lamps` made them
             lit_all.extend(spots.lamps[..spots.n as usize].iter().map(|l| (l.pos, l.intensity)));

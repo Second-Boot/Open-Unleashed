@@ -155,6 +155,11 @@ impl Core {
                 self.res.textures.push(GpuTexture { _texture: texture, view, sprite_bg, generated: None, size: (width, height), min_alpha: 0, glyphs: false });
                 let id = TextureId(self.res.textures.len() as u32 - 1);
                 self.offscreen.insert(id.0, (width, height));
+                // ISS36-VRAM-LEAK: the caller's old target of another size (a resized window, mirror or widget) is let go: its slot
+                // shares the white stub and is handed out again after the next recycle (`Renderer::render_offscreen` does the same)
+                if let Some(old) = reuse.filter(|t| self.offscreen.remove(&t.0).is_some()) {
+                    self.retire_texture(old);
+                }
                 id
             }
         };

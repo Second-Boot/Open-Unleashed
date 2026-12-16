@@ -43,13 +43,14 @@ impl SamplerKey {
 }
 
 impl Core {
-    pub fn create_material(&mut self, desc: MaterialDesc) -> MaterialId {
+    /// ISS36-VRAM-LEAK: a material put at the slot the front handed out - the next one, or a released one's (`Renderer::create_material`).
+    pub(crate) fn create_material_at(&mut self, desc: MaterialDesc, at: MaterialId) -> MaterialId {
         let texture = desc.texture.unwrap_or(self.res.white);
         let env = desc.env_texture.unwrap_or(self.res.white);
         let sampler = SamplerKey { clamp: desc.clamp, point_mips: false }.address();
         let bind_group = self.material_bind_group(texture, sampler, env);
         let bind_group_point = desc.false_sort.then(|| self.material_bind_group_point(texture, sampler, env));
-        self.res.materials.push(GpuMaterial {
+        self.place_material(at, GpuMaterial {
             bind_group,
             bind_group_point,
             alpha_blend: desc.alpha_blend,
@@ -66,10 +67,36 @@ impl Core {
             env_variant: desc.env_variant.min(2),
             sky_map: desc.sky_map,
             texture,
+            released: false,
             env,
             reflect: desc.reflect,
-        });
-        MaterialId(self.res.materials.len() as u32 - 1)
+        })
+    }
+
+    /// ISS36-VRAM-LEAK: `m` at slot `at`: a released slot's taken over, or the table grown by one.
+    fn place_material(&mut self, at: MaterialId, m: GpuMaterial) -> MaterialId {
+        let i = at.0 as usize;
+        if i < self.res.materials.len() {
+            debug_assert!(self.res.materials[i].released, "material slot {i} handed out while live");
+            self.res.materials[i] = m;
+        } else {
+            debug_assert_eq!(i, self.res.materials.len(), "material id handed out by the front differs from the core's");
+            self.res.materials.push(m);
+        }
+        at
+    }
+
+    /// ISS36-VRAM-LEAK: give a material's textures back: its bind groups sample the white image (no image of its own is held any
+    /// more), the slot is taken by a later material the front hands it to. A second release does nothing.
+    pub(crate) fn release_material(&mut self, id: MaterialId) {
+        let white = self.res.white;
+        let Some(m) = self.res.materials.get(id.0 as usize).filter(|m| !m.released) else { return };
+        let sampler = m.sampler;
+        let point = m.bind_group_point.is_some();
+        let bind_group = self.material_bind_group(white, sampler, white);
+        let bind_group_point = point.then(|| self.material_bind_group_point(white, sampler, white));
+        let m = &mut self.res.materials[id.0 as usize];
+        (m.bind_group, m.bind_group_point, m.texture, m.env, m.released) = (bind_group, bind_group_point, white, white, true);
     }
 
     /// A new material identical to `id` but sampling `texture` in its place — same blend/cull/lod
@@ -78,14 +105,13 @@ impl Core {
     /// model's damage resources so two differently-damaged instances in one frame no longer alias
     /// (`RE/notes/car-model.md` §13.1: this renderer batches every frame's `DrawItem`s and reads
     /// each `MeshId`/`TextureId`/`MaterialId` once at `render()`, unlike the original's per-car
-    /// synchronous blit 0x572B40).
-    pub fn duplicate_material_texture(&mut self, id: MaterialId, texture: TextureId) -> MaterialId {
+    /// synchronous blit 0x572B40). ISS36-VRAM-LEAK: put at the slot the front handed out.
+    pub(crate) fn duplicate_material_texture_at(&mut self, id: MaterialId, texture: TextureId, at: MaterialId) -> MaterialId {
         let Some(m) = self.res.materials.get(id.0 as usize) else { return id };
         let bind_group = self.material_bind_group(texture, m.sampler, m.env);
         let bind_group_point = m.false_sort.then(|| self.material_bind_group_point(texture, m.sampler, m.env));
-        let copy = GpuMaterial { bind_group, bind_group_point, texture, ..m.clone() };
-        self.res.materials.push(copy);
-        MaterialId(self.res.materials.len() as u32 - 1)
+        let copy = GpuMaterial { bind_group, bind_group_point, texture, released: false, ..m.clone() };
+        self.place_material(at, copy)
     }
 
     /// Point every reflective material at another environment map — the original re-binds the car's

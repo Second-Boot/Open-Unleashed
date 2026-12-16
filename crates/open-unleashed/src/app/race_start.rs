@@ -928,6 +928,10 @@ impl App {
         window: Option<Arc<Window>>,
         event_loop: &LoopCtl,
     ) {
+        // ISS36-VRAM-LEAK: the last pass's resources go back, and what this race makes from here is recorded as the race's
+        // (`gpu_owned.rs`)
+        crate::app::glue::res_probe::mark();
+        self.race_gpu_begin(&mut renderer, self.race_pass);
         // ENHANCEMENT ENH-AUTO: the menu's reference scene is drawn at the menu's window size (`enh_auto.rs`)
         if self.enh_ref.is_none() {
             self.enter_race_mode(&mut renderer);
@@ -1168,7 +1172,12 @@ impl App {
         self.track.reverse = self.backwards;
         // the texture pixels are read again for a restart / replay pass (released after the last upload)
         self.track.ensure_textures().expect("track textures");
-        let mut world = TrackWorld::upload(&mut renderer, &self.track).expect("track");
+        // ISS36-VRAM-REUSE (port-side resource management): a pass of the same race (the automatic replay, a restart) takes the last
+        // pass's identical uploads back (`race_upload_memo_begin`)
+        Self::race_upload_memo_begin(&mut renderer, &mut self.draws.track_memo, &self.track.name, self.backwards);
+        let world = TrackWorld::upload(&mut renderer, &self.track);
+        Self::race_upload_memo_end(&mut renderer, &mut self.draws.track_memo, &self.track.name, self.backwards, "track");
+        let mut world = world.expect("track");
         // ENHANCEMENT E32: the bounce light read (or baked once per track) while the loading screen is up
         // (not for the menu's ENH-AUTO reference scene: its measurement never draws E32, `enh_auto.rs`)
         world.gi_prepare(&mut renderer, if self.enh_ref.is_some() { 0 } else { self.enh.level(nfs_renderer::E32) });
@@ -1313,7 +1322,10 @@ impl App {
         // the sky after the pick: the pass draws the pick (`AudioLoadTrack` 0x4A88A0, 0x4A8A6D) before
         // its sky remake (0x414EB0 → 0x4690A0 → 0x45DBD0, 0x414F21), race_stages.rs; the sky's
         // jitter draws from the same generator (0x5561D0 → 0x538040)
+        // ISS36-VRAM-REUSE: the sky's identical uploads too (its jitter draws from `fe_rng`: what came out different is uploaded)
+        Self::race_upload_memo_begin(&mut renderer, &mut self.draws.sky_memo, &self.track.name, self.backwards);
         self.sky = Sky::upload(&mut renderer, &self.track, sky_level, &mut self.fe_rng);
+        Self::race_upload_memo_end(&mut renderer, &mut self.draws.sky_memo, &self.track.name, self.backwards, "sky");
         // 0x4B6855: step 7 after `SND_coll` 0x4A8CD0 (the collision sounds, `CollisionSfx` above)
         self.race_loading_frame(&mut renderer, 7);
         // 0x414E63: step 8 in the race init 0x414DB0, before `Cars_create` 0x411130 (0x414E68) makes the cars
@@ -1658,6 +1670,8 @@ impl App {
         // 0x4B68C4: the barrier between them, the loading screen redrawn while it waits
         self.net_load_barrier(&mut renderer);
         self.race_loading_frame(&mut renderer, 10);
+        // TEST GLUE (`NFS_RES_PROBE`): what the GPU side holds with the race loaded
+        crate::app::glue::res_probe::probe(&mut renderer, "race start");
         self.renderer = Some(renderer);
         self.window = window;
         self.rebuild_scene();

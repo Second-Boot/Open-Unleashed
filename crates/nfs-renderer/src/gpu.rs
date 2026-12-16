@@ -364,7 +364,8 @@ struct FreeMeshSlot {
 
 /// ENHANCEMENT ENH-LIVELEAK: what the GPU side holds, for the live-build log and the leak checks (`Renderer::resource_stats`).
 /// `*_live` leave out the released slots; `*_bytes` are the live textures' base + mip levels and the live meshes' vertex + index bytes;
-/// `arena_bytes` is every arena buffer ever made (the shared chunks the static meshes are carved from) plus the dynamic meshes' own.
+/// `arena_bytes` is every arena buffer held (the shared chunks the static meshes are carved from; ISS36-VRAM-LEAK: a chunk whose meshes
+/// are all released is dropped) plus the live dynamic meshes' own; `arena_chunks` the chunks held.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ResourceStats {
     pub textures: usize,
@@ -374,7 +375,9 @@ pub struct ResourceStats {
     pub meshes_live: usize,
     pub mesh_bytes: u64,
     pub arena_bytes: u64,
+    pub arena_chunks: usize,
     pub materials: usize,
+    pub materials_live: usize,
 }
 
 /// The arena the static meshes are carved from: a vertex and an index buffer, filled front to back.
@@ -469,6 +472,8 @@ struct GpuMaterial {
     sky_map: bool,
     /// the diffuse texture, kept so the bind group can be rebuilt (`set_trilinear`)
     texture: TextureId,
+    /// ISS36-VRAM-LEAK: released (its owner let it go): its bind groups sample the white image
+    released: bool,
     /// the specular map
     env: TextureId,
     /// ENHANCEMENT E8

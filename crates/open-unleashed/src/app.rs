@@ -74,6 +74,8 @@ mod photo;
 mod race_panel;
 mod race_shot;
 mod fullscreen;
+mod gpu_owned;
+mod fe_car_cache;
 
 /// The enhancements' A/B key, the physical `0` (`App::enh_key`; PORT-DEVIATION D63).
 pub(crate) const ENH_KEY: nfs_window::keyboard::KeyCode = nfs_window::keyboard::KeyCode::Digit0;
@@ -635,6 +637,15 @@ pub(crate) struct Reflect {
 /// glare / lamp / weather / splat / streak draws, the pad icon atlas. Render-side only.
 #[derive(Default)]
 pub(crate) struct DrawHandles {
+    /// ISS36-VRAM-LEAK: while a race's resources are recorded (`gpu_owned.rs`), the renderer's capture depth under the race's capture
+    pub(crate) race_gpu: Option<usize>,
+    /// ISS36-VRAM-REUSE: what the race's track and sky uploads made, by their inputs (`nfs_renderer::UploadMemo`), with the track and
+    /// direction they were loaded for: kept from a race to its own next pass (the automatic replay, a restart), which loads under them
+    /// and gets every identical upload back instead of uploading again; given back with the race when it is left (`gpu_owned.rs`)
+    pub(crate) track_memo: Option<(String, bool, nfs_renderer::UploadMemo)>,
+    pub(crate) sky_memo: Option<(String, bool, nfs_renderer::UploadMemo)>,
+    /// ISS36-VRAM-LEAK: what the front end's own lamp sprites made (`fe_load_lamp_sprites`), given back when a race loads its own
+    pub(crate) fe_lamp_gpu: nfs_renderer::GpuSet,
     pub(crate) pad_atlas: Option<nfs_renderer::TextureId>,
     /// one dynamic mesh per drawn strip, `MAX_CAPACITY` vertices each
     pub(crate) skid_pool: Vec<nfs_renderer::MeshId>,
@@ -774,6 +785,11 @@ pub(crate) struct FrontEnd {
     pub(crate) dealer_row: Option<nfs_game::room::DealerRow>,
     /// the dealership's second car `[+0x2F8]` — the one being left while the row slides
     pub(crate) dealer_prev: Option<CarModel>,
+    /// ISS36-VRAM-REUSE: the last few car previews let go, kept uploaded (`fe_car_cache.rs`)
+    pub(crate) car_cache: crate::app::fe_car_cache::FeCarCache,
+    /// ISS36-VRAM-REUSE: every offscreen view made for a `NFS5.3DCAR` widget with a place of its own (`fe_room_items`); a screen
+    /// that needs one takes one no live screen shows instead of making another
+    pub(crate) car_view_pool: Vec<nfs_renderer::TextureId>,
     /// the room car's `car+0x3A8…+0x3B0`: half its LOD-5 model box, which `RCar::load` stores
     /// (0x445090) and the garage's shadow projector scales by (0x4E9D82 / 0x4E9D99)
     pub(crate) room_car_half: Option<Vec3>,

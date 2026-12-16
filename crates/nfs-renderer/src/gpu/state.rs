@@ -121,18 +121,20 @@ pub(super) struct Resources {
     /// ENHANCEMENT ENH-LIVELEAK: the 1 x 1 white image every released texture slot shares, and the slots released
     pub(super) stub_texture: Option<GpuTexture>,
     pub(super) released_textures: std::collections::HashSet<u32>,
-    /// ENHANCEMENT ENH-LIVELEAK: released texture / mesh slots. They wait in `pending_*` until [`Self::recycle_released`] (the end of a live
-    /// pass: every model holding the old id has let go of it by then); a later upload takes a slot from `free_*` instead of growing the table.
+    /// ENHANCEMENT ENH-LIVELEAK: released texture slots. They wait in `pending_tex` until [`Self::recycle_released`] (the end of a live
+    /// pass: every model holding the old id has let go of it by then); a later upload takes a slot from `free_tex` instead of growing the
+    /// table. ISS36-VRAM-REUSE: the mesh slots' free list is the front's (`Renderer::upload_mesh`), so dynamic meshes take them too.
     pub(super) pending_tex: Vec<u32>,
     pub(super) free_tex: Vec<u32>,
-    pub(super) pending_mesh: Vec<u32>,
-    pub(super) free_mesh: Vec<u32>,
     /// ENHANCEMENT ENH-LIVETEX (E41): a texture's HD twin, by the original's index; a material samples the twin while E41 is above 0
     /// (`Self::shown_texture`), the original otherwise, so the A/B key / the menu flip between the two without a reload
     pub(super) tex_twin: Vec<Option<TextureId>>,
     /// ENHANCEMENT ENH-LIVETEX (E42): a mesh's refined twin (a car's rounded part), drawn in place of the original while E42 is above 0
     pub(super) mesh_twin: Vec<Option<MeshId>>,
     pub(super) materials: Vec<GpuMaterial>,
+    /// ISS36-VRAM-LEAK: the live meshes of every arena chunk (by its serial) and the chunk's bytes; a chunk at 0 is dropped (the
+    /// current one is filled again from its start)
+    pub(super) arena_live: std::collections::HashMap<u32, (u32, u64)>,
     pub(super) white: TextureId,
     /// `write_mesh_vertices` / `update_mesh_vertices` calls waiting for the next frame's encoder,
     /// in call order (the last write to a mesh wins, as with `write_buffer`)

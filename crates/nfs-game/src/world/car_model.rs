@@ -146,6 +146,10 @@ pub struct CarModel {
     /// the original's, as master's; the renderer shows a twin while its switch is on), and how to load the car again for a live change
     live: LiveTwins,
     source: Option<std::sync::Arc<CarSource>>,
+    /// ISS36-VRAM-LEAK (port-side resource management): every texture, mesh and material this model made itself (its upload, its live
+    /// twins, an instance's own damage copies - not the template's it shares), given back by [`Self::release_gpu`]. A clone carries a
+    /// copy; only one of the copies may be released while the other is still drawn ([`Self::instantiate`] gives its instance its own).
+    pub gpu: nfs_renderer::GpuSet,
 }
 
 /// One mesh of a crushable part (0x43E390): its undamaged vertices (`vt#lod`), each vertex's crush
@@ -1578,7 +1582,18 @@ impl CarModel {
         static NEXT_SOURCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let paint: nfs_assets::car::Paint = paint.into();
         let want = LiveWant { e41: r.enhancements().level(nfs_renderer::E41), e42: r.enhancements().level(nfs_renderer::E42), twins_only: false };
-        let mut m = Self::upload_inner(r, car, paths, lod, paint, opts, want)?;
+        // ISS36-VRAM-LEAK: what the upload makes is the model's own
+        r.capture_begin();
+        let m = Self::upload_inner(r, car, paths, lod, paint, opts, want);
+        let gpu = r.capture_end();
+        let mut m = match m {
+            Ok(m) => m,
+            Err(e) => {
+                r.release_set(gpu);
+                return Err(e);
+            }
+        };
+        m.gpu = gpu;
         let CarUpload { env, night, race_roof, skidpad } = opts;
         m.source = Some(std::sync::Arc::new(CarSource {
             id: NEXT_SOURCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -1803,6 +1818,7 @@ impl CarModel {
                 round_deform,
             },
             source: None,
+            gpu: nfs_renderer::GpuSet::default(),
         })
     }
 
@@ -1826,6 +1842,14 @@ impl CarModel {
     /// `self.clone()`d as plain ids — cheap, no GPU allocation — and stays shared with the
     /// template this was instantiated from.
     pub fn instantiate(&self, r: &mut Renderer) -> Self {
+        // ISS36-VRAM-LEAK: the instance owns only the copies made here; the template's ids it shares stay the template's
+        r.capture_begin();
+        let mut c = self.instantiate_inner(r);
+        c.gpu = r.capture_end();
+        c
+    }
+
+    fn instantiate_inner(&self, r: &mut Renderer) -> Self {
         let mut c = self.clone();
         // the crushable parts: a fresh buffer holding the pristine (undamaged) positions —
         // `update_damage` overwrites it once this instance takes zone damage. Re-uploaded from
@@ -1896,6 +1920,48 @@ impl CarModel {
         c.damage_shown = [0.0; 10];
         c
     }
+
+    /// ISS36-VRAM-LEAK (port-side resource management, the original deletes its `R3DCar` with the race or the front end's car
+    /// widget): give back every GPU resource this model made (see [`Self::gpu`]). Its ids are stale from here: the caller drops it.
+    pub fn release_gpu(&mut self, r: &mut Renderer) {
+        r.release_set(std::mem::take(&mut self.gpu));
+    }
+
+    /// ISS36-VRAM-REUSE (port-side resource management): the load this model came from (instances keep their template's); `None` for
+    /// a model not made by [`Self::upload_with_env`].
+    pub fn source_id(&self) -> Option<u64> {
+        self.source.as_ref().map(|s| s.id)
+    }
+
+    /// ISS36-VRAM-REUSE (port-side resource management): everything of this model that its GPU resources were written from since the
+    /// upload - the crush and the damage pages (`damage_shown`), the morph animations (`anim_time`, the roof state, the blends), the
+    /// live twins (the levels they were built for, the resources made) - so a model whose state still equals a copy taken right after
+    /// its upload holds on the GPU exactly what a fresh upload would. The CPU-side rest (lids, channels, easers) is not in it: a
+    /// cache hands out that copy, not the model shown.
+    pub fn gpu_state(&self) -> CarGpuState {
+        CarGpuState {
+            damage: self.damage_shown.map(f32::to_bits),
+            anim: self.anim_time.map(f32::to_bits),
+            blended: self.blended.map(|b| b.map(|(f, n, t)| (f, n, t.to_bits()))),
+            roof: self.roof_state,
+            live: (self.live.hd_tried, self.live.round_tried),
+            gpu: self.gpu.counts(),
+        }
+    }
+}
+
+/// ISS36-VRAM-REUSE: [`CarModel::gpu_state`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CarGpuState {
+    damage: [u32; 10],
+    anim: [u32; ANIMS],
+    blended: [Option<(usize, usize, u32)>; ANIMS],
+    roof: i32,
+    live: (u32, u8),
+    gpu: (usize, usize, usize),
+}
+
+impl CarModel {
 
     /// ENHANCEMENT ENH-LIVETEX: the meshes of every body and wheel part, in order (what a twin pairs by position).
     fn part_meshes(&self) -> Vec<MeshId> {

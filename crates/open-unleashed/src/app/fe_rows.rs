@@ -673,15 +673,21 @@ impl App {
         Some(matches!(self.fe.shop.install_pick(c, &self.fe.strings)?, nfs_game::shop::InstallRow::Fitted(_)))
     }
 
-    /// `usedcars.lay` shows **one of two panels**, and disables its three buttons when the market
-    /// is empty. `FEUsedCarsScreen`'s refresh, 0x4F7384 onwards:
+    /// `usedcars.lay` shows **one of two panels**, and greys the lot's controls when the market
+    /// is empty. `FEUsedCarCallbackList`'s refresh 0x4F7310 (vtable slot 1), on `UsedCar.Car`
+    /// (0x4F7327, `dynamic_cast` to `FEOwnedCarAccessor`) and its `+0x24` getter 0x4BC4A0
+    /// (`[this+0x14]`, zero on an empty lot). `hide` / `enable` are 0x50D910 / 0x50D880 with
+    /// the flag as their second argument (1 = hide, 1 = enable):
     ///
     /// ```text
-    /// 0x4F7394  n = the used-car list accessor's count (slot 9)
-    /// 0x4F7399  n != 0 -> 0x4F73E3
-    ///           n == 0: hide ID_SHOWDAMAGEBUTTON, hide ID_SHOWPARTSBUTTON,
-    ///                   0x50D880 on ID_SHOWPARTSBUTTON and ID_TESTDRIVEUSEDBUTTON,
-    ///                   then `jmp 0x4F74BA` — disable ID_BUYUSEDBUTTON
+    /// 0x4F7355  enable ID_BUYCARBUTTON         = lot != 0
+    /// 0x4F7370  enable ID_TESTDRIVEUSEDBUTTON  = lot != 0
+    /// 0x4F738B  enable ID_CHOOSEUSEDBOX        = lot != 0
+    /// 0x4F7399  lot != 0 -> 0x4F73E3
+    ///           lot == 0: hide ID_SHOWDAMAGEBUTTON (0x4F73A5), SHOW ID_SHOWPARTSBUTTON (0x4F73B5,
+    ///                     flag 0), disable ID_SHOWPARTSBUTTON and ID_TESTDRIVEUSEDBUTTON,
+    ///                     then `jmp 0x4F74BA` — disable ID_BUYUSEDBUTTON; the panels are left
+    ///                     as they are
     /// 0x4F73E3  showparts = [this+0x290]
     ///           set: hide ID_SHOWPARTSBUTTON, hide ID_USEDCARDAMAGEPANEL,
     ///                show ID_PARTSPANEL, show ID_PARTSBOX, show ID_SHOWDAMAGEBUTTON,
@@ -692,34 +698,62 @@ impl App {
     /// 0x4F74A6  and both arms end: enable ID_TESTDRIVEUSEDBUTTON, enable ID_BUYUSEDBUTTON
     /// ```
     ///
+    /// `ID_BUYUSEDBUTTON` names no widget (`usedcars.lay`'s buy button is `ID_BUYCARBUTTON`, the
+    /// same file on the retail disc), so those two calls do nothing in the original either; the
+    /// buy button follows 0x4F7355. A disabled combo draws `FEStrings[299]` «н/д» in place of its
+    /// value (0x4C61A3 → 0x4C61F1, `widgets.rs`), which is the empty lot's combo on the original
+    /// (`REFERENCE-2026-12-15-PR17.md` §2). *(Corrected 2026-12-16: this port read 0x4F73B5 as a
+    /// hide, kept the combo and the buy button enabled, and so drew «нет машин на продажу», a lit
+    /// «купить» and no «запчасти».)*
+    ///
     /// `[this+0x290]` is flipped by the two callbacks the constructor registers at 0x4F71C0 and
     /// 0x4F71D1 — `SHOWPARTS` (0x4F76A0) and `SHOWDAMAGE` (0x4F76B0) — which are the `callback`
     /// lines on `ID_SHOWPARTSBUTTON` and `ID_SHOWDAMAGEBUTTON`. The constructor itself
     /// (0x4F71E2…0x4F726D) leaves the screen on the **damage** panel with `ID_Used3DCar` and
     /// `ID_GREYRECT` hidden. §4.113.
     pub(crate) fn bind_usedcars_panels(&mut self) {
-        const SHOW: &str = "ID_SHOWPARTSBUTTON";
-        const DAMAGE: &str = "ID_SHOWDAMAGEBUTTON";
+        const NAMES: [&str; 11] = [
+            "ID_SHOWPARTSBUTTON",
+            "ID_SHOWDAMAGEBUTTON",
+            "ID_USEDCARDAMAGEPANEL",
+            "ID_PARTSPANEL",
+            "ID_PARTSBOX",
+            "ID_Used3DCar",
+            "ID_GREYRECT",
+            "ID_TESTDRIVEUSEDBUTTON",
+            "ID_BUYUSEDBUTTON",
+            "ID_BUYCARBUTTON",
+            "ID_CHOOSEUSEDBOX",
+        ];
         let Some(l) = self.fe.layout_preview.as_ref() else { return };
-        let names = [SHOW, DAMAGE, "ID_USEDCARDAMAGEPANEL", "ID_PARTSPANEL", "ID_PARTSBOX", "ID_Used3DCar", "ID_GREYRECT", "ID_TESTDRIVEUSEDBUTTON", "ID_BUYUSEDBUTTON"];
-        let want = l.widgets_named(&names);
+        let want = l.widgets_named(&NAMES);
         if want.is_empty() {
             return;
         }
-        let n = self.used_cars().len();
+        let lot = !self.used_cars().is_empty();
+        // the panels follow `[this+0x290]` (the constructor's damage panel when it is clear); the
+        // empty-lot arm does not touch them, which leaves them where the flag last put them
         let parts = self.fe.usedcars_showparts;
-        // (hidden, enabled) per name, in the order of `names`
-        let state: [(bool, Option<bool>); 9] = if n == 0 {
-            [(true, Some(false)), (true, None), (false, None), (true, None), (true, None), (true, None), (true, None), (false, Some(false)), (false, Some(false))]
-        } else if parts {
-            [(true, None), (false, Some(true)), (true, None), (false, None), (false, None), (true, None), (true, None), (false, Some(true)), (false, Some(true))]
-        } else {
-            [(false, Some(true)), (true, None), (false, None), (true, None), (true, None), (true, None), (true, None), (false, Some(true)), (false, Some(true))]
-        };
+        // (hidden, enabled) per name, in the order of `NAMES`
+        let state: [(Option<bool>, Option<bool>); 11] = [
+            if !lot { (Some(false), Some(false)) } else if parts { (Some(true), None) } else { (Some(false), Some(true)) },
+            if !lot { (Some(true), None) } else if parts { (Some(false), Some(true)) } else { (Some(true), None) },
+            (Some(parts), None),
+            (Some(!parts), None),
+            (Some(!parts), None),
+            (Some(true), None),
+            (Some(true), None),
+            (None, Some(lot)),
+            (None, Some(lot)),
+            (None, Some(lot)),
+            (None, Some(lot)),
+        ];
         if let Some(l) = self.fe.layout_preview.as_mut() {
             for (index, which) in want {
                 let (hide, enable) = state[which];
-                l.set_hidden_flag(index, hide);
+                if let Some(h) = hide {
+                    l.set_hidden_flag(index, h);
+                }
                 if let Some(en) = enable {
                     l.set_disabled_flag(index, !en);
                 }

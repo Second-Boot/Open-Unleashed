@@ -180,6 +180,9 @@ impl App {
             quad.vertices.push(nfs_renderer::Vertex { position: [x, y, 0.0], normal: [0.0, 1.0, 0.0], uv: [u, v], color: [1.0; 4] });
         }
         quad.indices = vec![0, 1, 2, 0, 2, 3];
+        // ISS36-VRAM-LEAK: the front end's own sprites, given back when a race loads its own (`race_stage_pools`; `gpu_owned.rs`)
+        renderer.capture_barrier();
+        renderer.capture_begin();
         let mut sprite = |name: &str| -> Option<(nfs_renderer::MeshId, nfs_renderer::MaterialId)> {
             let img = images
                 .iter()
@@ -198,6 +201,9 @@ impl App {
         };
         self.draws.glare_draw = sprite("CARG");
         self.draws.glare_star = [sprite("SPIK"), sprite("GLNT")];
+        let made = renderer.capture_end();
+        renderer.capture_end();
+        self.draws.fe_lamp_gpu.append(made);
     }
 
     /// The car's effect pass `R3DCarLOD` slot 3, **0x43D800** (vtable 0x5B36AC), which the car draw
@@ -647,7 +653,11 @@ impl App {
                     m.indices.extend_from_slice(&[v0, v2, v1, v1, v2, v3]);
                 }
             }
+            // ISS36-VRAM-LEAK: the pool is the whole run's (the front end's cars and every race draw from it, it only grows to the
+            // most shadows one frame needed): not a race's (`gpu_owned.rs`)
+            r.capture_barrier();
             pool.push(r.upload_dynamic_mesh(&m));
+            r.capture_end();
         }
         let mesh = pool[used[n]];
         used[n] += 1;

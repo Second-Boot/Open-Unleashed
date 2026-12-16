@@ -125,7 +125,13 @@ impl NetPlay {
         let tex = nfs_formats::fsh::Fsh::parse(&f.bytes)
             .ok()
             .and_then(|fsh| fsh.decode(&f.bytes, 0).ok())
-            .map(|img| (r.upload_texture(&TextureData::single(img.width, img.height, img.rgba)), img.width, img.height));
+            .map(|img| {
+                // ISS36-VRAM-LEAK: the session's picture cache outlives a race (`gpu_owned.rs`)
+                r.capture_barrier();
+                let t = r.upload_texture(&TextureData::single(img.width, img.height, img.rgba));
+                r.capture_end();
+                (t, img.width, img.height)
+            });
         self.pictures.insert(id, tex);
         tex
     }

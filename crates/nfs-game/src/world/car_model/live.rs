@@ -83,6 +83,15 @@ impl CarModel {
         if !self.live_pending(r) {
             return;
         }
+        // ISS36-VRAM-LEAK: the twins built now are the model's own too (and the open captures', a race's: a model that outlives the
+        // race's is synced under a barrier, `enh_live_step`)
+        r.capture_begin();
+        self.sync_live_inner(r, paths, cache);
+        let made = r.capture_end();
+        self.gpu.append(made);
+    }
+
+    fn sync_live_inner(&mut self, r: &mut Renderer, paths: &nfs_assets::GamePaths, cache: &mut LiveCache) {
         let Some(src) = self.source.clone() else { return };
         let e = r.enhancements();
         let want41 = nfs_assets::hdpack::scale_of_level(e.level(nfs_renderer::E41)).unwrap_or(0);

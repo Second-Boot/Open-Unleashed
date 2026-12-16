@@ -66,6 +66,13 @@ fn keeps_overbright(hdr: Option<u32>, enh: &Enhancements, p_fx: bool) -> bool {
     hdr == Some(1) || (hdr.is_some() && (enh.is_on(crate::E10) || enh.is_on(crate::E11) || p_fx))
 }
 
+/// ENHANCEMENT E15 (ISS32-ENH-OVERLAP): the share of the original's headlight projector and `HEAD` decal on the track the camera
+/// car's own spots take over (`Spots::own_share`, `headlight_on.w`, read by `shader.wgsl` `head_gain`); 0 (the original's light
+/// whole) with E15 off, in the rear-view mirror (it draws no spots) and in a view without spots.
+fn own_share(scene: &Scene, enh: &Enhancements) -> f32 {
+    if enh.is_on(crate::E15) && !scene.mirror && scene.spots.n > 0 { scene.spots.own_share.clamp(0.0, 1.0) } else { 0.0 }
+}
+
 /// The frame's [`GlobalsUniform`].
 pub(super) fn globals_uniform(f: &GlobalsFrame) -> GlobalsUniform {
     let GlobalsFrame { scene, camera, vp_j, enh, hdr, no_reflections, refl_faces_done, probe_strength, soft_split, env, temporal, near } = *f;
@@ -85,7 +92,7 @@ pub(super) fn globals_uniform(f: &GlobalsFrame) -> GlobalsUniform {
         ambient: [scene.ambient, camera.near, no_reflections as u32 as f32, keeps_overbright(hdr, enh, p_fx) as u32 as f32],
         cam_pos: camera.position.extend(1.0).to_array(),
         headlight: scene.headlight.unwrap_or(glam::Mat4::IDENTITY).to_cols_array_2d(),
-        headlight_on: [scene.headlight.is_some() as u32 as f32, (scene.headlight.is_some() && scene.headlight_decal) as u32 as f32, 1.0 - scene.headlight_gain.clamp(0.0, 1.0), 0.0],
+        headlight_on: [scene.headlight.is_some() as u32 as f32, (scene.headlight.is_some() && scene.headlight_decal) as u32 as f32, 1.0 - scene.headlight_gain.clamp(0.0, 1.0), own_share(scene, enh)],
         beacon: scene.beacon.unwrap_or(glam::Mat4::IDENTITY).to_cols_array_2d(),
         beacon_on: [scene.beacon.is_some() as u32 as f32, 0.0, 0.0, 0.0],
         fog: scene.fog.map_or([0.0; 4], |f| [f.colour[0], f.colour[1], f.colour[2], f.density]),
@@ -592,6 +599,32 @@ mod tests {
         let env = FrameEnv::new(&scene, &all, Some(2));
         let g = globals_uniform(&GlobalsFrame { scene: &scene, camera: &cam, vp_j: vp, enh: &all, hdr: Some(2), no_reflections: false, refl_faces_done: true, probe_strength: 0.6, soft_split: true, env, temporal: Some(([0.1, -0.1], (640, 400))), near: None });
         assert!(g.refl[0] > 0.0 && g.water[0] == 1.0 && g.rain[0] > 0.0 && g.fogsun[3] > 0.0 && g.temporal[2] == 640.0 && g.ambient[3] == 1.0);
+    }
+
+    /// ENHANCEMENT E15 (ISS32-ENH-OVERLAP): the camera's car's own spots take the original's projector and `HEAD` decal over
+    /// (`headlight_on.w`, E24's `.z` untouched), not in the rear-view mirror, not with E15 off, not in a view without spots.
+    #[test]
+    fn own_spots_take_over_the_original_headlight() {
+        let cam = camera();
+        let vp = cam.view_projection_mirrored(16.0 / 10.0, false);
+        let mut scene = busy_scene();
+        scene.spots.push(crate::SpotLamp { pos: Vec3::ZERO, dir: Vec3::Z, intensity: 0.75 });
+        scene.spots.shadowed = 1;
+        scene.spots.own_share = 0.75;
+        let z = |scene: &Scene, enh: &Enhancements| {
+            let env = FrameEnv::new(scene, enh, None);
+            globals_uniform(&GlobalsFrame { scene, camera: &cam, vp_j: vp, enh, hdr: None, no_reflections: false, refl_faces_done: false, probe_strength: 0.6, soft_split: false, env, temporal: None, near: None }).headlight_on
+        };
+        let all = Enhancements::all();
+        let on = z(&scene, &all);
+        assert!((on[3] - 0.75).abs() < 1e-6 && on[2] == 0.0, "E15 on: the spots' share of the original's light is taken, E24's untouched: {on:?}");
+        assert_eq!(z(&scene, &Enhancements::ORIGINAL)[3], 0.0, "E15 off: the original's light whole");
+        let mut mirror = scene.clone();
+        mirror.mirror = true;
+        assert_eq!(z(&mirror, &all)[3], 0.0, "the mirror draws no spots: the original's light whole");
+        let mut faces = scene.clone();
+        faces.spots = crate::Spots::default();
+        assert_eq!(z(&faces, &all)[3], 0.0, "a view without the spots: the original's light whole");
     }
 
     /// Items that between them take every branch of the fill (flags, light layers, projector, sky map, particles, ...).

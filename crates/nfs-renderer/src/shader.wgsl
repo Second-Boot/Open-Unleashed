@@ -1,4 +1,4 @@
-// (Components no code reads, written by `gpu/fill.rs`: `sun_dir.w`, `ambient.y`, `cam_pos.w`, `headlight_on.w`, `beacon_on.yzw`,
+// (Components no code reads, written by `gpu/fill.rs`: `sun_dir.w`, `ambient.y`, `cam_pos.w`, `beacon_on.yzw`,
 // `soft.w`; `Object::refl.y`; `Csm::misc.zw`, `moon.w`. They stay while the Rust layouts have them.)
 struct Globals {
     view_proj: mat4x4<f32>,
@@ -9,7 +9,8 @@ struct Globals {
     ambient: vec4<f32>,
     cam_pos: vec4<f32>,
     headlight: mat4x4<f32>,
-    // x 1 while the projector lights, y 1 while the HEAD decal does, z ENHANCEMENT E24: 1 - the projector's gain
+    // x 1 while the projector lights, y 1 while the HEAD decal does, z ENHANCEMENT E24: 1 - the projector's gain, w ENHANCEMENT E15
+    // (ISS32-ENH-OVERLAP): the share of the projector and the decal on the track the camera car's own spots take over
     headlight_on: vec4<f32>,
     beacon: mat4x4<f32>,
     // x 1 while the police beacon lights
@@ -125,6 +126,9 @@ struct Spots {
     mat: mat4x4<f32>,
     // xyz the shadow's origin, w one texel in map coordinates
     origin: vec4<f32>,
+    // ISS32-ENH-OVERLAP: x the shape (1 the oval, 2 the wide round cone), y the strength, z the foreground taper's floor at the lamp,
+    // w the distance (m) where it is whole
+    shape: vec4<f32>,
 };
 @group(0) @binding(B_SPOT_MAP) var t_spot: texture_depth_2d;
 @group(0) @binding(B_SPOTS) var<uniform> spots: Spots;
@@ -301,13 +305,25 @@ fn headlight_w(world: vec3<f32>) -> f32 {
     return max((night_byte(row * NIGHT_ROW_LEN + col + NIGHT_COL_ORIGIN) - y) * HEAD_W_SCALE, 0.0);
 }
 
+// How much of the original's projector and `HEAD` decal counts on this item, 0..1 (1 = the original's, whole): ENHANCEMENT E24's
+// tunnel ramp (`headlight_on.z` = 1 - its gain), and on a track item (E15's receiver role 2) less the share ENHANCEMENT E15's own
+// spots take over (`headlight_on.w`, ISS32-ENH-OVERLAP; the cars keep the original's light: E15's cut-off beam does not reach
+// their bodies)
+fn head_gain() -> f32 {
+    var g = 1.0 - globals.headlight_on.z;
+    if object.soft.z > RECV_CAR + 0.5 {
+        g = g * (1.0 - globals.headlight_on.w);
+    }
+    return g;
+}
+
 fn headlit(world: vec3<f32>, c: vec4<f32>) -> vec4<f32> {
     let w = headlight_w(world);
     if w <= 0.0 {
         return vec4<f32>(c.rgb, 1.0);
     }
-    // ENHANCEMENT E24: `headlight_on.z` = 1 - the projector's gain (0 = the original's, whole)
-    let add = round(HEAD_GAIN * w * (1.0 - globals.headlight_on.z));
+    // ENHANCEMENT E24 / E15: `head_gain` (1 = the original's, whole)
+    let add = round(HEAD_GAIN * w * head_gain());
     return vec4<f32>(min(round(c.rgb * BYTE) + vec3<f32>(add), vec3<f32>(BYTE)) / BYTE, 1.0);
 }
 
@@ -1186,10 +1202,6 @@ fn fs_lamp_low(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
 }
 //@endif
 
-// ENHANCEMENT E15 (MONACO-TUNNEL): the headlight's foreground taper, `spot_light`. APPROXIMATION (by the stills: the patch over the
-// bonnet in monaco1's tunnel, `RE/notes/ENHANCEMENTS.md` E15 MONACO-TUNNEL)
-const SPOT_NEAR_FLOOR: f32 = 0.15;
-const SPOT_NEAR_END: f32 = 20.0;
 // ENHANCEMENT E15 (APPROXIMATION, enhancement content by eye): the least distance to a lamp (m), the falloff's `(d / 25)^2` (m), the
 // lamps' warm white; the light's gain on a receiver; the `n.l` floor of a track item and of a car (the track has no lighting model,
 // `gpu/spot.rs`); ENHANCEMENT E23: a car's share of the street lamps' light
@@ -1200,6 +1212,48 @@ const SPOT_GAIN: f32 = 1.25;
 const FLOOR_TRACK: f32 = 0.45;
 const FLOOR_CAR: f32 = 0.1;
 const LAMP_CAR_GAIN: f32 = 0.6;
+
+// ENHANCEMENT E15 (ISS32-ENH-OVERLAP, APPROXIMATION: enhancement content by eye, after a dipped headlamp's beam): the share of lamp
+// `i`'s light that reaches the point `v` (from the lamp) by direction. Shape 1 (variant A): an oval in the lamp's frame (across =
+// level, `cross(Y, dir)`; the car's roll is not followed): sideways full to SPOT_H_EDGE, nothing past SPOT_H_OUT (tangents), the
+// middle (SPOT_H_MID) brighter than the sides (SPOT_SIDE), the foreground wider (SPOT_FAN: below 5 deg under the level the width grows to
+// 3.5 x at 20 deg, the road beside the car's nose); up and down by the elevation over the car's level (`dir` is pitched
+// SPOT_PITCH down, `car_lights.rs` SPOT_PITCH_DEG): cut off between SPOT_CUT_LO and SPOT_CUT_HI just below the lamp's horizon (no
+// light up on walls, signs, the mirrors of the cars ahead), faded out under SPOT_LOW_IN .. SPOT_LOW_OUT. Shape 2 (variant B,
+// TEST GLUE `NFS_E15_SHAPE=wide`): the round cone of `params.y` / `.z`.
+const SPOT_PITCH: f32 = 0.0523599;
+const SPOT_H_OUT: f32 = 0.8391;
+const SPOT_H_EDGE: f32 = 0.6249;
+const SPOT_H_MID_OUT: f32 = 0.3249;
+const SPOT_H_MID: f32 = 0.1763;
+const SPOT_SIDE: f32 = 0.45;
+const SPOT_FAN: f32 = 3.5;
+const SPOT_FAN_FROM: f32 = 0.0873;
+const SPOT_FAN_TO: f32 = 0.3491;
+const SPOT_CUT_LO: f32 = -0.0175;
+const SPOT_CUT_HI: f32 = -0.0035;
+const SPOT_LOW_OUT: f32 = -0.6109;
+const SPOT_LOW_IN: f32 = -0.4363;
+fn spot_shape(i: i32, v: vec3<f32>) -> f32 {
+    let f = spots.dir[i].xyz;
+    if spots.shape.x > 1.5 {
+        return smoothstep(spots.params.y, spots.params.z, dot(v, f) / max(length(v), 1e-4));
+    }
+    let along = dot(v, f);
+    let side = cross(vec3<f32>(0.0, 1.0, 0.0), f);
+    let sl = length(side);
+    if along <= 0.0 || sl < 1e-4 {
+        return 0.0;
+    }
+    let r = side / sl;
+    let up = cross(f, r);
+    let el = atan2(dot(v, up), along) - SPOT_PITCH;
+    // the foreground spreads wider (a low beam's near fan): the width grows below SPOT_FAN_FROM to SPOT_FAN x at SPOT_FAN_TO
+    let fan = 1.0 + (SPOT_FAN - 1.0) * smoothstep(SPOT_FAN_FROM, SPOT_FAN_TO, -el);
+    let th = abs(dot(v, r)) / along / fan;
+    let across = smoothstep(SPOT_H_OUT, SPOT_H_EDGE, th) * mix(SPOT_SIDE, 1.0, smoothstep(SPOT_H_MID_OUT, SPOT_H_MID, th));
+    return across * smoothstep(SPOT_CUT_HI, SPOT_CUT_LO, el) * smoothstep(SPOT_LOW_OUT, SPOT_LOW_IN, el);
+}
 
 fn spot_light(world: vec3<f32>, n: vec3<f32>, floor_: f32) -> vec3<f32> {
     // PERF: the shadow lookup happens once, and only for a fragment one of the shadowed lamps reaches (below)
@@ -1216,7 +1270,7 @@ fn spot_light(world: vec3<f32>, n: vec3<f32>, floor_: f32) -> vec3<f32> {
         let lv = spots.pos[i].xyz - world;
         let dist = max(length(lv), SPOT_MIN_DIST);
         let l = lv / dist;
-        let cone = smoothstep(spots.params.y, spots.params.z, dot(-l, spots.dir[i].xyz));
+        let cone = spot_shape(i, -lv);
         if cone <= 0.0 {
             continue;
         }
@@ -1227,9 +1281,17 @@ fn spot_light(world: vec3<f32>, n: vec3<f32>, floor_: f32) -> vec3<f32> {
         let d25 = dist / SPOT_FALL_DIST;
         // MONACO-TUNNEL: the foreground, seen just over the bonnet, takes a part of the light (a dipped beam puts its hot spot
         // near the cut-off far ahead and keeps the road under the car's nose dim; the plain falloff made the first metres the
-        // brightest, a clipped patch on the lane markings that hid the road): SPOT_NEAR_FLOOR at the lamp, whole from SPOT_NEAR_END
-        let fore = mix(SPOT_NEAR_FLOOR, 1.0, smoothstep(0.0, SPOT_NEAR_END, dist));
-        var s = spots.pos[i].w * cone * r * r / (1.0 + d25 * d25) * fore * mix(floor_, 1.0, clamp(dot(n, l), 0.0, 1.0));
+        // brightest, a clipped patch on the lane markings that hid the road): the floor at the lamp, whole from the end (`gpu/spot.rs` NEAR_FLOOR / NEAR_END)
+        // ISS32-ENH-OVERLAP: the shape's own taper (`shape.z` at the lamp, whole from `shape.w` m): the camera car's spots now stand for
+        // the original's pool, which is brightest near the car
+        let fore = mix(spots.shape.z, 1.0, smoothstep(0.0, spots.shape.w, dist));
+        // (the shape's strength on the track; a car takes the spots as before, 1: the strength makes up for the road's grazing
+        // `n.l` floor, a car's body faces the lamps)
+        var gain = spots.shape.y;
+        if floor_ < FLOOR_TRACK {
+            gain = 1.0;
+        }
+        var s = spots.pos[i].w * gain * cone * r * r / (1.0 + d25 * d25) * fore * mix(floor_, 1.0, clamp(dot(n, l), 0.0, 1.0));
         if f32(i) < spots.shadow.x {
             if vis < 0.0 {
                 vis = spot_visibility(world, n);
@@ -2511,9 +2573,10 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
     // stands in (APPROXIMATION, `lighting.md` §5.2)
     if (object.shadow_on.y > 1.5 || (object.shadow_on.y > 0.5 && in.head_w > 0.0)) && globals.headlight_on.y > 0.5 {
         var head = uvlight(in.head_uvw);
-        if globals.headlight_on.z > 0.0 {
-            // ENHANCEMENT E24: a car's lamps fading in or out at a tunnel mouth
-            head = mix(vec3<f32>(1.0), head, 1.0 - globals.headlight_on.z);
+        let hg = head_gain();
+        if hg < 1.0 {
+            // ENHANCEMENT E24: a car's lamps fading in or out at a tunnel mouth; E15: its own spots taking the decal over
+            head = mix(vec3<f32>(1.0), head, hg);
         }
         lit = lit * head;
     }

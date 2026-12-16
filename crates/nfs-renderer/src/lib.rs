@@ -36,6 +36,8 @@ mod front;
 mod gfx;
 mod gpu;
 mod mipgen;
+mod owned;
+pub use owned::{GpuSet, UploadMemo, release_later};
 mod probe;
 mod prof;
 mod present;

@@ -77,6 +77,11 @@ impl BarOval {
 impl LayoutScreen {
     /// The bar's constructor's half, 0x520AD0: the art, and the timer off with its first wait.
     pub fn load_bar_oval(&mut self, r: &mut Renderer, paths: &GamePaths) {
+        // ISS36-VRAM-LEAK: what it makes is the screen's own (given back when the screen is dropped)
+        self.own(r, |s, r| s.load_bar_oval_owned(r, paths))
+    }
+
+    fn load_bar_oval_owned(&mut self, r: &mut Renderer, paths: &GamePaths) {
         let dir = paths.fe_data().join("Art");
         let art = GamePaths::find_file(&dir, PACK)
             .and_then(|p| std::fs::read(&p).ok().map(|d| (p, d)))
