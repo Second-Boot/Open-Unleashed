@@ -202,8 +202,12 @@ impl App {
     /// colour the car's constructor takes as its exterior and its three other colours (0x4ED53B…0x4ED542). The
     /// launch runs before the race load, which reseeds the generator for a new session (0x428C2D): call it
     /// before that reseed. The cars take the colours in slot order (`race_stage_grid`).
-    pub(super) fn launch_traffic_colours(&mut self) {
-        if self.net.session.is_some() || !self.road.traffic_colours.is_empty() {
+    ///
+    /// Not on another pass of the session loop (`race_pass`: "race again", the automatic replay, 0x4B6D9F): 0x4ECF00's
+    /// only caller is the launch 0x4EB470, whose only caller is the front end's race start 0x4ED5D0, so a pass loads
+    /// the cars from the records the launch left and its traffic keeps the launch's colours (and `fe_rng` is not drawn).
+    pub(super) fn launch_traffic_colours(&mut self, race_pass: bool) {
+        if race_pass || self.net.session.is_some() {
             return;
         }
         let n = self.traffic_slots();
@@ -800,8 +804,9 @@ impl App {
         // Which of the race's car slots take which id is not in the notes (§8, UNKNOWN), so
         // the ids are handed out in table order and cycled when more cars than ids are asked
         // for (the heavy career setting wants eight).
-        // the per-slot colours are for this launch only (`launch_traffic_colours`, or the host's from `net_race_apply`)
-        let net_colours = std::mem::take(&mut self.road.traffic_colours);
+        // the launch's per-slot colours (`launch_traffic_colours`, or the host's from `net_race_apply`), kept for the
+        // session loop's next pass, which reloads the cars from the same launch records
+        let launch_colours = self.road.traffic_colours.clone();
         self.road.traffic = None;
         self.road.traffic_models.clear();
         self.road.traffic_sets.clear();
@@ -854,7 +859,7 @@ impl App {
                 };
                 let bus = entry.sound_set.eq_ignore_ascii_case("sbus")
                     || entry.sound_set.eq_ignore_ascii_case("tbus");
-                let colour = net_colours.get(k).copied().flatten();
+                let colour = launch_colours.get(k).copied().flatten();
                 let slot: usize = match template_slot.get(&(id, colour)) {
                     // a repeat of a shared catalogue model: this car's own crush meshes
                     // and decal-page materials, a cheap clone of the template's GPU ids —

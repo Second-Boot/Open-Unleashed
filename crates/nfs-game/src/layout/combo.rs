@@ -260,8 +260,8 @@ impl LayoutScreen {
     }
 
     /// Put the open combo's first-drawn row at an absolute position, clamped — what the
-    /// scrollbar's knob drag does (0x4D0F20's inverse of the placement, §4.46), mirroring
-    /// `set_list_scroll`.
+    /// scrollbar's knob drag does (0x4D0F20's inverse of the placement, §4.46); a list box's
+    /// bar (the same `FeListScrollBar`) is dragged through it too.
     pub fn set_combo_scroll_pos(&mut self, index: usize, at: i32) {
         if let Some((k, j)) = self.route(index) {
             if let Some(g) = self.groups.get_mut(&k) {

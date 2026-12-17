@@ -12,7 +12,7 @@
 //!   and what is handed out again is that copy (lids, doors, easers as a fresh upload has them), not the model that was on show;
 //! * at most [`DEFAULT_CARS`] cars and [`DEFAULT_MIB`] MiB of their video memory (`NFS_FE_CAR_CACHE=<cars>[,<MiB>]`, `0` = off); the
 //!   least recently let go is given back first. A race start gives the whole cache back (the race wants the memory; the front end's
-//!   cars on show stay as before).
+//!   cars on show stay as before), and so does a car's upload the GPU ran out of video memory for (PORT-DEVIATION D73, `fe_room.rs`).
 
 use crate::*;
 use nfs_game::world::{CarGpuState, CarModel};

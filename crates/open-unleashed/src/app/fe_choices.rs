@@ -448,6 +448,11 @@ impl App {
                 let rows = BOOL_OPTIONS.iter().map(|id| ListRow::Text(self.fe.strings.get(*id).unwrap_or_default().to_string())).collect();
                 Some((rows, Some(usize::from(m.damage))))
             }
+            // PORT-DEVIATION D72: the Quick Race police row, the same two rows as `Game.Damage`'s
+            "Game.Police" => {
+                let rows = BOOL_OPTIONS.iter().map(|id| ListRow::Text(self.fe.strings.get(*id).unwrap_or_default().to_string())).collect();
+                Some((rows, Some(usize::from(m.police))))
+            }
             // and the four counted settings, at the ranges their own steppers clamp to
             "Game.NumOpponents" => num(0, 7, m.opponents as i64),
             "Game.NumKOOpponents" => num(1, 7, m.ko_opponents as i64),

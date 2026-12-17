@@ -13,9 +13,12 @@
 . packaging/brand.sh
 parse_pack_args() {
   WITH_DATA=0
+  LINUX_ARCH=x86_64
   for a in "$@"; do
     case "$a" in
       --with-data) WITH_DATA=1 ;;
+      --arch=x86_64|--arch=amd64) LINUX_ARCH=x86_64 ;;
+      --arch=arm64|--arch=aarch64) LINUX_ARCH=aarch64 ;;
       *) echo "unknown option $a" >&2; exit 2 ;;
     esac
   done

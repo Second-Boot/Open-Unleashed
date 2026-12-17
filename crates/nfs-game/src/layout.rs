@@ -798,28 +798,6 @@ pub const SHOWCASE_ANIM: &str = "show.fsh";
 
 /// `CameraPicture.ctr`'s `shp` part — `optart.fsh`, indexed by `data.picturenum` (§4.129).
 pub const CAMERA_PICTURES: &str = "optart.fsh";
-/// `VerticalSlider.ctr`'s `[part.knob]` is `decrement_button.size.width,15`
-pub const LIST_KNOB_H: f32 = 15.0;
-
-/// A list's scrollbar, as the port hit-tests it — see [`LayoutScreen::list_scrollbar`].
-#[derive(Clone, Copy, Debug)]
-pub struct ListScrollbar {
-    /// the decrement button, region 1 of 0x4D0CC0
-    pub up: (f32, f32, f32, f32),
-    /// the increment button, region 2
-    pub down: (f32, f32, f32, f32),
-    /// the knob, region 3
-    pub knob: (f32, f32, f32, f32),
-    /// where the knob's travel starts
-    pub track_top: f32,
-    /// how far it travels — track height less the knob's
-    pub span: f32,
-    /// how many first rows there are
-    pub positions: usize,
-    /// which one it is on
-    pub at: usize,
-}
-
 /// An `NFS5.ListBox` widget and the accessor whose rows fill it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ListBoxWidget {
@@ -1286,7 +1264,7 @@ impl LayoutScreen {
 
     fn load_owned(r: &mut Renderer, paths: &GamePaths, name: &str) -> anyhow::Result<Self> {
         let controls = Arc::new(load_controls(paths));
-        let fe_strings = Arc::new(if crate::enhanced::enabled() { crate::enhanced::with_extras(load_strings(paths)) } else { load_strings(paths) });
+        let fe_strings = Arc::new(crate::enhanced::port_strings(load_strings(paths)));
         let mut screen = Self::load_one(r, paths, name, controls.clone(), fe_strings.clone())?;
         if let Some(bg) = screen.layout.screen().and_then(|s| s.get("screen")).and_then(background_layout) {
             match Self::load_one(r, paths, bg, controls, fe_strings) {
@@ -1497,7 +1475,8 @@ impl LayoutScreen {
     }
 
     /// The text of the layout file `name` as the loader reads it (0x4E1200), with the port's own
-    /// additions spliced in when they are enabled.
+    /// additions spliced in when they are enabled, and `location.lay`'s police row (PORT-DEVIATION
+    /// D72) in every run.
     fn layout_text(paths: &GamePaths, name: &str) -> anyhow::Result<String> {
         let dir = paths.fe_data().join("Layouts");
         // 0x4E1281…0x4E12EF: the loader searches the name for `.lay` and appends it only when it
@@ -1526,6 +1505,13 @@ impl LayoutScreen {
                 text.push('\n');
                 text.push_str(&entry);
             }
+        }
+        // PORT-DEVIATION D72: the Quick Race police row, in every run (also `NFS_ENH=off`): its own file, not an enhancement
+        if crate::enhanced::is_location(name)
+            && let Some(entry) = crate::enhanced::layouts_dir(paths).and_then(|d| std::fs::read_to_string(d.join("location_entry.lay")).ok())
+        {
+            text.push('\n');
+            text.push_str(&entry);
         }
         Ok(text)
     }

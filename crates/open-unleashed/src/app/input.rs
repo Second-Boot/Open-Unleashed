@@ -1296,14 +1296,15 @@ impl App {
             // 0x4BC690 (0x4C6C33) and plays sound **5** (0x4C6C38); it does not open.
             // Anywhere else in `backrect` it opens on sound **2** (0x4C6C97), only with
             // rows to show (slot 9 ≠ 0, 0x4C6C4F).
-            // ENHANCEMENT ENH-UPSCALER: an inactive row of the «Улучшения» panel (`state=disabled`: its setting cannot act now) neither opens
-            // nor steps
-            let combos: Vec<_> = self
-                .fe
-                .layout_preview
-                .as_ref()
-                .map(|l| l.combo_sliders().into_iter().filter(|c| !(l.widget_disabled_routed(c.index) && c.accessor.as_deref().is_some_and(|a| a.starts_with(nfs_game::enhanced::ACCESSOR_PREFIX)))).collect())
-                .unwrap_or_default();
+            // **A disabled combo takes no release at all** (`FeComboBox` slot 9 0x4C6AF0 opens with 0x4C7E40, the disabled test, and
+            // `xor al, al; ret` at 0x4C6AF9…0x4C6B05; the press, slot 5 0x4C6AB0, has the same guard at 0x4C6AB3): neither the strip's
+            // step nor the drop-down. Every combo, not only the «Улучшения» panel's inactive rows (ENHANCEMENT ENH-UPSCALER).
+            let combos: Vec<_> = self.fe.layout_preview.as_ref().map(|l| l.combo_sliders()).unwrap_or_default();
+            // the click stays the disabled combo's (slot 9 answers 0): it must not fall through to the control arm
+            // below, whose release on a non-combo control is Enter (the screen's accept: a race launch here)
+            if combos.iter().any(|c| c.index == hit) && self.fe.layout_preview.as_ref().is_some_and(|l| l.widget_disabled_routed(hit)) {
+                return;
+            }
             let strip = !down
                 && was_open != Some(hit)
                 && self.fe.cursor.is_some_and(|(cx, cy)| self.fe.layout_preview.as_ref().is_some_and(|l| l.in_combo_strip(hit, cx, cy)));

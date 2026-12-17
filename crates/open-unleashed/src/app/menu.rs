@@ -112,6 +112,9 @@ pub(crate) struct FeCatalogues {
     pub(crate) traffic: u32,
     /// `COPS` — four police cars in a single race (`traffic.md` §17.1)
     pub(crate) cops: bool,
+    /// PORT-DEVIATION D72: the Quick Race track screen's «полиция» row (`Game.Police`) — the single race as the cops race
+    /// (`RACE_TYPE` 1), which the original reaches only by the Fuzzyfuz code. Kept in memory for the run, off at start.
+    pub(crate) police: bool,
     pub(crate) backwards: bool,
     pub(crate) mirror: bool,
     /// circuit tracks (`nfs5.trk +0x6E`), the only ones a Quick Knockout may use (`LoopedTrack`)
@@ -152,6 +155,7 @@ impl FeCatalogues {
             laps: m.laps,
             traffic: m.traffic,
             cops: m.cops,
+            police: m.police,
             backwards: m.backwards,
             mirror: m.mirror,
             circuits: m.circuits.clone(),

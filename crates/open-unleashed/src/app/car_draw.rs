@@ -300,12 +300,7 @@ impl App {
         let night = self.lamp_bits & lamp_bit::HEADLIGHTS != 0;
         let tiny = self.cheat_bits & CHEAT_TINY != 0;
         // slot 9's driver: `[0x6197C4]` is `CARDETAIL`, the `Graphics.CarDetail` choice (0x44EF80), `detail` above
-        // the opponents' `car+0xD86`: a network seat's own horn (the block's bit 1, `SeatArm::horn`), 0 for the AI arm (0x499279)
         let local_horn = self.live_horn();
-        let seat_horns: Vec<bool> = match self.net.session.as_ref() {
-            Some(n) => (0..self.road.opponents.len()).map(|k| n.seat_arm(k).horn(local_horn)).collect(),
-            None => Vec::new(),
-        };
         let driver = self.vehicle.as_ref().map(|v| nfs_game::world::DriverInputs {
             detail,
             // channels 1 and 2's `.y`: each front wheel's `+0xB4` over 216, negated when mirrored
@@ -345,7 +340,8 @@ impl App {
                         wheel_turns: (v.wheels[0].steer + v.wheels[1].steer) / STEER_UNITS * k,
                         shift_timer: v.shift_timer,
                         racing: v.race_state == RaceState::Racing && !self.paused,
-                        horn: seat_horns.get(oi).copied().unwrap_or(false),
+                        // `car+0xD86`: a network seat's own horn (the block's bit 1, `SeatArm::horn`), 0 for the AI arm (0x499279)
+                        horn: self.net.session.as_ref().is_some_and(|n| n.seat_arm(oi).horn(local_horn)),
                         reverse: v.gear == 0,
                         long_acc: v.long_filtered,
                         lat_acc: v.lateral_filtered,

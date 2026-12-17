@@ -1,0 +1,28 @@
+; PORT-DEVIATION D72. Spliced into location.lay (the Quick Race track screen) at load, in every run (also NFS_ENH=off): the
+; port-only police row, a ComboBoxSlider on the right under «рекорды..», the mirror of the direction row (101,71, stem 17), as records mirrors the track row. Accessor Game.Police (off / on, the
+; original's FEStrings 705 / 704). Hidden outside the single race (App::bind_police_row).
+[section.900]
+id=NFS5.ComboBoxSlider
+name=ID_POLICESELECTOR
+state=normal
+pos=377,71
+destination=
+stemleftheight=17
+stemrightheight=
+offset=
+callback=
+accessor=Game.Police
+width=162
+height=18
+selectionboxwidth=
+selectionboxslidedirection=
+selectionboxmaxheight=160
+transon=RIGHT
+transoff=SAME
+nolabel=0
+usesmallfont=
+GraphicsSpecialCaseWidth=
+dropshadow=1
+glintybox=2
+helptext=905001
+stringID=905000

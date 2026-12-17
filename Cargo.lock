@@ -93,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "asset-extractor"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "glam",
@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "asset-inspector"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "image",
@@ -193,7 +193,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "car-viewer"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "glam",
@@ -417,7 +417,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "format-dumper"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "nfs-formats",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "hd-pack"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "image",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "nfs-assets"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "bcdec_rs",
@@ -878,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "nfs-audio"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "cpal",
@@ -891,11 +891,11 @@ dependencies = [
 
 [[package]]
 name = "nfs-devdata"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "nfs-formats"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "nfs-devdata",
  "nfs-math",
@@ -905,7 +905,7 @@ dependencies = [
 
 [[package]]
 name = "nfs-game"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -926,14 +926,14 @@ dependencies = [
 
 [[package]]
 name = "nfs-gfxdata"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bytemuck",
 ]
 
 [[package]]
 name = "nfs-input"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "nfs-devdata",
  "nfs-window",
@@ -943,7 +943,7 @@ dependencies = [
 
 [[package]]
 name = "nfs-math"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "glam",
  "libm",
@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "nfs-net"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "libc",
  "thiserror 2.0.21",
@@ -960,7 +960,7 @@ dependencies = [
 
 [[package]]
 name = "nfs-physics"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "glam",
  "nfs-devdata",
@@ -970,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "nfs-renderer"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "ash",
@@ -994,7 +994,7 @@ dependencies = [
 
 [[package]]
 name = "nfs-window"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "objc2",
  "raw-window-handle",
@@ -1234,7 +1234,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "open-unleashed"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -1853,7 +1853,7 @@ dependencies = [
 
 [[package]]
 name = "track-viewer"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "glam",

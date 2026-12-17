@@ -564,8 +564,6 @@ impl App {
         specs
     }
 
-    /// The race's player car: its id (`player_car_id`) and the record itself (`player_car_rec`) —
-    /// the object 0x4EB710 hands 0x4EEDA0, whose own record the needles are read off.
     /// The player car's `.CABRIODOWN` (`carinfo+0x50C`, id 0x24B) — the one word the race model's slot 19 roof
     /// line (`CarUpload::race_roof`, 0x43AE8E), the body `car_body` reads and the open-car test 0x443EE0
     /// ([`Self::player_car_open`]) all take.
@@ -625,6 +623,8 @@ impl App {
         nfs_game::camera::car_is_open(self.car.no_roof(), self.race_roof())
     }
 
+    /// The race's player car: its id (`player_car_id`) and the record itself (`player_car_rec`) —
+    /// the object 0x4EB710 hands 0x4EEDA0, whose own record the needles are read off.
     pub(crate) fn set_player_car(&mut self, car: &nfs_formats::fedata::CarCatalogEntry) {
         self.player_car_id = Some(car.id);
         self.player_car_rec = Some(Box::new(car.clone()));
@@ -764,7 +764,8 @@ impl App {
                     let t = m.track().to_string();
                     // the single race, game type 0: the Fuzzyfuz code (bit 5) makes it the cops
                     // race — `RACE_TYPE` 1 (0x4EB4FD) and four cop cars (0x4ED0BC…0x4ED282)
-                    let cops_race = self.cheat_bits & CHEAT_COPS != 0;
+                    // PORT-DEVIATION D72: or the Quick Race screen's police row (`Game.Police`) — the same path, ORed with the code
+                    let cops_race = self.cheat_bits & CHEAT_COPS != 0 || (m.police && game_type == 0);
                     let rs = RaceSetup {
                         opponents: m.opponents,
                         laps: fe_laps(&m.circuits, &t, m.laps),
@@ -1274,7 +1275,7 @@ impl App {
         // (0x4B6878 before 0x4B6DB4 → 0x4690A0 → 0x45DD00): the pass's sky and weather draw from
         // it. `NFS_FE_TIME=<seconds>` pins `time(0)` (diagnostic).
         // the launch's traffic colours come first: 0x4ECF00 draws them in the front end, before this load
-        self.launch_traffic_colours();
+        self.launch_traffic_colours(race_pass);
         if !race_pass {
             let t = nfs_game::config::cfg().nfs_fe_time.as_str().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or_else(|| {
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32)
@@ -1775,14 +1776,6 @@ pub(crate) fn fe_laps(circuits: &[String], track: &str, laps: u32) -> u32 {
 /// `_ftol(index · 2.5)` (0x4FC13B, `traffic.md` §1). Career events use `{0, 2, 4, 8}` instead.
 pub(crate) const TRAFFIC_COUNT: [u32; 4] = [0, 2, 5, 7];
 
-/// The player's `.RACENUMBER` (`FECar+0x688`, key 0x24D streamed at 0x4EF15D) before a garage car's own number replaces it.
-///
-/// A front-end launch builds the player's `FECar` for a catalogue car at 0x4EB8D5…0x4EB90E: 0x4EB710 hands the accessor slots
-/// 34, 33, 32, 31, 30, 29, 36 to the constructor 0x4EE3B0 → `FECar::init` 0x4EEBA0, and slot 34 of a catalogue car is 0x502710,
-/// which answers **−1** ("none", `controls.md` §4.137: a quick race has package 0 and no decal); −1 prints nothing. Only a launch
-/// with no front end (`fe = 0`) reads the registry's `car[0].racenumber`; a missing key stays 0 there as in the original, whose
-/// 0x4B4DA0 clears the option block 0x6573E8 (0x3E24 bytes, 0x4B4DAA…0x4B4DB6; `.RACENUMBER` is 0x65859C) before the keys
-/// are applied — which is why the shipped `fe.txt` carries −1.
 /// How the player car's `.CABRIODOWN` reaches the race ([`App::race_roof`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum RoofLaunch {
@@ -1830,6 +1823,14 @@ mod cabrio_down_tests {
     }
 }
 
+/// The player's `.RACENUMBER` (`FECar+0x688`, key 0x24D streamed at 0x4EF15D) before a garage car's own number replaces it.
+///
+/// A front-end launch builds the player's `FECar` for a catalogue car at 0x4EB8D5…0x4EB90E: 0x4EB710 hands the accessor slots
+/// 34, 33, 32, 31, 30, 29, 36 to the constructor 0x4EE3B0 → `FECar::init` 0x4EEBA0, and slot 34 of a catalogue car is 0x502710,
+/// which answers **−1** ("none", `controls.md` §4.137: a quick race has package 0 and no decal); −1 prints nothing. Only a launch
+/// with no front end (`fe = 0`) reads the registry's `car[0].racenumber`; a missing key stays 0 there as in the original, whose
+/// 0x4B4DA0 clears the option block 0x6573E8 (0x3E24 bytes, 0x4B4DAA…0x4B4DB6; `.RACENUMBER` is 0x65859C) before the keys
+/// are applied — which is why the shipped `fe.txt` carries −1.
 fn player_base_race_number(fe0: bool, registry_value: i32) -> i32 {
     if fe0 { registry_value } else { -1 }
 }

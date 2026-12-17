@@ -1,4 +1,4 @@
-@TITLE@ - Linux x86_64
+@TITLE@ - Linux @ARCH@
 ======================
 
 @TITLE@ is an unofficial, fan-made reimplementation of the engine of Need for Speed: Porsche Unleashed
@@ -18,7 +18,7 @@ Saves, settings and open-unleashed.log: $XDG_DATA_HOME/PorscheUnleashed, else ~/
 More: docs/en/install.md in the source repository.
 
 
-@TITLE@ - Linux x86_64
+@TITLE@ - Linux @ARCH@
 ======================
 
 @TITLE@ — неофициальная фанатская реализация движка Need for Speed: Porsche Unleashed (PC, 2000).

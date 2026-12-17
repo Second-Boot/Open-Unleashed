@@ -16,6 +16,13 @@ fn shrink_spare(v: &mut Vec<u8>) {
     }
 }
 
+/// PORT-DEVIATION D73 (ISS36-ARENA-OOM, port-side robustness): the mesh uploads whose buffers the device could not make (an arena
+/// chunk, a dynamic mesh's pair: video memory exhausted, the device lost) since the app last asked (`Renderer::take_upload_failures`);
+/// whether the first one was logged; the pairs asked for (TEST GLUE `NFS_TEST_MESH_OOM`).
+pub(crate) static UPLOAD_FAILURES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static UPLOAD_FAILURE_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MESH_PAIRS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// BC7's block: 4 x 4 texels in 16 bytes.
 const BC_BLOCK: u32 = 4;
 const BC_BLOCK_BYTES: u32 = 16;
@@ -156,16 +163,25 @@ impl Core {
     /// buffer and the index count are fixed at upload; only the vertex data moves. ISS36-VRAM-REUSE: at slot `at`, the one the front
     /// handed out (a released mesh's, or the next).
     pub fn upload_dynamic_mesh(&mut self, mesh: &MeshData, at: MeshId) -> MeshId {
-        let vertex_buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("dynamic mesh vb"),
-            contents: bytemuck::cast_slice(&mesh.vertices),
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        });
-        let index_buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("dynamic mesh ib"),
-            contents: bytemuck::cast_slice(&mesh.indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
+        let (vbytes, ibytes): (&[u8], &[u8]) = (bytemuck::cast_slice(&mesh.vertices), bytemuck::cast_slice(&mesh.indices));
+        // as `create_buffer_init` makes them (the size rounded up to 4, an empty buffer for no bytes), but a buffer the device cannot
+        // make is not a panic (PORT-DEVIATION D73): the mesh is left out
+        let padded = |b: &[u8]| (b.len() as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+        let Some((vertex_buf, index_buf)) = self.mesh_buffers(
+            "dynamic mesh",
+            ("dynamic mesh vb", padded(vbytes), wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST),
+            ("dynamic mesh ib", padded(ibytes), wgpu::BufferUsages::INDEX),
+        ) else {
+            return self.add_unmade_mesh(at);
+        };
+        for (buf, bytes) in [(&vertex_buf, vbytes), (&index_buf, ibytes)] {
+            if !bytes.is_empty() {
+                if let Ok(mut v) = buf.slice(..bytes.len() as u64).get_mapped_range_mut() {
+                    v.copy_from_slice(bytes);
+                }
+                buf.unmap();
+            }
+        }
         self.res.arena_bytes += vertex_buf.size() + index_buf.size();
         let serial = self.res.buffer_serial;
         self.res.buffer_serial += 1;
@@ -195,6 +211,11 @@ impl Core {
         for w in &self.res.pending_writes {
             let size = wgpu::BufferSize::new(w.len as u64).expect("non-empty write");
             let m = &self.res.meshes[w.mesh as usize];
+            // PORT-DEVIATION D73: a write past the mesh's vertex range (a mesh whose buffers were not made, `add_unmade_mesh`) is
+            // dropped; copied, it would be a validation error that loses the whole frame. The front lets no other through.
+            if size.get() > m.vertex_len {
+                continue;
+            }
             crate::prof::cpu_count("n belt copies", 1);
             self.belt.write_buffer(encoder, &m.vertex_buf, m.vertex_offset, size).copy_from_slice(&self.res.pending_bytes[w.start..w.start + w.len]);
         }
@@ -315,31 +336,35 @@ impl Core {
                 self.seal_arena();
                 self.queue.submit(std::iter::empty());
             }
-            let make = |label: &'static str, usage: wgpu::BufferUsages, need: u64| {
-                self.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: ARENA_CHUNK.max(need), usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: true })
+            let copy = wgpu::BufferUsages::COPY_DST;
+            let Some((vertex_buf, index_buf)) = self.mesh_buffers(
+                "mesh arena",
+                ("mesh arena vb", ARENA_CHUNK.max(vreserve), wgpu::BufferUsages::VERTEX | copy),
+                ("mesh arena ib", ARENA_CHUNK.max(ireserve), wgpu::BufferUsages::INDEX | copy),
+            ) else {
+                // PORT-DEVIATION D73: no new chunk (the last one stays, sealed): this mesh is not drawn
+                return self.add_unmade_mesh(at);
             };
             let chunk = 2 * ARENA_CHUNK.max(vreserve.max(ireserve));
             self.res.arena_bytes += chunk;
             let serial = self.res.buffer_serial;
             self.res.buffer_serial += 1;
             self.res.arena_live.insert(serial, (0, chunk));
-            self.res.arena = Some(MeshArena {
-                serial,
-                vertex_buf: make("mesh arena vb", wgpu::BufferUsages::VERTEX, vreserve),
-                vertex_used: 0,
-                index_buf: make("mesh arena ib", wgpu::BufferUsages::INDEX, ireserve),
-                index_used: 0,
-                mapped: true,
-            });
+            self.res.arena = Some(MeshArena { serial, vertex_buf, vertex_used: 0, index_buf, index_used: 0, mapped: true });
         }
         let a = self.res.arena.as_mut().expect("arena made");
         let (vertex_offset, index_offset) = (a.vertex_used, a.index_used);
         if a.mapped {
-            if !vbytes.is_empty() {
-                a.vertex_buf.slice(vertex_offset..vertex_offset + vlen).get_mapped_range_mut().expect("mapped arena").copy_from_slice(vbytes);
+            // (a chunk is kept only when its whole range mapped at creation, `mesh_buffers`)
+            if !vbytes.is_empty()
+                && let Ok(mut v) = a.vertex_buf.slice(vertex_offset..vertex_offset + vlen).get_mapped_range_mut()
+            {
+                v.copy_from_slice(vbytes);
             }
-            if !ibytes.is_empty() {
-                a.index_buf.slice(index_offset..index_offset + ilen).get_mapped_range_mut().expect("mapped arena").copy_from_slice(ibytes);
+            if !ibytes.is_empty()
+                && let Ok(mut v) = a.index_buf.slice(index_offset..index_offset + ilen).get_mapped_range_mut()
+            {
+                v.copy_from_slice(ibytes);
             }
         } else {
             if !vbytes.is_empty() {
@@ -550,6 +575,77 @@ impl Core {
         self.res.pending_tex.push(id.0);
     }
 
+    /// ENHANCEMENT ENH-LIVELEAK: what a released mesh becomes: the shared 8-byte stub buffers (made at the first use), nothing drawn.
+    fn mesh_stub(&mut self) -> GpuMesh {
+        if self.res.mesh_stub.is_none() {
+            let make = |usage: wgpu::BufferUsages| self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("released mesh"), size: 8, usage, mapped_at_creation: false });
+            let (vb, ib) = (make(wgpu::BufferUsages::VERTEX), make(wgpu::BufferUsages::INDEX));
+            self.res.mesh_stub = Some((vb, ib, self.res.buffer_serial));
+            self.res.buffer_serial += 1;
+        }
+        let (svb, sib, stub_serial) = self.res.mesh_stub.clone().expect("stub made");
+        GpuMesh::stub(svb, sib, stub_serial)
+    }
+
+    /// PORT-DEVIATION D73 (ISS36-ARENA-OOM): a mesh whose buffers could not be made takes its slot as an empty mesh that is live
+    /// (its owner releases it as any other): nothing is drawn, no write reaches it (`flush_mesh_writes` skips a write past a mesh's
+    /// vertex range), and the front reads its vertex range back as none.
+    fn add_unmade_mesh(&mut self, at: MeshId) -> MeshId {
+        let mut m = self.mesh_stub();
+        m.released = false;
+        self.add_mesh(m, at)
+    }
+
+    /// PORT-DEVIATION D73 (ISS36-ARENA-OOM, port-side robustness, not the original's): a mesh's vertex and index buffers
+    /// (`(label, size, usage)` each), made mapped. When the device cannot make one - video memory exhausted, or the device lost -
+    /// wgpu reports the error to the uncaptured handler (`setup.rs` `gpu_error`, which also turns the enhancements off) and hands
+    /// back an invalid buffer whose range cannot be mapped: the `.expect("mapped arena")` panic of issue #36. Then the device is
+    /// waited on once (the resources released before it - a race's, the front end's cached cars - are destroyed when the frames
+    /// that used them are done) and the pair asked for again; `None` when that fails too, the first time logged with the sizes.
+    /// A buffer of size 0 is made unmapped, as `create_buffer_init` makes it.
+    fn mesh_buffers(&mut self, what: &str, v: (&'static str, u64, wgpu::BufferUsages), i: (&'static str, u64, wgpu::BufferUsages)) -> Option<(wgpu::Buffer, wgpu::Buffer)> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let pair = MESH_PAIRS.fetch_add(1, Relaxed) + 1;
+        let forced = crate::dbg::flags().test_mesh_oom;
+        for attempt in 0..2 {
+            // TEST GLUE `NFS_TEST_MESH_OOM`: a size over the device's limit, so the failure is wgpu's own invalid buffer
+            let fail = forced.is_some_and(|(n, all)| if all { pair >= n } else { pair == n && attempt == 0 });
+            let refused = (self.device.limits().max_buffer_size + 8) & !7;
+            let make = |(label, size, usage): (&'static str, u64, wgpu::BufferUsages)| {
+                let size = if fail { refused } else { size };
+                let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: size > 0 });
+                (size == 0 || buf.slice(..).get_mapped_range_mut().is_ok()).then_some(buf)
+            };
+            if let (Some(vb), Some(ib)) = (make(v), make(i)) {
+                if attempt > 0 {
+                    tracing::warn!(what, vertex_bytes = v.1, index_bytes = i.1, "mesh buffers made on the second try, after waiting for the device (PORT-DEVIATION D73)");
+                }
+                return Some((vb, ib));
+            }
+            if attempt == 0 {
+                let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(std::time::Duration::from_secs(2)) });
+            }
+        }
+        let n = UPLOAD_FAILURES.fetch_add(1, Relaxed) + 1;
+        if !UPLOAD_FAILURE_LOGGED.swap(true, Relaxed) {
+            let held = self.resource_stats();
+            tracing::error!(
+                what,
+                vertex_bytes = v.1,
+                index_bytes = i.1,
+                arena_mib = held.arena_bytes >> 20,
+                arena_chunks = held.arena_chunks,
+                textures_live = held.textures_live,
+                texture_mib = held.texture_bytes >> 20,
+                meshes_live = held.meshes_live,
+                "the GPU could not make a mesh's buffers (video memory exhausted, or the device lost): the mesh is not drawn; later failures are counted, not logged (PORT-DEVIATION D73)"
+            );
+        } else {
+            tracing::debug!(what, failures = n, "mesh buffers not made (PORT-DEVIATION D73)");
+        }
+        None
+    }
+
     /// ENHANCEMENT ENH-LIVELEAK: give a mesh's memory back (a replaced refined twin): a static mesh's arena ranges go to the free list (the
     /// next upload that fits writes over them), a dynamic mesh's buffers are dropped; the id stays valid (an empty mesh). Never for a mesh
     /// still drawn: the caller clears the twin entry first. A second release of the same id does nothing.
@@ -559,15 +655,9 @@ impl Core {
             return;
         }
         self.res.pending_writes.retain(|w| w.mesh != id.0);
-        if self.res.mesh_stub.is_none() {
-            let make = |usage: wgpu::BufferUsages| self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("released mesh"), size: 8, usage, mapped_at_creation: false });
-            let (vb, ib) = (make(wgpu::BufferUsages::VERTEX), make(wgpu::BufferUsages::INDEX));
-            self.res.mesh_stub = Some((vb, ib, self.res.buffer_serial));
-            self.res.buffer_serial += 1;
-        }
-        let (svb, sib, stub_serial) = self.res.mesh_stub.clone().expect("stub made");
+        let stub = self.mesh_stub();
         let m = &mut self.res.meshes[i];
-        let old = std::mem::replace(m, GpuMesh::stub(svb, sib, stub_serial));
+        let old = std::mem::replace(m, stub);
         if old.arena {
             let serial = old.vb_serial;
             self.res.free_slots.push(FreeMeshSlot { serial, vertex_buf: old.vertex_buf, vertex_offset: old.vertex_offset, vertex_cap: old.cap.0, index_buf: old.index_buf, index_offset: old.index_offset, index_cap: old.cap.1 });

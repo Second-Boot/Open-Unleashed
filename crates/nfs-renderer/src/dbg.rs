@@ -52,6 +52,10 @@ pub(crate) struct Flags {
     pub gpu_time: bool,
     /// TEST GLUE `NFS_TEST_GPU_ERROR`: one invalid texture at start-up (the uncaptured-error path)
     pub test_gpu_error: bool,
+    /// TEST GLUE `NFS_TEST_MESH_OOM=<n>[+]` (PORT-DEVIATION D73, ISS36-ARENA-OOM): the `n`-th mesh buffer pair the core makes (an arena
+    /// chunk or a dynamic mesh, counted from 1) is asked at a size the device refuses, so wgpu hands back invalid buffers as it does
+    /// when video memory is exhausted: on the first try only (the retry succeeds), or with `+` on every try from the `n`-th on
+    pub test_mesh_oom: Option<(u32, bool)>,
     /// ENHANCEMENT E37 `NFS_FSR_PASSTHROUGH` (Vulkan): FSR's own SPIR-V through wgpu's passthrough shaders
     pub fsr_passthrough: bool,
     /// ENHANCEMENT ENH-TEMPORAL diagnostic `NFS_TEMPORAL_DEBUG=<view>` (`temporal::Config::from_env`)
@@ -180,6 +184,11 @@ impl Flags {
             gpu_profile: std::env::var("NFS_GPU_PROFILE").ok(),
             gpu_time: std::env::var("NFS_GPU_TIME").is_ok(),
             test_gpu_error: std::env::var_os("NFS_TEST_GPU_ERROR").is_some(),
+            test_mesh_oom: std::env::var("NFS_TEST_MESH_OOM").ok().and_then(|v| {
+                let v = v.trim();
+                let (n, all) = v.strip_suffix('+').map_or((v, false), |n| (n, true));
+                Some((n.trim().parse().ok().filter(|&n| n > 0)?, all))
+            }),
             fsr_passthrough: std::env::var_os("NFS_FSR_PASSTHROUGH").is_some(),
             temporal_debug: std::env::var("NFS_TEMPORAL_DEBUG").ok(),
             near_debug: NearDebug::from_level(std::env::var("NFS_NEAR_DEBUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0)),

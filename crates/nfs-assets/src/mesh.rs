@@ -47,10 +47,25 @@ pub struct MaterialMesh {
 /// between neighbouring faces, against −0.84 as a fan); 4 = sequential quads of 4 vertices
 /// (signs/billboards, HIGH). Anything else is skipped and counted in `skipped`.
 pub fn article_meshes(art: &ArticleGeometry, lod: u8, skipped: &mut usize) -> Vec<MaterialMesh> {
-    let mut by_mat: BTreeMap<u16, MaterialMesh> = BTreeMap::new();
+    meshes_by(art, lod, skipped, |p| p.material)
+}
+
+/// A car article's primitives at the given LOD as [`article_meshes`] groups them, but kept apart by the `pr` flags' bit 0
+/// (`MaterialMesh::flags & 1`): `R3DCarLOD::draw` **0x43C830** walks its part list twice (0x43CD24…0x43CD2E), the first
+/// sweep drawing the primitives whose `pr` record has the bit clear and the second only those with it set
+/// (0x43CB55…0x43CB62: `([pr] >> 16) & 1` against the sweep number), so a mesh never mixes the two. One mesh per
+/// `(material, bit)`, ordered by material then bit.
+pub fn car_article_meshes(art: &ArticleGeometry, lod: u8, skipped: &mut usize) -> Vec<MaterialMesh> {
+    meshes_by(art, lod, skipped, |p| (p.material, p.flags & 1))
+}
+
+/// The primitives of LOD `lod` merged into one mesh per `key` (the first primitive of a key gives the mesh its material, flags,
+/// key and centre), in the key's order: [`article_meshes`], [`car_article_meshes`].
+fn meshes_by<K: Ord>(art: &ArticleGeometry, lod: u8, skipped: &mut usize, key: impl Fn(&Primitive) -> K) -> Vec<MaterialMesh> {
+    let mut by_key: BTreeMap<K, MaterialMesh> = BTreeMap::new();
     for p in art.primitives.iter().filter(|p| p.lod == lod) {
         let Some(corners) = primitive_corners(p, skipped) else { continue };
-        let mm = by_mat.entry(p.material).or_insert_with(|| MaterialMesh {
+        let mm = by_key.entry(key(p)).or_insert_with(|| MaterialMesh {
             material: p.material,
             mesh: MeshData::default(),
             flags: p.flags,
@@ -61,7 +76,7 @@ pub fn article_meshes(art: &ArticleGeometry, lod: u8, skipped: &mut usize) -> Ve
         });
         append_primitive(&mut mm.mesh, p, &corners);
     }
-    by_mat.into_values().collect()
+    by_key.into_values().collect()
 }
 
 /// One article's primitives at the given LOD as the draw takes them: one mesh per `pr` record, in

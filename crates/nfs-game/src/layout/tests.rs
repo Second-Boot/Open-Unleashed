@@ -47,7 +47,7 @@ fn the_scrollbar_arrow_repeats_every_150_ms_not_once_per_tick() {
     // completed, not one step per call — the timer would have fired three times
     assert_eq!(repeat_steps(0, 449, 150), (2, 149));
     // the accumulator carries a partial period across frames, exactly like the already-
-    // ported `list_repeat`/`setting_repeat` — two 100 ms frames (200 ms banked) step once
+    // ported `setting_repeat` / `combo_arrow_repeat` — two 100 ms frames (200 ms banked) step once
     // and carry 50 ms, not zero
     let (steps, acc) = repeat_steps(0, 100, 150);
     assert_eq!((steps, acc), (0, 100));

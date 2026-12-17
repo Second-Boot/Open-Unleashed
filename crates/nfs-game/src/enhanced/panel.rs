@@ -386,6 +386,11 @@ pub fn is_graphics_tabs(name: &str) -> bool {
     is_named(name, "graphicstabs")
 }
 
+/// PORT-DEVIATION D72: whether a layout name is `location.lay` (the Quick Race track screen, which gets the police row).
+pub fn is_location(name: &str) -> bool {
+    is_named(name, "location")
+}
+
 /// Whether a layout name is `graphics.lay` (the graphics tab, which gets the panel).
 pub fn is_graphics(name: &str) -> bool {
     is_named(name, "graphics")

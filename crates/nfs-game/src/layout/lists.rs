@@ -264,46 +264,6 @@ impl LayoutScreen {
         Some((px + width - LIST_SCROLLBAR_W, py, max_h, positions, self.scroll.get(&index).copied().unwrap_or(0)))
     }
 
-    /// A list's scrollbar, in design coordinates, when it has one: the four rectangles of
-    /// [`Self::list_scroll_geom`]'s `FeListScrollBar` (0x4DAF10's layout, the knob 0x4DB220's).
-    pub fn list_scrollbar(&self, index: usize) -> Option<ListScrollbar> {
-        if let Some((k, j)) = self.route(index) {
-            let g = self.groups.get(&k)?;
-            let (gx, gy) = self.position_of(self.layout.elements.get(k)?);
-            let mut b = g.list_scrollbar(j)?;
-            for r in [&mut b.up, &mut b.down, &mut b.knob] {
-                r.0 += gx;
-                r.1 += gy;
-            }
-            b.track_top += gy;
-            return Some(b);
-        }
-        let (x, y, h, positions, at) = self.list_scroll_geom(index)?;
-        let (ky, knob_h, travel) = combo_knob(y, h, positions, at);
-        Some(ListScrollbar {
-            up: (x, y, LIST_SCROLLBAR_W, COMBO_ARROW_H),
-            down: (x, y + h - COMBO_ARROW_H, LIST_SCROLLBAR_W, COMBO_ARROW_H),
-            knob: (x + 1.0, ky, 14.0, knob_h),
-            track_top: y + COMBO_ARROW_H,
-            span: travel as f32,
-            positions,
-            at,
-        })
-    }
-
-    /// Put a list's first row at an absolute position, clamped — what the knob's drag does.
-    pub fn set_list_scroll(&mut self, index: usize, at: i32) {
-        if let Some((k, j)) = self.route(index) {
-            if let Some(g) = self.groups.get_mut(&k) {
-                g.set_list_scroll(j, at);
-            }
-            return;
-        }
-        let Some((rows, _)) = self.lists.get(&index) else { return };
-        let last = self.last_first_row(index, rows) as i32;
-        self.scroll.insert(index, at.clamp(0, last + 1) as usize);
-    }
-
     /// Which row of a list the pointer is on, in the same walk `FeListBox`'s slot 8 uses —
     /// 0x4C6F60 box-tests the pointer (0x4E2970), then accumulates row heights and takes the
     /// **first** row whose running bottom is past the pointer's y (0x4C7013).

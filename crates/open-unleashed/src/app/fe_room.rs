@@ -298,7 +298,20 @@ impl App {
                         if slot == usize::MAX {
                             self.fe.room_car_half = Some((hi - lo) * 0.5);
                         }
-                        CarModel::upload_with_env(r, &a, &self.paths, 1, paint, nfs_game::world::CarUpload { env: car_env, ..Default::default() }).map(|mut m| {
+                        let upload = |r: &mut Renderer| CarModel::upload_with_env(r, &a, &self.paths, 1, paint, nfs_game::world::CarUpload { env: car_env, ..Default::default() });
+                        r.take_upload_failures();
+                        let mut up = upload(r);
+                        // PORT-DEVIATION D73 (ISS36-ARENA-OOM, port-side robustness): video memory ran out during the upload (a mesh
+                        // left out): the cached cars (`fe_car_cache.rs`) are given back and the car is loaded once more
+                        if r.take_upload_failures() > 0
+                            && let Ok(m) = up.as_mut()
+                        {
+                            tracing::warn!(model, cached = self.fe.car_cache.held().0, "front-end car: video memory ran out during its upload; the cached cars are given back and the car loaded again (PORT-DEVIATION D73)");
+                            m.release_gpu(r);
+                            self.fe.car_cache.clear(r, self.enh_live_dirty);
+                            up = upload(r);
+                        }
+                        up.map(|mut m| {
                             m.box_half = (hi - lo) * 0.5;
                             m
                         })

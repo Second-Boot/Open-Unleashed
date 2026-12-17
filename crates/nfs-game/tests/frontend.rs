@@ -2866,21 +2866,23 @@ fn the_combo_scrollbars_four_regions() {
     assert_eq!(scrollbar_region(400.0, 100.0, 160.0, 20, 19, 408.0, 120.0), 4);
 }
 
-/// The front end's comma tokeniser, 0x4B58E9: an empty token is skipped outright (0x4B5936), so
-/// `"150,"` yields one value and not two. `RE/notes/controls.md` §4.116.
+/// `PointAttribute::slot4` 0x527B80 evaluates both halves of a comma pair, a blank one as 0, so
+/// `"150,"` is (150, 0). `RE/notes/controls.md` §4.116.
 #[test]
-fn a_trailing_comma_yields_one_component() {
+fn a_blank_half_of_a_point_is_zero() {
     let mut e = nfs_formats::lay::Element::default();
     let put = |e: &mut nfs_formats::lay::Element, v: &str| {
         e.fields.insert("size".into(), v.into());
     };
     put(&mut e, "150,");
-    assert_eq!(e.parts_of("size"), vec![150.0], "the empty token after the comma is skipped");
-    assert_eq!(e.pair("size"), None, "and it is not a pair at all");
-    put(&mut e, "1, 50");
-    assert_eq!(e.parts_of("size"), vec![1.0, 50.0], "spaces are dropped inside a token (0x4B591B)");
+    assert_eq!(e.pair_with_blank_half("size"), Some((150.0, 0.0)));
+    assert_eq!(e.pair("size"), None);
     put(&mut e, " , 50");
-    assert_eq!(e.parts_of("size"), vec![50.0], "a leading empty token is skipped the same way");
+    assert_eq!(e.pair_with_blank_half("size"), Some((0.0, 50.0)));
+    put(&mut e, "1, 50");
+    assert_eq!(e.pair_with_blank_half("size"), None, "a whole pair is `pair`'s");
+    put(&mut e, "150");
+    assert_eq!(e.pair_with_blank_half("size"), None, "no comma: nothing is evaluated");
 }
 
 /// `FEChronicleMainBoxControl`'s grid, 0x508020: five columns of 91 across and three rows of 61

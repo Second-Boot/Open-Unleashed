@@ -432,6 +432,7 @@ mod parity {
             laps: 4,
             traffic: 2,
             cops: false,
+            police: false,
             backwards: false,
             mirror: false,
             circuits: vec!["coastal".into()],

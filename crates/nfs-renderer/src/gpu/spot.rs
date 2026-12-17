@@ -264,4 +264,18 @@ mod tests {
         let e = m * edge.extend(1.0);
         assert!(((e.x / e.w).abs() - 1.0).abs() < 1e-3, "{e:?}");
     }
+
+    /// ISS32-ENH-OVERLAP: the beam's shape the main pass lights with and the one the haze's air takes are one text (`spot_shape` and
+    /// its constants are written twice, once per shader module): a change to one copy must be made to the other.
+    #[test]
+    fn the_spot_shape_is_the_same_in_the_main_pass_and_the_haze() {
+        let block = |src: &str| {
+            let s = src.find("const SPOT_PITCH").expect("spot shape constants");
+            let e = s + src[s..].find("\n}\n").expect("spot_shape's end");
+            src[s..e].to_string()
+        };
+        let (main, haze) = (block(include_str!("../shader.wgsl")), block(include_str!("../haze.wgsl")));
+        assert!(main.contains("fn spot_shape("));
+        assert_eq!(main, haze);
+    }
 }

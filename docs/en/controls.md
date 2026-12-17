@@ -133,6 +133,9 @@ largest one that fits inside it is taken (else the smallest).
 Arrows move between rows and change values, **Enter** confirms, **Esc** goes back. The mouse works as in the
 original.
 
+The Quick Race track screen has a **police** row that is not in the original's menus: it starts the original's
+police race (four police cars), which the original opens only with a cheat code. It is off at each start of the game.
+
 ### Race panel
 
 In a race (also in a replay and in photo mode) **`** (the key left of 1) opens a small panel on the left edge of the window: the frames the game

@@ -2,7 +2,6 @@ use crate::front::{Cmd, CmdList};
 use crate::{depth_bias_offset, Camera, FakeSortMode, LensProbe, LensRead, MaterialDesc, MeshData, Scene, Sprite, SpriteCompare, TextureData, Vertex};
 use anyhow::{Context, Result};
 use std::sync::Arc;
-use wgpu::util::DeviceExt;
 use nfs_window::Window;
 
 mod csm;
@@ -23,6 +22,7 @@ pub(crate) use blur_obj::blur_obj_source;
 mod fill;
 mod init;
 mod resources;
+pub(crate) use resources::UPLOAD_FAILURES;
 mod materials;
 mod refl;
 mod readback;

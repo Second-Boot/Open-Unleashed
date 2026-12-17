@@ -866,6 +866,16 @@ impl App {
         }
     }
 
+    /// PORT-DEVIATION D72: the port-only `ID_POLICESELECTOR` row (`enhanced/layouts/location_entry.lay`, spliced into `location.lay`)
+    /// belongs to the single race (game type 0); the screen's other uses hide it.
+    pub(crate) fn bind_police_row(&mut self) {
+        let Some(l) = self.fe.layout_preview.as_ref() else { return };
+        let Some((index, _)) = l.widgets_named(&["ID_POLICESELECTOR"]).into_iter().next() else { return };
+        let single = self.fe.game_type == 0;
+        let Some(l) = self.fe.layout_preview.as_mut() else { return };
+        l.set_hidden_flag(index, !single);
+    }
+
     /// `location.lay`/`locationsetup.lay`'s `круги` row, `ID_LAPSSELECTOR`, is **disabled** on a
     /// point-to-point track (there is no lap count to choose — `fe_laps` already forces `NUM_LAPS`
     /// to 1 for one). The shared screen-refresh helper **0x50CC30** (also `carsetup.lay`'s own
@@ -887,6 +897,7 @@ impl App {
     /// rows `fe_laps`/`accessors.rs`'s `Knockout.TrackNumber(nTRACKLAPS)` arm already use for
     /// `NUM_LAPS` and the round table's own laps cell.
     pub(crate) fn bind_laps_selector(&mut self) {
+        self.bind_police_row();
         let Some(l) = self.fe.layout_preview.as_ref() else { return };
         let Some((index, _)) = l.widgets_named(&["ID_LAPSSELECTOR"]).into_iter().next() else { return };
         let Some(m) = self.fe.menu.as_ref() else { return };

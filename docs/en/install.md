@@ -9,7 +9,7 @@
 - One of:
   - **macOS** 13 or newer, Apple Silicon or Intel (one universal app);
   - **Windows** 10 or newer, 64-bit, a GPU driver with DirectX 12 or Vulkan;
-  - **Linux** x86_64 with glibc 2.36 or newer (Debian 12, Ubuntu 23.04 and later), a Vulkan driver (or, without
+  - **Linux** x86_64 or aarch64 (ARM) with glibc 2.36 or newer (Debian 12, Ubuntu 23.04 and later), a Vulkan driver (or, without
     one, OpenGL 3.3), X11 or Wayland.
 
 ## Steps

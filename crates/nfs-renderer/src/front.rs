@@ -18,7 +18,7 @@
 //! the core in hand, so they first take it back (waiting for the frame in flight) and run the list.
 
 use crate::gpu::{Core, MaterialId, MeshId, OffscreenSpec, TextureId};
-use crate::owned::{Capture, GpuSet, InputHash, kind_of, Kind, MemoKind, MemoState, Slots, UploadMemo};
+use crate::owned::{Capture, GpuSet, InputHash, Kind, MemoKind, MemoState, Slots, UploadMemo};
 use crate::{Camera, MipAlpha, FakeSortMode, LensRead, MaterialDesc, MeshData, Scene, TextureData, Vertex};
 use anyhow::Result;
 use std::collections::HashMap;
@@ -440,8 +440,9 @@ impl Renderer {
         if let Some(ids) = memo.and_then(|k| self.memo_take(MemoKind::DynamicMesh, k)) {
             return MeshId(ids[0]);
         }
-        // `create_buffer_init` rounds the size up to 4 bytes, at least 4
-        let vertex_len = (std::mem::size_of_val(mesh.vertices.as_slice()) as u64).next_multiple_of(4).max(4);
+        // the core's vertex buffer: the bytes rounded up to 4, none for no vertices (`create_buffer_init` makes an empty buffer
+        // then; the mirror said 4, so a write the core's buffer cannot take passed here)
+        let vertex_len = (std::mem::size_of_val(mesh.vertices.as_slice()) as u64).next_multiple_of(4);
         let id = self.mesh_slot(vertex_len, std::mem::size_of_val(mesh.indices.as_slice()) as u64);
         self.rec(Cmd::DynamicMesh(Box::new(mesh.clone()), id));
         self.hand(Kind::Mesh, id.0);
@@ -540,7 +541,12 @@ impl Renderer {
             let core = self.home();
             let got = core.upload_mesh(mesh, id);
             debug_assert_eq!(got, id);
-            debug_assert_eq!(core.mesh_vertex_len(id), vertex_len);
+            let made = core.mesh_vertex_len(id);
+            if made != vertex_len {
+                // PORT-DEVIATION D73: the core could not make the mesh's buffers (an empty mesh in its place): no write is let through
+                debug_assert_eq!(made, 0, "mesh {} vertex range", id.0);
+                self.meshes[id.0 as usize] = MeshMirror { vertex_len: 0, writes: 0, index_len: 0 };
+            }
         }
         self.hand(Kind::Mesh, id.0);
         if let Some(k) = memo {
@@ -651,7 +657,7 @@ impl Renderer {
         let meshes = &self.meshes;
         let Some(Capture::Memo(m)) = captures.last_mut() else { return None };
         m.take(kind, hash, |e| {
-            e.ids.iter().all(|&(i, g)| match kind_of(e.kind) {
+            e.ids.iter().all(|&(i, g)| match e.kind.kind() {
                 Kind::Texture => tex.current(i, g) && !written_tex.contains(&i),
                 Kind::Mesh => mesh.current(i, g) && meshes.get(i as usize).is_some_and(|m| m.writes == 0),
                 Kind::Material => mat.current(i, g),
@@ -662,7 +668,7 @@ impl Renderer {
     /// ISS36-VRAM-REUSE: an upload made afresh under the open memo, written down with its slots' generations.
     fn memo_put(&mut self, kind: MemoKind, hash: u128, ids: &[u32]) {
         let Owned { captures, tex, mesh, mat, .. } = &mut self.owned;
-        let slots = match kind_of(kind) {
+        let slots = match kind.kind() {
             Kind::Texture => &*tex,
             Kind::Mesh => &*mesh,
             Kind::Material => &*mat,
@@ -1039,7 +1045,20 @@ impl Renderer {
         // ISS36-VRAM-LEAK: the slot's generation moves on, so an owner's set made before does not release it again
         self.owned.tex.release(id.0);
         self.release_texture_twin(id.0);
+        self.unlink_texture_twin(id.0);
         self.rec(Cmd::ReleaseTexture(id));
+    }
+
+    /// Texture `i` is released while it is still a base's HD twin (made for another owner than its base: a track's twins built
+    /// during a race, the base kept in the track's upload memo): the base lets go of it on both sides, so neither shows a released
+    /// slot nor, once the slot is handed out again, takes the new owner's texture for its twin or releases it with itself.
+    fn unlink_texture_twin(&mut self, i: u32) {
+        let o = &mut self.owned;
+        let Some(b) = o.tex_twin_of.remove(&i) else { return };
+        if o.tex_twin.get(&b) == Some(&i) {
+            o.tex_twin.remove(&b);
+            self.rec(Cmd::TextureTwin(TextureId(b), None));
+        }
     }
 
     /// ISS36-VRAM-REUSE: texture `i` is being released: its HD twin goes with it in the core (`Core::release_texture`), so here too -
@@ -1064,6 +1083,14 @@ impl Renderer {
             return;
         }
         o.pending_mesh.push(i);
+        // a mesh released while it is still a base's refined twin: the base lets go of it (as `unlink_texture_twin`)
+        if let Some(b) = o.mesh_twin_of.remove(&i)
+            && o.mesh_twin.get(&b) == Some(&i)
+        {
+            o.mesh_twin.remove(&b);
+            self.rec(Cmd::MeshTwin(MeshId(b), None));
+        }
+        let o = &mut self.owned;
         let Some(t) = o.mesh_twin.remove(&i) else { return };
         if o.mesh_twin_of.get(&t) == Some(&i) {
             o.mesh_twin_of.remove(&t);
@@ -1147,6 +1174,7 @@ impl Renderer {
             if self.owned.tex.current(i, g) {
                 self.owned.tex.release(i);
                 self.release_texture_twin(i);
+                self.unlink_texture_twin(i);
                 self.rec(Cmd::ReleaseTexture(TextureId(i)));
             }
         }
@@ -1183,6 +1211,13 @@ impl Renderer {
                 tracing::warn!(target: "res_check", texture = s.texture.0, what, "a released texture is drawn (sprite)");
             }
         }
+    }
+
+    /// PORT-DEVIATION D73 (ISS36-ARENA-OOM): how many mesh uploads since the last call got no buffers (the device out of video
+    /// memory, or lost) and are not drawn; the count starts again at 0. A dynamic mesh's upload is counted when the frame that
+    /// carries it is encoded; a static mesh's at once, so a caller can ask right after a model's upload.
+    pub fn take_upload_failures(&mut self) -> u32 {
+        crate::gpu::UPLOAD_FAILURES.swap(0, std::sync::atomic::Ordering::Relaxed)
     }
 
     /// ENHANCEMENT ENH-LIVELEAK: the GPU side's resident resources, with everything recorded so far executed (the live-build log, the
@@ -1519,6 +1554,29 @@ mod tests {
         let mut got = vec![r.upload_mesh(&tri(2.0)), r.upload_mesh(&tri(3.0))];
         got.sort_by_key(|m| m.0);
         assert_eq!(got, vec![base, twin]);
+    }
+
+    /// A twin released by its own owner while its base lives on (a track's twins built in a race, the base kept in the track's memo):
+    /// the base lets go of it, so the base's later release does not take the slot's next owner with it.
+    #[test]
+    fn a_twin_released_before_its_base_is_unlinked() {
+        let mut r = Renderer::headless((64, 64));
+        r.capture_begin();
+        let base = r.upload_mesh(&tri(0.0));
+        let base_set = r.capture_end();
+        r.capture_begin();
+        let twin = r.upload_mesh(&tri(1.0));
+        let twin_set = r.capture_end();
+        r.set_mesh_twin(base, Some(twin));
+        r.release_set(twin_set);
+        r.recycle_released();
+        r.capture_begin();
+        let next = r.upload_mesh(&tri(2.0));
+        r.capture_end();
+        assert_eq!(next, twin, "the twin's slot is handed out again");
+        r.release_set(base_set);
+        assert!(r.owned.mesh.is_released(base.0));
+        assert!(!r.owned.mesh.is_released(next.0), "the slot's new owner keeps its mesh");
     }
 
     #[test]

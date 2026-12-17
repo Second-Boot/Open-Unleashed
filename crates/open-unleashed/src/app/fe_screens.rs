@@ -392,6 +392,8 @@ impl App {
             // the knockout table, both starting at 4
             // 0x4BC240 clamps the new index to `count - 1` and then to 0, so the two rows wrap
             // into nothing — the stepper simply runs off each end
+            // PORT-DEVIATION D72: the port-only police row (memory only, not a saved accessor)
+            "Game.Police" => m.police = (usize::from(m.police) as i32 + delta).clamp(0, 1) != 0,
             "Game.Damage" => m.damage = (usize::from(m.damage) as i32 + delta).clamp(0, 1) != 0,
             // a list accessor: 0x4BC240 clamps into its three rows
             "Game.Difficutly" => m.difficulty = (m.difficulty as i32 + delta).clamp(0, 2) as u8,

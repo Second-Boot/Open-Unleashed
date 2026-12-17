@@ -177,6 +177,7 @@ fn initial_menu(catalog: &[nfs_formats::fedata::CarCatalogEntry], model_dir: &st
         laps: num_laps,
         traffic: env_traffic().unwrap_or(fe.traffic_density as u32),
         cops: env_cops().unwrap_or(fe.cops),
+        police: false,
         backwards,
         mirror: false,
         circuits: records.circuits(),
@@ -727,7 +728,7 @@ fn run() -> Result<()> {
         audio_settings.front_end_defaults();
     }
     // `FEStrings.loc` / `hud.loc` in the current language (0x4E04F0, 0x41E170)
-    let fe_strings = if nfs_game::enhanced::enabled() { nfs_game::enhanced::with_extras(nfs_game::layout::load_strings(&paths)) } else { nfs_game::layout::load_strings(&paths) };
+    let fe_strings = nfs_game::enhanced::port_strings(nfs_game::layout::load_strings(&paths));
     // `Replay_begin` 0x413CF0 copies the whole saved block back over `0x6573E8` (0x413DCF) and
     // restores only the machine-local options after it, so `SKILL`, `COPS` and `DAMAGE` come from
     // the replay. *(Until the audit of 2026-09-26 `--replay` took all three from the registry.)*

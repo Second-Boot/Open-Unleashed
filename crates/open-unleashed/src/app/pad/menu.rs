@@ -642,8 +642,8 @@ impl App {
                 }
             }
         }
-        // The open combo's **own** scrollbar knob drag — same arithmetic, `combo_scroll_track`'s
-        // numbers instead of `list_scrollbar`'s (§4.90's bar, not `NFS5.VerticalSlider`'s).
+        // The knob drag of an open combo's or a list box's `FeListScrollBar` — `FeScrollBar`'s slot 8
+        // 0x4D0F20 arithmetic on `combo_scroll_track`'s numbers (§4.90's bar, not `NFS5.VerticalSlider`'s).
         // User report 2026-09-30 (b). Shared with the `NFS_FE_CLICKS=drag:…` diagnostic.
         self.fe_apply_combo_drag();
         // `NFS5.ColorBox`'s slot 8, 0x4C4830: while the editor is up the widget holds the

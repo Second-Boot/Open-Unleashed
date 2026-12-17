@@ -262,8 +262,15 @@ impl CarPose {
 /// `body_order` keys, and the `(key, index)` pairs sorted to put them in the original's order.
 #[derive(Default)]
 pub struct DrawScratch {
-    items: Vec<(u32, DrawItem)>,
-    order: Vec<(u32, u32)>,
+    /// `(sweep, place)` keyed items: [`sweep_key`]
+    items: Vec<(u64, DrawItem)>,
+    order: Vec<(u64, u32)>,
+}
+
+/// A part's key in one `R3DCarLOD::draw` call: its sweep ([`PartInfo::late`], 0x43CD24…0x43CD2E) above its place in the
+/// LOD's sorted list, so the second sweep's meshes follow every mesh of the first, each sweep in the list's order.
+fn sweep_key(late: bool, place: u32) -> u64 {
+    (late as u64) << 32 | place as u64
 }
 
 thread_local! {
@@ -486,6 +493,8 @@ pub struct CarWheelModel {
     /// the LOD these parts are and the article's pass bytes
     pub info: PartInfo,
     pub parts: Vec<(MeshId, MaterialId, Mat4)>,
+    /// each of `parts`: drawn in 0x43C830's second sweep ([`PartInfo::late`])
+    pub late: Vec<bool>,
 }
 
 /// What the car draw needs of one article's `Base` record to place a part in a pass.
@@ -502,12 +511,30 @@ pub struct PartInfo {
     pub inside_only: bool,
     /// `Base+72`, the translation channel, −1 for none (0x43C945)
     pub move_channel: i8,
+    /// The mesh is drawn in `R3DCarLOD::draw`'s **second sweep**: 0x43C830 walks the pass's part list twice
+    /// (0x43CD24…0x43CD2E), the first time drawing each part's primitives whose `pr` flags bit 0 is clear, the second
+    /// time only the parts whose `Base` flags bit 0 is set (`[part+0x4C]`, the `Base` record 0x43C7D0 hands the list
+    /// builder at 0x43C41B…0x43C424; tested 0x43C89C…0x43C8A6) and of them the primitives with the bit set
+    /// (0x43CB55…0x43CB62). The shipped cars mark their glass so (`Body`, `DoorWindow`, `Roof` …; `latesweep` example):
+    /// it is drawn after every opaque part of the pass, so its depth writes hide nothing behind it.
+    pub late: bool,
 }
 
 impl PartInfo {
     /// Whether 0x43C830 draws this part in `pass` (0x43C8AC…0x43C8E9).
     pub fn in_pass(&self, pass: &CarPass) -> bool {
         self.lod == pass.lod && self.mask & pass.mask & 0xF0 != 0 && if pass.flag { self.inside } else { !self.inside_only }
+    }
+
+    /// The sweep of 0x43C830 a mesh of this part is drawn in ([`Self::late`]): `Some(false)` the first, `Some(true)` the second,
+    /// `None` never — a primitive with the `pr` bit in a part without the `Base` bit is skipped by both (0x43C8A6 /
+    /// 0x43CB62; no shipped car has one). `part_late` is the `Base` flags bit 0, `prim_flags` the mesh's `pr` flags.
+    pub fn sweep(part_late: bool, prim_flags: u16) -> Option<bool> {
+        match (prim_flags & 1 != 0, part_late) {
+            (false, _) => Some(false),
+            (true, true) => Some(true),
+            (true, false) => None,
+        }
     }
 }
 
@@ -1106,7 +1133,7 @@ fn crush_meshes(
             }
         }
         let mut sk = 0;
-        Some((article_meshes(dg, l, &mut sk), article_meshes(&gz, l, &mut sk)))
+        Some((nfs_assets::mesh::car_article_meshes(dg, l, &mut sk), nfs_assets::mesh::car_article_meshes(&gz, l, &mut sk)))
 }
 
 /// A race car's pixel pages are read only for the pages a damage patch lands on
@@ -1428,7 +1455,9 @@ impl CarAccum {
             inside: g.base.as_ref().is_some_and(|b| b.draw_bytes[3] != 0),
             inside_only: g.base.as_ref().is_some_and(|b| b.draw_bytes[4] != 0),
             move_channel: if tr.is_some() { g.base.as_ref().map_or(-1, |b| b.move_channel) } else { -1 },
+            late: false,
         };
+        let part_late = g.base.as_ref().is_some_and(|b| b.flags & 1 != 0);
         let rot_channel = if tr.is_some() { g.base.as_ref().map_or(0, |b| b.rot_channel) } else { 0 };
         // the morph frames of this LOD: 0x43C4FB probes the LOD part's own `vt` index, `frame·0x10 +
         // lod`, from frame 1 until one is missing (0x43C502 `add edi, 0x10`, 0x43C517 / 0x43C523 the
@@ -1442,7 +1471,7 @@ impl CarAccum {
                 .map_while(|f| car.crp.article_geometry_frame_lod(&car.crp_data, a, f, l).ok())
                 .map(|gf| {
                     let mut sk = 0;
-                    article_meshes(&gf, l, &mut sk).into_iter().map(|m| m.mesh).collect()
+                    nfs_assets::mesh::car_article_meshes(&gf, l, &mut sk).into_iter().map(|m| m.mesh).collect()
                 })
                 .collect()
         } else {
@@ -1458,7 +1487,10 @@ impl CarAccum {
         let mut parts = Vec::new();
         let mut part_channels: Vec<u8> = Vec::new();
         let mut part_half: Vec<f32> = Vec::new();
-        for (k, mm) in article_meshes(&g, l, skipped).into_iter().enumerate() {
+        let mut part_info: Vec<PartInfo> = Vec::new();
+        for (k, mm) in nfs_assets::mesh::car_article_meshes(&g, l, skipped).into_iter().enumerate() {
+            // 0x43C830's two sweeps ([`PartInfo::late`]); a mesh neither sweep takes is not drawn
+            let Some(late) = PartInfo::sweep(part_late, mm.flags) else { continue };
             let mut mesh = mm.mesh;
             // the port's own measures (the model box, the tyre radius, the track) come
             // from the reference LOD alone
@@ -1546,6 +1578,7 @@ impl CarAccum {
                 round_deform.push(round_part);
             }
             parts.push((id, material, local));
+            part_info.push(PartInfo { late, ..info });
             part_channels.push(rot_channel);
             part_half.push(mesh.vertices.iter().fold(0.0f32, |m, v| m.max(v.position[1].abs())));
         }
@@ -1557,12 +1590,13 @@ impl CarAccum {
             if l == lod {
                 *half_track = half_track.max(pivot.x.abs());
             }
-            lists.wheels.push(CarWheelModel { pivot, is_front: ty == 0x0D, is_left: local.w_axis.x > 0.0, channel: rot_channel, order: u32::MAX, info, parts });
+            let late = part_info.iter().map(|i| i.late).collect();
+            lists.wheels.push(CarWheelModel { pivot, is_front: ty == 0x0D, is_left: local.w_axis.x > 0.0, channel: rot_channel, order: u32::MAX, info, parts, late });
             lists.wheel_art.push(ai);
         } else {
             lists.body_art.extend(std::iter::repeat_n(ai, parts.len()));
             lists.body_aerial.extend(std::iter::repeat_n(ty == 0x3A, parts.len()));
-            lists.body_info.extend(std::iter::repeat_n(info, parts.len()));
+            lists.body_info.extend(part_info);
             lists.body.extend(parts);
             lists.body_channel.extend(part_channels);
             lists.body_half.extend(part_half);
@@ -1962,7 +1996,6 @@ pub struct CarGpuState {
 }
 
 impl CarModel {
-
     /// ENHANCEMENT ENH-LIVETEX: the meshes of every body and wheel part, in order (what a twin pairs by position).
     fn part_meshes(&self) -> Vec<MeshId> {
         self.body.iter().map(|b| b.0).chain(self.wheels.iter().flat_map(|w| w.parts.iter().map(|p| p.0))).collect()
@@ -2476,7 +2509,7 @@ impl CarModel {
                     _ => m,
                 };
                 let order = if borrowed { u32::MAX } else { self.body_order.get(i).copied().unwrap_or(u32::MAX) };
-                items.push((order, DrawItem::new(*mesh, *material, to_body * m)));
+                items.push((sweep_key(info.late, order), DrawItem::new(*mesh, *material, to_body * m)));
             }
             for w in self.wheels.iter().filter(|w| w.info.in_pass(pass)) {
                 let idx = match (w.is_front, w.is_left) {
@@ -2509,19 +2542,21 @@ impl CarModel {
                 // convention — x first, z last — so in the column products used here the roll is the
                 // outermost, after the steer: the camber about the model's z
                 let rz = Mat4::from_rotation_z(roll[idx] * std::f32::consts::TAU);
-                for (mesh, material, local) in &w.parts {
+                for (k, (mesh, material, local)) in w.parts.iter().enumerate() {
                     // local has translation = pivot (every wheel `tr` is a pure translation); rotate
                     // about the pivot in model space, the lift before it: `tr · T · R`
                     let pivot = local.w_axis.truncate();
                     let m = lift(w.info.move_channel) * Mat4::from_translation(pivot) * MODEL_TO_BODY * rz * st * spin * body_to_model * Mat4::from_translation(-pivot) * *local;
-                    items.push((w.order, DrawItem::new(*mesh, *material, to_body * m)));
+                    items.push((sweep_key(w.late.get(k).copied().unwrap_or(false), w.order), DrawItem::new(*mesh, *material, to_body * m)));
                 }
             }
             // the parts in the order 0x43C1B0's sort left the LOD's list (`body_order`, read
             // 2026-09-27: the VC6 `std::sort` of the whole list at load, reproduced by `vc6_sort`),
             // which 0x43C830 walks skipping the parts not in the pass (0x43C8AC…0x43C8E9) — so
             // the pass's parts keep their places in the sorted whole list. One article's meshes
-            // share a place and keep their own order (the stable sort).
+            // share a place and keep their own order (the stable sort). The whole walk is made twice
+            // (0x43CD24…0x43CD2E): the meshes of the second sweep ([`PartInfo::late`], the glass) come after
+            // every mesh of the first.
             // (sorted as `(key, index)` pairs, the index breaking ties: a stable order, without moving the
             // fat items)
             order.clear();
@@ -2812,6 +2847,18 @@ mod lamp_normal_tests {
 mod driver_tests {
     use super::*;
 
+    /// 0x43C830's two sweeps: a `pr` without bit 0 is drawn in the first whatever the part, one with it only in the second
+    /// and only in a part whose `Base` flags have bit 0; the second sweep's keys follow every key of the first.
+    #[test]
+    fn the_second_sweep_draws_the_flagged_primitives_last() {
+        assert_eq!(PartInfo::sweep(false, 0x200), Some(false));
+        assert_eq!(PartInfo::sweep(true, 0x200), Some(false));
+        assert_eq!(PartInfo::sweep(true, 0x201), Some(true));
+        assert_eq!(PartInfo::sweep(false, 0x201), None);
+        assert!(sweep_key(false, u32::MAX) < sweep_key(true, 0));
+        assert!(sweep_key(true, 3) < sweep_key(true, 4));
+    }
+
     /// The car draw's calls (the dll's 0x10001090): the driver from the dll's `0x10005094` below
     /// effective class 4, the body from LOD `eff` (`0x100050E0[7·detail + class]`), the wheels from
     /// `0x1000516C[class]` (or the traffic's `0x10005188`), none with the flag.
@@ -2862,9 +2909,9 @@ mod driver_tests {
     /// (`Base+81` and `+82`) only ever in a flagged call.
     #[test]
     fn a_part_meets_a_pass_by_its_bytes() {
-        let hand = PartInfo { lod: 1, mask: 0x81, inside: true, inside_only: true, move_channel: -1 };
+        let hand = PartInfo { lod: 1, mask: 0x81, inside: true, inside_only: true, move_channel: -1, late: false };
         let driver = PartInfo { inside: false, inside_only: false, ..hand };
-        let body = PartInfo { lod: 3, mask: 0x1A, inside: true, inside_only: false, move_channel: -1 };
+        let body = PartInfo { lod: 3, mask: 0x1A, inside: true, inside_only: false, move_channel: -1, late: false };
         assert!(!hand.in_pass(&CarPass { lod: 1, mask: 0x80, flag: false }));
         assert!(hand.in_pass(&CarPass { lod: 1, mask: 0x80, flag: true }));
         assert!(driver.in_pass(&CarPass { lod: 1, mask: 0x80, flag: false }));

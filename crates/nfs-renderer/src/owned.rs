@@ -206,7 +206,8 @@ impl MemoState {
         let ks = self.by_key.get(&(kind, hash))?;
         let k = ks.iter().copied().find(|&k| !self.taken[k] && valid(&self.prev[k]))?;
         self.taken[k] = true;
-        let e = self.prev[k].clone();
+        // (moved, not copied: `finish` gives back only the entries nothing took)
+        let e = std::mem::replace(&mut self.prev[k], MemoEntry { kind, hash, ids: Vec::new() });
         let ids = e.ids.iter().map(|&(i, _)| i).collect();
         self.out.entries.push(e);
         self.out.reused += 1;
@@ -295,11 +296,6 @@ pub(crate) enum Kind {
     Texture,
     Mesh,
     Material,
-}
-
-/// The kind of resource a memo entry's slots are.
-pub(crate) fn kind_of(k: MemoKind) -> Kind {
-    k.kind()
 }
 
 /// Write `(i, g)` into every open set down to the nearest barrier.
