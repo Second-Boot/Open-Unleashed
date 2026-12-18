@@ -48,6 +48,11 @@ mod shafts;
 mod sharpen;
 mod shader_cache;
 pub use shader_cache::set_shader_cache_dir;
+/// PLATFORM GLUE (Android): the Vulkan pipeline cache written now (the app goes to the background, where the system may end it).
+#[cfg(target_os = "android")]
+pub fn shader_cache_save() {
+    shader_cache::save();
+}
 /// ENHANCEMENT ENH-AUTO: what the mesh pipeline sets did between two reads (`Renderer::auto_pipe_stats`), for the measurement's
 /// per-candidate log: how many times a frame drew an item variant with a stand-in set (its own not built yet), how many sets the
 /// builder thread handed over and their build time on it, the time frames waited for a set or built one themselves, and how many

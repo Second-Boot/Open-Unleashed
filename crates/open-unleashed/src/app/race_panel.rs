@@ -97,9 +97,9 @@ pub(crate) struct RacePanel {
     open: bool,
     sel: usize,
     scroll: usize,
-    font: Option<BitmapFont>,
+    pub(super) font: Option<BitmapFont>,
     font_tried: bool,
-    white: Option<TextureId>,
+    pub(super) white: Option<TextureId>,
     /// `(when, seconds since the frame before)` of the last frames drawn with the panel open
     marks: VecDeque<(Instant, f32)>,
     last: Option<Instant>,
@@ -158,11 +158,11 @@ fn graph_bar(ms: f32) -> (f32, [f32; 4]) {
 }
 
 /// The pixel-space drawing of the panel: whole pixels of the render target, one font.
-struct Pen<'a> {
-    font: &'a BitmapFont,
-    white: TextureId,
-    w: f32,
-    h: f32,
+pub(super) struct Pen<'a> {
+    pub(super) font: &'a BitmapFont,
+    pub(super) white: TextureId,
+    pub(super) w: f32,
+    pub(super) h: f32,
 }
 
 impl Pen<'_> {
@@ -183,12 +183,12 @@ impl Pen<'_> {
     }
 
     /// The width of `s` drawn `size` pixels tall.
-    fn width(&self, s: &str, size: f32) -> f32 {
+    pub(super) fn width(&self, s: &str, size: f32) -> f32 {
         self.font.measure(s).0 * size / self.font.line_px()
     }
 
     /// `s` with its top-left at `(x, y)`; returns its width.
-    fn text(&self, out: &mut Vec<Sprite>, s: &str, x: f32, y: f32, size: f32, color: [f32; 4]) -> f32 {
+    pub(super) fn text(&self, out: &mut Vec<Sprite>, s: &str, x: f32, y: f32, size: f32, color: [f32; 4]) -> f32 {
         let scale = size / self.font.line_px();
         let (glyphs, adv) = self.font.place(s);
         for g in &glyphs {
@@ -254,7 +254,7 @@ impl App {
     }
 
     /// A port string in the install's language, as the game's fonts draw it.
-    fn panel_str(&self, en: &str, ru: &str) -> String {
+    pub(super) fn panel_str(&self, en: &str, ru: &str) -> String {
         nfs_game::photo::as_game_text(if self.ru() { ru } else { en })
     }
 
@@ -434,7 +434,7 @@ impl App {
     }
 
     /// Load the panel's font once, when something is to be drawn.
-    fn panel_font_ready(&mut self) {
+    pub(super) fn panel_font_ready(&mut self) {
         if self.panel.font.is_some() || self.panel.font_tried {
             return;
         }

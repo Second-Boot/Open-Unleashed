@@ -12,6 +12,7 @@
 //! porsche                                  # menu: choose track and car, Enter to race
 //! porsche [track] [car] [sim] [--fe[=layout]] [--debug-menu] [--screenshot out.png] [--autotest N [--follow]] [--opponents N] [--record run.csv]
 //!        [--net host[:PORT] | --net join:HOST[:PORT] [--net-name NAME]]
+//! porsche --send | --send-to HOST[:PORT] --code NNNN | --receive DIR | --import FOLDER|ZIP|ISO DEST   # the game data to / from another device, no window
 //! keys: arrows = steer/throttle/brake, space = handbrake, C = camera, R = reset to track, Esc = quit
 //! ```
 
@@ -21,6 +22,8 @@
 // `hud` (the race HUD), and the front-end / network modules below. Every module starts with
 // `use crate::*;`, so the imports below and the items re-exported here are visible crate-wide.
 mod accessors;
+#[cfg(target_os = "android")]
+mod android;
 mod app;
 mod brand;
 mod career_ui;
@@ -34,7 +37,10 @@ mod intro_run;
 mod loopctl;
 mod netplay;
 mod parts_shop;
+mod perf_log;
 mod power;
+mod setup;
+mod transfer_cli;
 use app::*;
 use hud::*;
 use loopctl::LoopCtl;
@@ -67,15 +73,41 @@ use nfs_window::event::{DeviceEvent, DeviceId, ElementState, MouseButton, Window
 use nfs_window::window::{Window, WindowId};
 use nfs_window::{ActiveEventLoop, ApplicationHandler, EventLoop, EventLoopOptions};
 
+// (Android: the crate root is a shared library there, and `android::SDL_main` runs this)
 fn main() {
+    // PLATFORM GLUE iOS: UIKit's own main first (`SDL_RunApp`); the game starts from inside it, in `ios_main`
+    #[cfg(target_os = "ios")]
+    nfs_window::run_main(ios_main);
+    #[cfg(not(target_os = "ios"))]
+    {
+        diag::init();
+        let r = run();
+        // a clean end (or a reported error) is not a crash for the start-up guard
+        guard::end();
+        if let Err(e) = r {
+            diag::fatal(&e);
+            std::process::exit(1);
+        }
+    }
+}
+
+/// PLATFORM GLUE iOS: the game's start once UIKit runs. Its loop is then UIKit's (`EventLoop::spawn_app`): `run` returns at
+/// once and so does this, and the process ends from the loop (the start-up guard's end after the `App` is dropped).
+#[cfg(target_os = "ios")]
+unsafe extern "C" fn ios_main(_argc: std::ffi::c_int, _argv: *mut *mut std::ffi::c_char) -> std::ffi::c_int {
     diag::init();
     let r = run();
-    // a clean end (or a reported error) is not a crash for the start-up guard
-    guard::end();
     if let Err(e) = r {
+        guard::end();
         diag::fatal(&e);
         std::process::exit(1);
     }
+    // a run that ended before any loop (`--help`, a headless one)
+    if !nfs_window::spawned() {
+        guard::end();
+        std::process::exit(0);
+    }
+    0
 }
 
 /// ENHANCEMENT E41: `--export-textures <dir>`: every track's and car's textures as RGBA PNGs named by their HD pack keys
@@ -206,9 +238,22 @@ fn run() -> Result<()> {
         cli.layout_sweep.then_some("5000"),
     );
     debug_assert!(snapshot_fresh, "a `cfg()` read before the scripted-run defaults were put into the snapshot");
+    // PLATFORM GLUE: `--send` / `--send-to` / `--receive` / `--import`: the game data to or from another device (`transfer_cli.rs`),
+    // a console run with no window, like the export below
+    if transfer_cli::run_if_requested(&cli) {
+        return Ok(());
+    }
     // ENHANCEMENT E41: `--export-textures <dir>`: the originals under their pack names for a player's upscaler, then quit (no window)
     if let Some(dir) = cli.export_textures.as_deref() {
         return export_textures(std::path::Path::new(dir));
+    }
+    // PLATFORM GLUE (`setup/`): no game data on a run that can show a window (or `--setup`): the first-start screen takes the player
+    // through choosing a file or receiving the data over Wi-Fi, then the game starts below on what it installed
+    if setup::wanted(&cli) {
+        match setup::run(&cli)? {
+            setup::Outcome::Installed => tracing::info!("setup: the game data is installed, starting the game"),
+            setup::Outcome::Quit => return Ok(()),
+        }
     }
     // PLATFORM GLUE: the start-up crash guard (`guard.rs`): a start after a crashed one asks for a plain GPU device
     // (a headless re-simulation makes no GPU device: nothing for the guard to protect, and a crash of it must not put the next windowed start in safe mode)
@@ -524,7 +569,7 @@ fn run() -> Result<()> {
     // The window's SDL video subsystem: a scripted run is a background process (macOS: an accessory, never activated) and
     // its window is created hidden and never activated (`resume_inner`). `--resim` headless: no video at all (the
     // server has no display to open one on)
-    let event_loop = if headless { None } else { Some(EventLoop::new(EventLoopOptions { background: scripted }).map_err(|e| anyhow::anyhow!("SDL video: {e}"))?) };
+    let event_loop = if headless { None } else { Some(EventLoop::new(EventLoopOptions { background: scripted, own_touch: app::touch::enabled() }).map_err(|e| anyhow::anyhow!("SDL video: {e}"))?) };
     // `--fe` boots into the original front end instead of the text menu, on the quick-race screen
     // or on the layout named after it (`--fe carcompare`)
     let fe_start = cli.fe.clone();
@@ -875,7 +920,10 @@ fn run() -> Result<()> {
     // range's last index 127 by `SetSelection` 0x4BC240
     app.input.axis_bands = [[0, 127]; 8];
     match event_loop {
+        #[cfg(not(target_os = "ios"))]
         Some(event_loop) => event_loop.run_app(&mut app)?,
+        #[cfg(target_os = "ios")]
+        Some(event_loop) => event_loop.spawn_app(app, guard::end)?,
         None => app.run_headless(),
     }
     Ok(())

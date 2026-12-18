@@ -44,6 +44,7 @@ chmod +x "$STAGE/run.sh"
 cp packaging/brand/icon-256.png "$STAGE/$APP_ID.png"
 brand_readme packaging/README-linux.txt | sed "s/@ARCH@/$LINUX_ARCH/g" > "$STAGE/README.txt"
 stage_export_textures "$STAGE" export_textures.sh
+stage_send_to_device "$STAGE" send_to_device.sh
 stage_legal "$STAGE" $LINUX_ARCH-unknown-linux-gnu
 OUT=$DIST/$APP_ID-linux-$LINUX_ARCH-$COMMIT$SUFFIX.tar.gz
 # bsdtar (macOS) would add AppleDouble / xattr entries without these flags; GNU tar (a Linux runner) has neither flag.

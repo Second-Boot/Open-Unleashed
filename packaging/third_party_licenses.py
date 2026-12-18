@@ -97,6 +97,20 @@ def main():
     parts.append("https://github.com/googlefonts/roboto-classic, from https://github.com/google/fonts (ofl/roboto)\n" + "=" * 78 + "\n")
     parts.append("Shipped unmodified; its licence (also enhanced/fonts/OFL.txt) follows.\n\n")
     parts.append(ofl.read_text(errors="replace").rstrip() + "\n")
+    # the setup screen's fonts, embedded in the binary (crates/open-unleashed/assets/setup, `src/setup/`)
+    setup = pathlib.Path(__file__).resolve().parent.parent / "crates" / "open-unleashed" / "assets" / "setup"
+    for lic, name, what, url in [
+        ("OFL-Archivo.txt", "Archivo", "Regular, ExtraBold Italic, Black Italic", "https://github.com/Omnibus-Type/Archivo"),
+        ("OFL-Montserrat.txt", "Montserrat", "Regular, Black Italic (the Cyrillic that Archivo lacks)", "https://github.com/JulietaUla/Montserrat"),
+        ("OFL-IBMPlexMono.txt", "IBM Plex Mono", "Regular, Medium", "https://github.com/IBM/plex"),
+    ]:
+        f = setup / lic
+        if not f.is_file():
+            sys.exit(f"{f} not found: {name}'s licence must ship with the embedded font")
+        parts.append("\n" + "=" * 78 + f"\n{name} ({what}; Latin + Cyrillic subset, embedded in the executable for the first-start setup screen)  (SIL Open Font License 1.1)\n")
+        parts.append(url + ", from https://github.com/google/fonts\n" + "=" * 78 + "\n")
+        parts.append(f"Subset of the glyphs (hinting dropped); its licence (also crates/open-unleashed/assets/setup/{lic}) follows.\n\n")
+        parts.append(f.read_text(errors="replace").rstrip() + "\n")
     out.write_text("".join(parts))
     print(f"{out}: {len(third)} crates")
 

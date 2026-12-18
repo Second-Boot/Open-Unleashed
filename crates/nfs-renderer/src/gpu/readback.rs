@@ -313,7 +313,7 @@ impl Core {
         let mut e = saved;
         e.set_level(crate::E3, 0);
         // ENHANCEMENT E34: the still is rendered at its own size
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         e.set_level(crate::E34, 0);
         // ENHANCEMENT E37: ... and with no temporal history (a still is one frame): no FSR, the still's own AA
         e.set_level(crate::E37, 0);

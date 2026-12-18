@@ -10,7 +10,7 @@
 <p align="center"><a href="README.md">English</a> | <b>Русский</b></p>
 
 Неофициальная открытая реализация движка **Need for Speed: Porsche Unleashed** (PC, 2000). Работает нативно на
-macOS (Apple Silicon и Intel), Windows и Linux — без Wine, эмуляторов и оригинального exe — и играется как
+macOS (Apple Silicon и Intel), Windows, Linux, Android и iPhone / iPad — без Wine, эмуляторов и оригинального exe — и играется как
 оригинал: физика, соперники и трафик, карьера «Эволюция», «Гонщик-испытатель», оригинальные меню и сетевые гонки,
 в том числе против оригинальной игры.
 
@@ -61,7 +61,8 @@ GNU General Public License v3.0 или новее ([LICENSE](LICENSE)). Стор
 
 Улучшения: AMD FidelityFX Super Resolution 3 через [wgpu-ffx](https://github.com/cwfitzgerald/wgpu-ffx)
 (MIT, лежит в `third_party/`); DirectX Shader Compiler (сборки для Windows, лицензии в `licenses/dxc`); шрифт
-[Roboto](https://github.com/googlefonts/roboto-classic) (SIL OFL 1.1, в `enhanced/fonts`) улучшения «новый шрифт и выравнивание»; модели
+[Roboto](https://github.com/googlefonts/roboto-classic) (SIL OFL 1.1, в `enhanced/fonts`) улучшения «новый шрифт и выравнивание»; шрифт
+[Archivo](https://github.com/Omnibus-Type/Archivo), [Montserrat](https://github.com/JulietaUla/Montserrat) и [IBM Plex Mono](https://github.com/IBM/plex) (SIL OFL 1.1; подмножества латиницы и кириллицы встроены в экран первой настройки); модели
 апскейла для `tools/hd-textures`: 4x-PBRify (CC0) и 4xTextures_GTAV_rgt-s, автор **Philip Hofmann** (CC-BY-4.0).
 
 *OpenUnleashed — рабочее название.*

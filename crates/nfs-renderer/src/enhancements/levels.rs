@@ -12,7 +12,7 @@ pub const UP_FSR: u8 = 2;
 
 /// The E38 levels this platform offers, in the combo's order: macOS off / MetalFX / FSR 3.1, elsewhere off / FSR 3.1.
 pub fn upscaler_choices() -> &'static [u8] {
-    if cfg!(target_os = "macos") { &[UP_OFF, UP_METALFX, UP_FSR] } else { &[UP_OFF, UP_FSR] }
+    if cfg!(any(target_os = "macos", target_os = "ios")) { &[UP_OFF, UP_METALFX, UP_FSR] } else { &[UP_OFF, UP_FSR] }
 }
 
 /// ENHANCEMENT E9 (E9-LITE): the stored levels of the sun shadows in the combo's order, cheapest first: off / light / low / high.

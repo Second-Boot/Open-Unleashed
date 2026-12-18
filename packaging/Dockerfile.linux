@@ -1,7 +1,8 @@
 # the platform comes from `docker build --platform` (linux/amd64 or linux/arm64, build_linux.sh --arch)
-FROM rust:1-bookworm
+FROM rust:1.100-bookworm
+# libdbus-1-dev: SDL's desktop-portal file dialog (the setup screen's pickers; SDL opens libdbus at run time)
 RUN apt-get update && apt-get install -y --no-install-recommends \
       cmake pkg-config libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev \
       libxcursor-dev libxrandr-dev libxi-dev libxinerama-dev libvulkan-dev \
-      libxext-dev libxfixes-dev libxrender-dev libxss-dev libxtst-dev libegl-dev wayland-protocols \
+      libxext-dev libxfixes-dev libxrender-dev libxss-dev libxtst-dev libegl-dev wayland-protocols libdbus-1-dev \
     && rm -rf /var/lib/apt/lists/*

@@ -206,6 +206,17 @@ impl AudioOutput {
         Err(last.expect("an attempt was made").into())
     }
 
+    /// PLATFORM GLUE (a phone's background): the device stream stopped / started again. The mix waits meanwhile: nothing queued is
+    /// lost, the stream's callback just is not called (cpal's `pause` / `play`). Nothing for the offline mixer.
+    pub fn set_device_paused(&self, paused: bool) {
+        use cpal::traits::StreamTrait;
+        let Some(s) = &self._stream else { return };
+        let r = if paused { s.pause() } else { s.play() };
+        if let Err(e) = r {
+            tracing::warn!(error = %e, paused, "audio stream pause / play");
+        }
+    }
+
     /// Whether a sound device plays this mix. `false` for the offline mixer of a muted run (`NFS_MUTE`, a scripted
     /// run) or a dump: its voices' positions do not advance with the wall clock, so nothing may wait on them.
     pub fn has_device(&self) -> bool {

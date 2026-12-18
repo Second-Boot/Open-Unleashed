@@ -199,6 +199,9 @@ impl MonitorHandle {
 pub struct Window {
     pub(crate) raw: *mut SDL_Window,
     id: WindowId,
+    /// iOS: SDL's Metal view over the whole window, whose `CAMetalLayer` wgpu draws on (`raw.rs`)
+    #[cfg(target_os = "ios")]
+    pub(crate) metal_view: sdl3_sys::metal::SDL_MetalView,
 }
 
 // SAFETY: every SDL video call on the window is made from the main thread, which created it (the application's only
@@ -234,6 +237,18 @@ impl Window {
         {
             flags |= SDL_WINDOW_METAL;
         }
+        // iOS: the window is the screen, without the status bar (SDL's view controller also defers the system's edge
+        // gestures for such a window, and dims the home indicator); its surface is SDL's Metal view
+        #[cfg(target_os = "ios")]
+        {
+            flags |= SDL_WINDOW_METAL | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS;
+        }
+        // Android: the window is the screen too (SDL's activity hides the status and navigation bars, immersive, for a
+        // full-screen window); a Vulkan one, so that SDL makes no EGL surface of its own on the native window wgpu draws on
+        #[cfg(target_os = "android")]
+        {
+            flags |= SDL_WINDOW_VULKAN | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS;
+        }
         if attrs.level == WindowLevel::AlwaysOnTop {
             flags |= SDL_WINDOW_ALWAYS_ON_TOP;
         }
@@ -250,7 +265,22 @@ impl Window {
             if raw.is_null() {
                 return Err(Error(sdl_error()));
             }
-            let w = Self { raw, id: WindowId(SDL_GetWindowID(raw).0) };
+            #[cfg(target_os = "ios")]
+            let metal_view = {
+                let v = sdl3_sys::metal::SDL_Metal_CreateView(raw);
+                if v.is_null() {
+                    let e = sdl_error();
+                    SDL_DestroyWindow(raw);
+                    return Err(Error(e));
+                }
+                v
+            };
+            let w = Self {
+                raw,
+                id: WindowId(SDL_GetWindowID(raw).0),
+                #[cfg(target_os = "ios")]
+                metal_view,
+            };
             // a new window is drawn once without being asked (the system's first paint), as is one exposed or resized
             // (`event_loop.rs`): the application's frames ask for the rest
             w.request_redraw();
@@ -264,7 +294,7 @@ impl Window {
             // a resizable window is never smaller than the original's smallest mode, 640 x 480 logical: a front end squeezed
             // below that drew its widgets past the edges. (A 4:3 minimum aspect through SDL_SetWindowAspectRatio crashes the
             // macOS build on a drag, an Objective-C exception out of the resize loop: not used.)
-            if attrs.resizable {
+            if attrs.resizable && cfg!(not(any(target_os = "ios", target_os = "android"))) {
                 let r = if ratio.is_finite() { ratio } else { 1.0 };
                 SDL_SetWindowMinimumSize(raw, (640.0 * r).round() as i32, (480.0 * r).round() as i32);
             }
@@ -278,7 +308,9 @@ impl Window {
                 SDL_ShowWindow(raw);
             }
             // the name boxes and the replay name take SDL's text input; on all the time (a desktop shows no on-screen
-            // keyboard for it), so a press's text arrives with the press (`event_loop.rs`)
+            // keyboard for it), so a press's text arrives with the press (`event_loop.rs`). iOS / Android: starting it shows
+            // the on-screen keyboard, so there the application switches it ([`Self::set_text_input`])
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
             sdl3_sys::keyboard::SDL_StartTextInput(raw);
             SDL_SyncWindow(raw);
             // HiDPI (GitHub #6, X11 fractional scaling): what SDL reports for the window and its display
@@ -336,6 +368,33 @@ impl Window {
         PhysicalSize::new(w.max(0) as u32, h.max(0) as u32)
     }
 
+    /// Text input on / off. On a desktop it is always on (see `create`); on iOS / Android this shows / hides the on-screen keyboard.
+    pub fn set_text_input(&self, on: bool) {
+        // SAFETY: a live window
+        unsafe {
+            if on {
+                sdl3_sys::keyboard::SDL_StartTextInput(self.raw);
+            } else {
+                sdl3_sys::keyboard::SDL_StopTextInput(self.raw);
+            }
+        }
+    }
+
+    /// The part of the window that no rounded corner, camera cut-out or home indicator covers, in pixels: `(x, y, width,
+    /// height)` from the window's top-left (the whole window on a desktop).
+    pub fn safe_area(&self) -> (u32, u32, u32, u32) {
+        let mut r = sdl3_sys::rect::SDL_Rect::default();
+        let d = self.pixel_density();
+        let px = |v: i32| (f64::from(v.max(0)) * d).round() as u32;
+        // SAFETY: a live window
+        if unsafe { SDL_GetWindowSafeArea(self.raw, &mut r) } && r.w > 0 && r.h > 0 {
+            (px(r.x), px(r.y), px(r.w), px(r.h))
+        } else {
+            let s = self.inner_size();
+            (0, 0, s.width, s.height)
+        }
+    }
+
     /// The display scale: pixels per logical unit (SDL's window display scale: the pixel density times the system's
     /// content scale).
     pub fn scale_factor(&self) -> f64 {
@@ -386,6 +445,10 @@ impl Window {
     /// full-screen mode NULL; no video-mode switch). On macOS that is the system's own full screen (a Space of its own,
     /// what the green button and Cmd+Ctrl+F do). `false` when SDL refused.
     pub fn set_fullscreen(&self, on: bool) -> bool {
+        // iOS / Android: the window is the screen, always (`create`)
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            return true;
+        }
         // SAFETY: a live window
         unsafe {
             if on {
@@ -440,6 +503,8 @@ impl Drop for Window {
         // SAFETY: the window is live until here and destroyed once
         unsafe {
             sdl3_sys::keyboard::SDL_StopTextInput(self.raw);
+            #[cfg(target_os = "ios")]
+            sdl3_sys::metal::SDL_Metal_DestroyView(self.metal_view);
             SDL_DestroyWindow(self.raw);
         }
     }

@@ -1269,6 +1269,62 @@ mod tests {
         st
     }
 
+    /// The touch screen's pad reaches the game through the bindings, as a real pad does, connects as a hot plug
+    /// does, and is nothing at all until it is set.
+    #[test]
+    fn the_virtual_pad_drives_through_the_bindings() {
+        let rest = gamepad::PadSnapshot::default();
+        let mut st = modern_pad_state(&rest);
+        let mut g = gamepad::Gamepads::none();
+        assert!(g.records().is_empty() && g.devices().is_empty() && !g.take_pad_hotplug());
+        g.set_virtual_pad(rest);
+        assert!(g.take_pad_hotplug());
+        assert_eq!(g.devices().len(), 1);
+        assert!(g.records()[0].standard);
+        g.poll(&mut st);
+        assert_eq!((st.throttle(), st.brake(), st.steer()), (0.0, 0.0, 0.0));
+
+        let mut p = rest;
+        p.triggers[1] = 32767;
+        p.sticks[0] = -32767;
+        g.set_virtual_pad(p);
+        g.poll(&mut st);
+        assert_eq!(st.throttle(), 1.0);
+        assert!(st.steer() < -0.9, "steer {}", st.steer());
+        assert_eq!(st.brake(), 0.0);
+
+        let mut p = rest;
+        p.triggers[0] = 32767;
+        p.sticks[0] = 32767;
+        g.set_virtual_pad(p);
+        g.poll(&mut st);
+        assert_eq!((st.throttle(), st.brake()), (0.0, 1.0));
+        assert!(st.steer() > 0.9, "steer {}", st.steer());
+
+        let mut p = rest;
+        p.buttons[gamepad::BUTTON_ORDER.iter().position(|b| *b == gamepad::Button::Start).unwrap()] = true;
+        g.set_virtual_pad(rest);
+        g.poll(&mut st);
+        g.set_virtual_pad(p);
+        g.poll(&mut st);
+        assert!(st.take_pressed(Action::Pause));
+    }
+
+    /// Photo mode reads the pad directly: the touch screen's pad is there too (a shutter, a way out, the sticks).
+    #[test]
+    fn photo_mode_reads_the_virtual_pad() {
+        let mut g = gamepad::Gamepads::none();
+        assert!(g.photo_pad().is_none());
+        let mut p = gamepad::PadSnapshot::default();
+        p.sticks = [32767, -32767, -32767, 32767];
+        p.buttons[gamepad::BUTTON_ORDER.iter().position(|b| *b == gamepad::Button::East).unwrap()] = true;
+        p.dpad[0] = true;
+        g.set_virtual_pad(p);
+        let f = g.photo_pad().unwrap();
+        assert_eq!((f.left, f.right), ((1.0, 1.0), (-1.0, -1.0)));
+        assert!(f.east && f.dpad_up && !f.south);
+    }
+
     /// PAD-HANG (D44): the pad's Start on the pause row presses `I_PAUSE` once per push, through
     /// `set_pads` (the race frame reads it after `Gamepads::poll`).
     #[test]

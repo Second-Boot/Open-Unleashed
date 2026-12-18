@@ -1,0 +1,24 @@
+[package]
+name = "nfs-transfer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Getting the player's own game data onto a device: import of a folder / ZIP / ISO, and a TCP transfer from a sender to a receiver"
+
+[features]
+default = ["mdns"]
+# the mDNS / DNS-SD discovery through the pure-Rust `mdns-sd` (`discovery::MdnsDiscovery`); a platform whose system
+# API must be used instead (iOS: NWBrowser / NSNetService, Android: NsdManager) builds without it and brings its own `Discovery`
+mdns = ["dep:mdns-sd"]
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+# the ZIP reader's deflate (and its CRC-32)
+flate2 = "1"
+crc32fast = "1"
+# the manifest's file hashes (pure Rust, uses the CPU's SHA extensions where there are some)
+sha2 = "0.10"
+# the local addresses to show on the receive screen
+if-addrs = "0.13"
+mdns-sd = { version = "0.23", default-features = false, optional = true }

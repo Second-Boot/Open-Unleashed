@@ -2,7 +2,7 @@
 //!
 //! The seam is [`Upscaler`]: a backend turns the scene's tone-mapped 8-bit image (the internal size,
 //! `render_scale(level)` of the window) into a window-sized image. The backends: MetalFX's spatial scaler
-//! (`metalfx.rs`, **macOS only**, compiled out elsewhere; E34) and, ENHANCEMENT E37, AMD FSR 3.1 through the
+//! (`metalfx.rs`, **macOS and iOS only**, compiled out elsewhere; E34) and, ENHANCEMENT E37, AMD FSR 3.1 through the
 //! vendored `wgpu-ffx` (`fsr.rs`, every platform in the build, available on Windows / Linux): a TEMPORAL
 //! backend ([`Upscaler::temporal`]) which does not take the tone-mapped image but the temporal foundation's
 //! float scene, depth, vectors and masks, and writes a float image of the window's size that the post chain
@@ -13,14 +13,14 @@
 //! the window image -> the 2D pass (HUD, menus) at native size -> the gamma ramp. The scaler replaces
 //! E3's scaling blit; with it unavailable the same blit scales bilinearly (E3's way).
 
-// the seam is generic but its only backend is macOS-only: nothing uses it elsewhere
-#![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_variables))]
+// the seam is generic but its only backend is Apple-only: nothing uses it elsewhere
+#![cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code, unused_variables))]
 
 use crate::gfx;
 
 mod fsr;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod metalfx;
 
 /// The internal size of the three upscaling presets, quality / balanced / performance: AMD FSR's ratios (1.5x, 1.7x, 2x), the one
@@ -32,7 +32,7 @@ pub(crate) fn preset_scale(n: usize) -> f32 {
     RENDER_SCALES[n.min(RENDER_SCALES.len() - 1)]
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod metalfx_temporal;
 
 /// ENHANCEMENT UPSCALE-SOFT: the extra (negative) LOD bias of a TEMPORAL upscaler's main view, on top of the resolution term of
@@ -55,10 +55,10 @@ pub(crate) fn mip_bias(render_w: u32, display_w: u32, temporal: bool) -> f32 {
 /// The upscaler behind a level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpscalerKind {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     MetalFx,
     /// ENHANCEMENT E34 (temporal levels): `MTLFXTemporalScaler`
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     MetalFxTemporal,
     /// ENHANCEMENT E37: AMD FSR 3.1, temporal
     Fsr3,
@@ -95,9 +95,9 @@ pub trait Upscaler: Send {
 /// The backend of `kind`, or why the platform / device cannot (logged once by the caller).
 pub fn create(kind: UpscalerKind, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Box<dyn Upscaler>, String> {
     match kind {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         UpscalerKind::MetalFx => metalfx::MetalFxSpatial::new(device).map(|u| Box::new(u) as Box<dyn Upscaler>),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         UpscalerKind::MetalFxTemporal => metalfx_temporal::MetalFxTemporal::new(device).map(|u| Box::new(u) as Box<dyn Upscaler>),
         UpscalerKind::Fsr3 => fsr::Fsr3::new(device, queue).map(|u| Box::new(u) as Box<dyn Upscaler>),
     }

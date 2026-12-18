@@ -205,7 +205,7 @@ pub(crate) struct PhotoState {
     cam_slice: Option<usize>,
     /// the game's HUD shown (hidden by default), the hint shown
     hud: bool,
-    hint: bool,
+    pub(crate) hint: bool,
     scale_ix: usize,
     /// the replay was frozen by photo mode (and is let go on leaving)
     pub(crate) froze_replay: bool,

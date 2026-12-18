@@ -217,7 +217,7 @@ impl Core {
         if self.enhancements.is_on(crate::E37) && self.up.temporal_state != BackendState::Unavailable {
             return Some((crate::upscale::UpscalerKind::Fsr3, crate::E37));
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         if (1..=crate::E34_TEMPORAL_LEVELS).contains(&self.enhancements.level(crate::E34)) && self.up.mfxt_state != BackendState::Unavailable {
             return Some((crate::upscale::UpscalerKind::MetalFxTemporal, crate::E34));
         }
@@ -227,7 +227,7 @@ impl Core {
     pub(super) fn temporal_state_mut(&mut self, kind: crate::upscale::UpscalerKind) -> &mut BackendState {
         match kind {
             crate::upscale::UpscalerKind::Fsr3 => &mut self.up.temporal_state,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             _ => &mut self.up.mfxt_state,
         }
     }
@@ -251,7 +251,7 @@ impl Core {
 
     /// ENHANCEMENT E34: the internal scale of the main 3D image when the upscaler is on and available (the backend
     /// is built here at first use; unavailable = logged once, then it behaves as off).
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub(super) fn enh_upscale(&mut self, scene: &Scene) -> Option<f32> {
         // E34's levels 1..=4 are the temporal ones (`temporal_want`); the spatial ones come after
         if self.enhancements.level(crate::E34) <= crate::E34_TEMPORAL_LEVELS || scene.items.is_empty() {
@@ -273,7 +273,7 @@ impl Core {
         self.up.upscaler.as_ref().map(|u| u.render_scale(self.enhancements.level(crate::E34)))
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     pub(super) fn enh_upscale(&mut self, _scene: &Scene) -> Option<f32> {
         None
     }

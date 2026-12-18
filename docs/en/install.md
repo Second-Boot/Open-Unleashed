@@ -10,7 +10,9 @@
   - **macOS** 13 or newer, Apple Silicon or Intel (one universal app);
   - **Windows** 10 or newer, 64-bit, a GPU driver with DirectX 12 or Vulkan;
   - **Linux** x86_64 or aarch64 (ARM) with glibc 2.36 or newer (Debian 12, Ubuntu 23.04 and later), a Vulkan driver (or, without
-    one, OpenGL 3.3), X11 or Wayland.
+    one, OpenGL 3.3), X11 or Wayland;
+  - **Android** 8 or newer with Vulkan: a phone, a tablet or a TV box (64-bit and 32-bit ARM, one APK);
+  - **iPhone / iPad** with iOS 15 or newer (installed with your own Apple ID, see below).
 
 ## Steps
 
@@ -27,6 +29,49 @@
 On Linux the runtime needs (Debian / Ubuntu package names) `libasound2` or `libasound2t64` (sound), `libudev1`
 (gamepads), `libvulkan1` and a Vulkan driver (`mesa-vulkan-drivers` or your vendor's); without Vulkan the game
 falls back to OpenGL 3.3 through EGL (`libegl1` and `libgl1-mesa-dri` or your vendor's driver).
+
+If the `game` folder is empty, the game opens its **setup screen** instead: choose a ZIP, an ISO image or the game's folder
+(or drop one on the window), or receive the data from another computer over the network (as below). On Linux the file dialog
+comes from the desktop (xdg-desktop-portal, or zenity); without either, drop the folder on the window. The data is copied into `game`.
+
+## Phones, tablets and TV boxes
+
+The data is the same `GameData` and `FEData` from your PC copy; the device installs it once into the app's own storage,
+and an update of the app keeps it. On the first start the app shows its setup screen:
+
+- **Pick a file or a folder** on the device: a ZIP of the game folder, the game's ISO image or an unpacked game folder
+  (copied there by cable, from a cloud drive, a USB stick...). TV boxes usually have no file picker: use the network.
+- **Receive over the network:** press «Receive over the network» on the device; it shows a 4-digit code. On a computer on the same
+  network, unpack the desktop archive, put the game data into its `game` folder (as in the steps above) and run
+  `send_to_device` (`.command` on macOS, `.bat` on Windows, `.sh` on Linux). Pick the device in the list (or type the
+  address the device shows) and type the code. About half a gigabyte; an interrupted transfer continues where it stopped.
+  Wi-Fi, a cable or a VPN all work, and the receiver can be another computer; over a VPN the device is usually not in the
+  list, so type its address.
+
+### Android
+
+1. Download `OpenUnleashed-android-*.apk` on the device (or copy it there) and open it. Android asks once to allow
+   installing apps from that source (the browser or the file manager).
+2. Start **OpenUnleashed** and install the data as above.
+
+On a weak GPU (most phones and TV boxes) the race starts at half the screen's height with lower graphics settings;
+Options → graphics changes both (`размер экрана` / screen size and the detail rows).
+
+### iPhone and iPad
+
+The `.ipa` is not signed: Apple lets an app outside the App Store be installed only signed with the user's own Apple ID.
+A free Apple ID works; such an install has to be refreshed every 7 days (the tools below do it), a paid developer account
+lasts a year.
+
+- **AltStore** ([altstore.io](https://altstore.io)): install AltServer on a Mac or a Windows PC, connect the iPhone by
+  cable, choose «Install AltStore» in AltServer's menu and sign in with your Apple ID. On the iPhone: Settings → General →
+  VPN & Device Management → trust your Apple ID; on iOS 16 and newer also turn on Settings → Privacy & Security →
+  Developer Mode. Copy `OpenUnleashed-ios-*.ipa` to the iPhone (AirDrop, Files), open AltStore → My Apps → **+** and pick it.
+- **Sideloadly** ([sideloadly.io](https://sideloadly.io)), on a Mac or a Windows PC: connect the iPhone, drop the `.ipa`
+  on its window, type your Apple ID, Start; then trust it on the iPhone as above.
+
+Then start **OpenUnleashed** and install the data as above (iOS asks once to allow the local network: allow it for the
+network transfer and for network races).
 
 ## Network games
 
@@ -58,6 +103,8 @@ that does not allow an unprivileged ping, every listed server shows the time of 
 | macOS | `~/Library/Application Support/PorscheUnleashed` |
 | Windows | `%APPDATA%\PorscheUnleashed` |
 | Linux | `$XDG_DATA_HOME/PorscheUnleashed`, else `~/.local/share/PorscheUnleashed` |
+| Android | the app's private storage (saves); the log is in `Android/data/com.fussraider.openunleashed/files` |
+| iPhone / iPad | the app's own storage (the Files app shows the photo-mode stills) |
 
 Career saves are written as the original writes them (`SaveData/…sav`). `open-unleashed.log` in the same folder records
 each start — attach it when you report a problem. `enhancements.json` there holds the choices of Options > graphics > enhancements (delete it to get the defaults back; in a safe-mode start those choices are ignored once). `NFS5_SAVE_DIR=<folder>` points the saves elsewhere.

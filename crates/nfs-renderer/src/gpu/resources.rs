@@ -107,6 +107,8 @@ impl Core {
                 Cmd::RecycleReleased => self.recycle_released(),
                 Cmd::ReleaseMaterial(m) => self.release_material(m),
                 Cmd::Resize(w, h) => self.resize(w, h),
+                #[cfg(target_os = "android")]
+                Cmd::NewSurface => self.recreate_surface(),
                 Cmd::LensProbe(on) => self.set_lens_enabled(on),
                 Cmd::CreateMaterial(d, at) => {
                     self.create_material_at(d, at);

@@ -531,6 +531,12 @@ fn make_scene_sampler(device: &wgpu::Device, clamp_u: bool, clamp_v: bool, mip: 
 }
 
 pub(crate) struct Core {
+    /// PLATFORM GLUE (Android): the instance and the window, for a new surface after the background (`recreate_surface`)
+    #[cfg(target_os = "android")]
+    android_surface: (wgpu::Instance, Arc<Window>),
+    /// PLATFORM GLUE (Android): the window's native surface went (the activity paused) under a frame: no frames until `recreate_surface`
+    #[cfg(target_os = "android")]
+    android_lost: bool,
     /// the meshes, textures, materials and the writes deferred to the encoder
     res: state::Resources,
     /// the mesh pipelines and the shader modules they are built from
@@ -705,7 +711,7 @@ struct Upscaling {
     /// ENHANCEMENT E34 (temporal levels): the same slot also holds MetalFX's temporal scaler (macOS): which backend `temporal` is, and E34's own
     /// state (unavailable / failed)
     temporal_kind: Option<crate::upscale::UpscalerKind>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     mfxt_state: BackendState,
     /// ENHANCEMENT E37: the frame being encoded goes through FSR
     temporal_active: bool,
@@ -717,7 +723,7 @@ struct Upscaling {
     temporal_last_frame: u64,
     /// ENHANCEMENT E34: the upscaler backend (built at first use) and its state (unavailable: logged once)
     upscaler: Option<Box<dyn crate::upscale::Upscaler>>,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
     upscale_state: BackendState,
     /// ENHANCEMENT E34: the frame being encoded goes through the upscaler (set by `encode_with_gamma_inner`)
     upscale_active: bool,

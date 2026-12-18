@@ -73,6 +73,7 @@ mod init;
 mod photo;
 mod race_panel;
 mod race_shot;
+pub(crate) mod touch;
 mod fullscreen;
 mod gpu_owned;
 mod fe_car_cache;
@@ -595,6 +596,8 @@ pub(crate) struct App {
     pub(crate) pace: Pacing,
     /// PORT-DEVIATION D63: the race panel and the A/B key's message (`app/race_panel.rs`); render-side, closed at every race start
     pub(crate) panel: race_panel::RacePanel,
+    /// PLATFORM GLUE: the touch screen (`touch.rs`)
+    pub(crate) touch: touch::TouchPad,
     /// the system pointer's visibility last handed to the window (`None` = never yet)
     pub(crate) pointer_hidden: Option<bool>,
     /// `--debug-menu`: the port's own text menu, which draws no `Pointer.fsh`, may be on show

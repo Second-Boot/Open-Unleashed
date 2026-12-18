@@ -65,6 +65,26 @@ pub enum WindowEvent {
     CursorEntered {},
     CursorLeft {},
     RedrawRequested,
+    /// a finger on a touch screen (SDL's direct touch devices only: a trackpad's fingers are the mouse)
+    Touch(Touch),
+}
+
+/// Where a finger is in its touch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TouchPhase {
+    Started,
+    Moved,
+    Ended,
+    /// the system took the touch (a gesture of its own, an alert)
+    Cancelled,
+}
+
+/// One finger's event: SDL's finger id (the same for the whole touch) and its place in the window's pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Touch {
+    pub id: u64,
+    pub phase: TouchPhase,
+    pub location: PhysicalPosition<f64>,
 }
 
 /// A device's own event, not tied to the pointer's place.

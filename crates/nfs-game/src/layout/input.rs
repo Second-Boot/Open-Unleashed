@@ -120,6 +120,7 @@ impl LayoutScreen {
     /// so the keyboard reaches it with no click. Until 2026-10-01 the port only *drew* such a box
     /// focused, and `createplayer`'s name field took no keys at all.
     pub fn focused_input(&self) -> Option<usize> {
+        // (a box the layout starts focused answers here whatever `focused` holds: see `input_clicked`)
         let is_input = |i: usize| {
             self.layout.elements.get(i).is_some_and(|e| {
                 matches!(e.class.as_str(), "NFS5.INPUTBOX" | "NFS5.CHATINPUTBOX" | "NFS5.CHARVECTACCESSORINPUTBOX")
@@ -198,6 +199,16 @@ impl LayoutScreen {
         let text = self.edits.get(&index)?.clone();
         self.focused.remove(&index);
         Some((name, text))
+    }
+
+    /// PLATFORM GLUE (a phone's on-screen keyboard): the box has the focus because it was clicked, not because the layout starts it so.
+    pub fn input_clicked(&self, index: usize) -> bool {
+        self.focused.contains(&index)
+    }
+
+    /// PLATFORM GLUE: the click's focus gone, the text kept: the on-screen keyboard was put away.
+    pub fn blur_input(&mut self, index: usize) {
+        self.focused.remove(&index);
     }
 
     /// `NFS5.CHATINPUTBOX`'s Return — its slot 4, **0x4C3310**, which the chat box has in place of

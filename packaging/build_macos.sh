@@ -24,6 +24,7 @@ else
 fi
 brand_readme packaging/README-macos.txt > "$STAGE/README.txt"
 stage_export_textures "$STAGE" export_textures.command
+stage_send_to_device "$STAGE" send_to_device.command
 stage_legal "$STAGE" aarch64-apple-darwin
 OUT=$DIST/$APP_ID-macos-universal-$COMMIT$SUFFIX.zip
 rm -f "$OUT"

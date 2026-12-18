@@ -14,6 +14,7 @@ Network games: macOS asks to allow "Local Network" on the first start - press Al
 (System Settings -> Privacy & Security -> Local Network). Network races use UDP port 9442.
 HD textures from your own upscaler: export_textures.command (right-click -> Open the first time) writes every texture, named as the pack needs, into the exported_textures
 folder here; upscale them 4x keeping the folders and names, put the result in hd_textures/x4 (docs/en/enhanced.md).
+Game data to a phone, a TV or another computer on the same network: open "Receive over the network" in the app on the device, then run send_to_device.command (right-click -> Open the first time) here, pick the device and type the code it shows.
 Saves, settings and open-unleashed.log: ~/Library/Application Support/PorscheUnleashed (NFS5_SAVE_DIR overrides).
 More: docs/en/install.md in the source repository.
 
@@ -34,5 +35,6 @@ More: docs/en/install.md in the source repository.
 (Системные настройки -> Конфиденциальность и безопасность -> Локальная сеть). Сетевые гонки идут через UDP-порт 9442.
 HD-текстуры своим апскейлером: export_textures.command (в первый раз правой кнопкой -> Открыть) выписывает все текстуры с нужными пакету именами в папку exported_textures
 рядом; увеличьте их в 4 раза, сохранив папки и имена, и положите результат в hd_textures/x4 (docs/ru/enhanced.md).
+Данные игры на телефон, ТВ или другой компьютер в той же сети: нажмите на устройстве «Принять по сети», затем запустите здесь send_to_device.command (в первый раз правой кнопкой -> Открыть), выберите устройство и введите показанный им код.
 Сохранения, настройки и open-unleashed.log: ~/Library/Application Support/PorscheUnleashed (NFS5_SAVE_DIR меняет папку).
 Подробнее: docs/ru/install.md в репозитории с исходниками.

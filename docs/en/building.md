@@ -58,6 +58,12 @@ and `THIRD-PARTY-LICENSES.txt` — never any file of the original game.
 | `--fe=<screen>` | open the front end on a given screen (`garage`, `carcompare`, …) |
 | `--debug-menu` | the developer text menu |
 | `--export-textures <dir>` | write every texture under its HD pack name as a PNG into `<dir>` and quit, no window (`enhanced.md`, HD textures) |
+| `--send` | an interactive console flow that sends your game data to a device on the same network (it shows a one-time code); the release archives start it with `send_to_device.{sh,command,bat}`; no window |
+| `--send-to <host[:port]> --code <nnnn>` | the same without questions: send to that address with the code the device shows (scripts, tests); default port 9460/TCP |
+| `--receive <dir>` | a desktop receiver: prints its name, one-time code and address, announces itself on the network (mDNS `_openunleashed._tcp`), installs what a sender sends into `<dir>` |
+| `--import <folder\|zip\|iso> <dest>` | extract the game data of a folder, a ZIP or an ISO disc image into `<dest>` (validated, staged next to `<dest>` and renamed into place) and quit, no window |
+| `--setup` | show the first-start setup screen (it appears by itself when no game data is found and the run is not scripted): choose a ZIP / ISO / folder (a system picker on Android, drag and drop on a desktop) or receive the data over the network; the game then starts on what was installed. `NFS_LANG=ru` picks the language, the folder is `NFS5_GAME_PATH` or `game/` beside the executable |
+| `--setup-shot <state> --screenshot <png>` | draw one state of that screen off screen (`home`, `home-picker`, `error`, `receive`, `receive-starting`, `receiving`, `receive-error`, `import`, `import-starting`, `done`; `NFS_SHOT_SIZE=WxH`; `NFS_SETUP_T=<seconds>` since the screen began, default 1.2) and quit; `flow-receive` / `flow-import` with `--screenshot <folder>` write the numbered frames of a scripted run (`NFS_SETUP_FPS`, default 30). `NFS_SETUP_ANIM=0` turns the screen's motion off (the Android build sets it when the system's animations are off) |
 | `--autotest <s> [--follow]` | drive for `s` seconds without a window, then exit (testing) |
 | `--screenshot <png>` | render one frame to a file |
 | `--perf-bench <frames>` | with `--screenshot` (a race or a `--fe=<screen>` still): before the still, draw the frozen frame again (warm-up, then `<frames>` measured) and log a `PERF` line (median / p95 GPU and CPU ms) and a `PERFSTAGE` line (GPU ms per stage); `scripts/perf_bench.sh` runs the fixed scenes |
@@ -135,3 +141,15 @@ The port reads the `nfs5.ini` of the Verok patch, from the game data folder (bes
 | `tools/` | asset viewers and extractors |
 
 The private build with `--with-data` takes the HD pack from the folder `NFS_HD_PACK` names (`<root>/x4`); a public build never has one.
+
+## iPhone
+
+`packaging/build_ios.sh [--fast] [--install]` builds `target/ios/OpenUnleashed.app` for a real device (arm64) with the game data inside and signs it with the "Apple Development" certificate in the keychain; `--install` puts it on the connected device. Needs Xcode signed in to a developer account, `xcodegen` and `rustup target add aarch64-apple-ios`. Such a bundle holds the original's assets: for your own device only, never share it. `--no-data` leaves the data out (the app starts on its setup screen); `--ipa` is the public build: no data, not signed, packed as `target/ios/OpenUnleashed-ios.ipa` for the player's own signing tool (it needs no certificate).
+
+On the phone the touch screen is a pad in a race and a mouse elsewhere; a Bluetooth pad works beside it. `NFS_TOUCH_PAD=1` shows the pad on a desktop.
+
+## Android
+
+`packaging/android/build.sh [--fast] [--install] [--abi=arm64-v8a,armeabi-v7a]` builds `build/android/OpenUnleashed.apk` (arm64 by default; `armeabi-v7a` adds 32-bit ARM, which many TV boxes run; Vulkan) **without** the game data. It is signed with the keystore `NFS_ANDROID_KEYSTORE` names (PKCS12, alias `NFS_ANDROID_KEY_ALIAS`, default `openunleashed`; password in `NFS_ANDROID_KEYSTORE_PASS` or the file `NFS_ANDROID_KEYSTORE_PASS_FILE`), else with a debug key kept in `build/android/` — an APK updates an installed one only when both have the same key. A start without data shows the setup screen; for development, `packaging/android/push_data.sh` copies your game data to the phone once (`Android/data/<package>/files/game`), so an update does not send it again. Needs the Android SDK (platform 34, build-tools 34, NDK 27), a JDK, `cargo-ndk`, `rustup target add aarch64-linux-android` (and `armv7-linux-androideabi` for 32-bit), CMake and Ninja (SDL is built from source there as `libSDL3.so`, and the APK carries SDL's own Java activity). `packaging/android/run.sh` starts the game on the phone with a command line and fetches its log and files; `packaging/android/bench.sh` measures frame times (`packaging/android/README.md`).
+
+The touch screen works as on the iPhone; a Bluetooth or USB pad works beside it. The back gesture is ESC in the menus and the pause in a race.

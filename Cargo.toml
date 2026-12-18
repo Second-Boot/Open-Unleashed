@@ -12,6 +12,7 @@ members = [
     "crates/nfs-input",
     "crates/nfs-window",
     "crates/nfs-net",
+    "crates/nfs-transfer",
     "crates/nfs-game",
     "crates/open-unleashed",
     "tools/asset-inspector",
@@ -41,6 +42,7 @@ nfs-audio = { path = "crates/nfs-audio" }
 nfs-input = { path = "crates/nfs-input" }
 nfs-window = { path = "crates/nfs-window" }
 nfs-net = { path = "crates/nfs-net" }
+nfs-transfer = { path = "crates/nfs-transfer" }
 nfs-game = { path = "crates/nfs-game" }
 
 thiserror = "2"
@@ -53,11 +55,13 @@ serde = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 wgpu = "30"
 pollster = "1"
+# PLATFORM GLUE (the first-start setup screen, `crates/open-unleashed/src/setup/`): rasterises the embedded fonts (MIT OR Apache-2.0 OR Zlib)
+fontdue = { version = "0.9", default-features = false }
 # the window, its event loop, keyboard / mouse / text input (`nfs-window`) and the controllers (`nfs-input`): SDL3 built
 # from the source `sdl3-src` ships and linked statically (zlib); the video subsystem and the joystick / gamepad / haptic
-# side (with HIDAPI, power and sensors, which the gamepad code uses) — no audio, GPU, render, camera, dialog or tray.
+# side (with HIDAPI, power and sensors, which the gamepad code uses) and the system file dialogs (SDL's default: the setup screen's pickers on a desktop; the Android build keeps them out) — no audio, GPU, render, camera or tray.
 # Raw sdl3-sys (no `sdl3` wrapper): the window layer and the input layer need a few dozen calls
-sdl3-sys = { version = "0.7", features = ["build-from-source-static", "debug-impls", "sdl-video", "no-sdl-audio", "no-sdl-gpu", "no-sdl-render", "no-sdl-camera", "no-sdl-dialog", "no-sdl-tray"] }
+sdl3-sys = { version = "0.7", features = ["build-from-source-static", "debug-impls", "sdl-video", "no-sdl-audio", "no-sdl-gpu", "no-sdl-render", "no-sdl-camera", "no-sdl-tray"] }
 cpal = "0.18"
 libm = "0.2"
 
@@ -72,3 +76,16 @@ debug = 1
 # so the floating-point results are unchanged
 lto = "fat"
 codegen-units = 1
+
+# PLATFORM GLUE (game data transfer): the hashing and inflating of a ~500 MB data set must not take a minute in a debug build
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.nfs-transfer]
+opt-level = 3
+# the setup screen's glyph metrics every frame
+[profile.dev.package.fontdue]
+opt-level = 3

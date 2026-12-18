@@ -238,8 +238,8 @@ impl App {
     /// vsync does: sleep out the rest of an 8 ms frame (120 Hz — never slower than the display's
     /// own cadence on a 60 Hz one would have been).
     pub(crate) fn idle_wait(&self) {
-        // a frame cap (D4 / E22) paces at the top of the next frame
-        if self.fps_cap().is_some() {
+        // a frame cap (D4 / E22) paces at the top of the next frame; PLATFORM GLUE iOS: the display link calls each frame
+        if self.fps_cap().is_some() || cfg!(target_os = "ios") {
             return;
         }
         let want = Duration::from_millis(8);

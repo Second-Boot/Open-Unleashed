@@ -21,6 +21,8 @@ mod raw;
 pub mod window;
 
 pub use event_loop::{ActiveEventLoop, ApplicationHandler, EventLoop, EventLoopOptions};
+#[cfg(target_os = "ios")]
+pub use event_loop::{run_main, spawned};
 pub use sdl3_sys;
 pub use window::{Window, WindowAttributes, WindowId};
 

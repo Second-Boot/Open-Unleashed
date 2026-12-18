@@ -390,6 +390,18 @@ impl ApplicationHandler for App {
         self.resume_inner(event_loop);
     }
 
+    /// PLATFORM GLUE: the app leaves the screen (iOS; the desktops never suspend). The loop draws nothing until `foreground`.
+    fn suspended(&mut self, _el: &ActiveEventLoop) {
+        tracing::info!("the app leaves the screen (suspended)");
+        self.touch_suspended();
+    }
+
+    /// PLATFORM GLUE: back on the screen (iOS)
+    fn foreground(&mut self, _el: &ActiveEventLoop) {
+        tracing::info!("the app is back on the screen (foreground)");
+        self.touch_resumed();
+    }
+
     /// The process ends inside a leave's wait: finish it here (the original's wait blocks, so nothing ends
     /// before it).
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
@@ -419,6 +431,32 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // TEST GLUE `NFS_PERF_LOG` (`perf_log.rs`): the redraw's numbers, recorded when this handler returns
+        let _perf = crate::perf_log::Frame::begin(matches!(event, WindowEvent::RedrawRequested));
+        if crate::perf_log::enabled() && matches!(event, WindowEvent::RedrawRequested) {
+            let size = self.window.as_ref().or(self.intro.as_ref().map(|i| &i.window)).map_or((0, 0), |w| (w.inner_size().width, w.inner_size().height));
+            crate::perf_log::note(if self.intro.is_some() { "intro" } else if self.race.is_some() { "race" } else { "menu" }, size);
+        }
+        // PLATFORM GLUE: the touch screen is the pad and the mouse (`touch.rs`), and the on-screen keyboard's Return puts it away
+        if super::touch::enabled() {
+            if let WindowEvent::Touch(t) = event {
+                self.touch_event(el, _id, t);
+                return;
+            }
+            if let WindowEvent::KeyboardInput { event: k } = &event
+                && self.touch_keyboard_return(k)
+            {
+                let modal = self.touch_modal_text();
+                self.touch.in_return = true;
+                self.window_event(el, _id, event);
+                self.touch.in_return = false;
+                self.touch_return(modal);
+                return;
+            }
+            if matches!(event, WindowEvent::RedrawRequested) {
+                self.touch_frame(el, _id);
+            }
+        }
         let event_loop = &LoopCtl::real(el);
         self.net_leaving_step();
         if self.idle_movie_due && self.intro.is_none() {
@@ -764,7 +802,7 @@ impl ApplicationHandler for App {
                 // in a race the pointer is in the HUD's own pixels: the window's logical point minus the
                 // design screen's origin ([`Hud::origin`]); the front end keeps its letterboxed design space
                 let race_hud = self.hud.is_some() && self.race.is_some();
-                let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+                let scale = self.window.as_ref().map_or(1.0, |w| super::touch::hud_scale(w));
                 self.fe.pointer_px = Some(((position.x / scale) as f32, (position.y / scale) as f32));
                 self.fe.cursor = if race_hud {
                     let (ox, oy) = Hud::origin();

@@ -35,11 +35,33 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 // a channel's top value in bytes (the reference is in bytes)
 const BYTE: f32 = 255.0;
 
-@fragment
-fn fs_alpha_test(in: VsOut) -> @location(0) vec4<f32> {
+fn alpha_tested(in: VsOut) -> vec4<f32> {
     let c = textureSample(t_sprite, s_sprite, in.uv) * in.color;
     if round(clamp(c.a, 0.0, 1.0) * BYTE) <= in.alpha_ref {
         discard;
     }
     return c;
+}
+
+@fragment
+fn fs_alpha_test(in: VsOut) -> @location(0) vec4<f32> {
+    return alpha_tested(in);
+}
+
+// PLATFORM GLUE (Android): `fs_alpha_test` with the fragment's own depth written out (the same value the rasteriser gives).
+// The Adreno 618's driver (Vulkan, 2021) culls pixels of a front-end depth mask's `GREATEREQUAL` draws early - its low-resolution
+// depth test, built from the draws after them in the pass - so the list box's selection bar lost the pieces under its own text
+// and flickered; a shader that writes the depth turns that early test off for its draws. The picture is the one `fs_alpha_test`
+// gives (`gpu/init.rs`, the sprite depth pipelines).
+struct DepthOut {
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+@fragment
+fn fs_alpha_test_depth(in: VsOut) -> DepthOut {
+    var out: DepthOut;
+    out.color = alpha_tested(in);
+    out.depth = in.clip.z;
+    return out;
 }

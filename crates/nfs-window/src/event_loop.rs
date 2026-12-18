@@ -2,7 +2,7 @@
 //! application (or handed on raw: the pads' events go to `nfs-input`), then the redraws asked for.
 
 use crate::dpi::{PhysicalPosition, PhysicalSize};
-use crate::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use crate::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, Touch, TouchPhase, WindowEvent};
 use crate::keyboard::{Key, KeyCode, Modifiers, PhysicalKey, named_key};
 use crate::window::{PENDING_REDRAW, Window, WindowAttributes, WindowId};
 use crate::{Error, sdl_error};
@@ -21,6 +21,12 @@ pub trait ApplicationHandler {
     fn sdl_event(&mut self, _event_loop: &ActiveEventLoop, _event: &SDL_Event) {}
     /// The loop ends (after [`ActiveEventLoop::exit`], or the host's quit: Cmd+Q, a log-out).
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {}
+    /// The application leaves the screen (iOS: the background, or a call / the control centre over it; Android: the activity
+    /// paused, its native window going). The loop hands out no redraws until [`Self::foreground`]: a background app's GPU work
+    /// is refused there. The desktops never send it.
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {}
+    /// Back on the screen after [`Self::suspended`]; the redraws asked for in between follow.
+    fn foreground(&mut self, _event_loop: &ActiveEventLoop) {}
 }
 
 /// How the loop starts.
@@ -29,6 +35,8 @@ pub struct EventLoopOptions {
     /// A scripted run: on macOS the process stays an accessory (no Dock icon, no menu bar, never activated), so it never
     /// takes the focus from whatever the user is doing.
     pub background: bool,
+    /// The application reads the touch screen's fingers itself ([`WindowEvent::Touch`]): SDL makes no mouse of them.
+    pub own_touch: bool,
 }
 
 /// SDL's video subsystem, up until the process ends.
@@ -75,10 +83,23 @@ impl EventLoop {
         // a full-screen window stays when the focus goes elsewhere
         set_hint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, c"0");
         set_hint(SDL_HINT_NO_SIGNAL_HANDLERS, c"1");
+        if opts.own_touch {
+            set_hint(SDL_HINT_TOUCH_MOUSE_EVENTS, c"0");
+        }
         if opts.background {
             set_hint(SDL_HINT_MAC_BACKGROUND_APP, c"1");
             // a scripted run does not hold the display awake
             set_hint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, c"1");
+        }
+        // **PLATFORM GLUE** Android: the system's back (the key, the edge gesture) is the application's key (Escape, `dispatch`),
+        // never the end of SDL's activity; the screen stays on in every run, a scripted one too (it is the phone's only screen,
+        // and a run there is watched on it: SDL's activity keeps it on while the screen saver is off); landscape either way up, as
+        // the manifest says (SDL would let a resizable window turn to portrait)
+        #[cfg(target_os = "android")]
+        {
+            set_hint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, c"1");
+            set_hint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, c"0");
+            set_hint(SDL_HINT_ORIENTATIONS, c"LandscapeLeft LandscapeRight");
         }
         // SAFETY: SDL_InitSubSystem on the main thread
         if !unsafe { sdl3_sys::init::SDL_InitSubSystem(sdl3_sys::init::SDL_INIT_VIDEO) } {
@@ -131,7 +152,8 @@ impl EventLoop {
             if el.exiting() {
                 break;
             }
-            let due = std::mem::take(&mut *PENDING_REDRAW.lock().unwrap_or_else(|e| e.into_inner()));
+            // Android: nothing is drawn in the background (the redraws asked for meanwhile follow the foreground)
+            let due = if background() { Vec::new() } else { std::mem::take(&mut *PENDING_REDRAW.lock().unwrap_or_else(|e| e.into_inner())) };
             for id in &due {
                 app.window_event(&el, WindowId(*id), WindowEvent::RedrawRequested);
                 if el.exiting() {
@@ -140,7 +162,12 @@ impl EventLoop {
             }
             if due.is_empty() && batch.is_empty() {
                 // nothing to draw and nothing happened: wait for the next event a little (the frames ask for their
-                // redraws themselves, so a running game never waits here)
+                // redraws themselves, so a running game never waits here). Android: the wait pumps the activity's lifecycle
+                // too, so the watch's sink is there as for the pump above
+                #[cfg(target_os = "android")]
+                let mut sink = LiveSink { app: &mut *app, el: &el };
+                #[cfg(target_os = "android")]
+                let _guard = LiveGuard::install(&mut sink);
                 // SAFETY: a NULL event only waits, it removes nothing
                 unsafe { SDL_WaitEventTimeout(std::ptr::null_mut(), 2) };
             }
@@ -151,6 +178,171 @@ impl EventLoop {
         Ok(())
     }
 }
+
+/// **PLATFORM GLUE** iOS: the loop as UIKit wants it. SDL3's main callbacks (`SDL_EnterAppMainCallbacks`): UIKit owns the
+/// main loop there (`UIApplicationMain`, entered through `SDL_RunApp`, [`run_main`]), and SDL calls the loop's iteration
+/// from a `CADisplayLink`, once a display refresh, and the application's lifecycle events at once, from UIKit's own
+/// notifications (SDL's README-ios / README-main-functions: iOS would rather the program returned from `main` and was
+/// called for each frame). A `while` loop inside `SDL_main` also runs there, but it holds UIKit's run loop between two
+/// pumps and keeps drawing while the system takes the app away.
+#[cfg(target_os = "ios")]
+mod ios {
+    use super::*;
+    use sdl3_sys::init::{SDL_APP_CONTINUE, SDL_APP_SUCCESS, SDL_AppResult};
+    use std::cell::RefCell;
+    use std::ffi::{c_char, c_int, c_void};
+
+    /// The running application and the loop's state, owned by the loop for the rest of the process.
+    struct Loop {
+        app: Box<dyn ApplicationHandler>,
+        el: ActiveEventLoop,
+        st: PumpState,
+        suspended: bool,
+        after: fn(),
+    }
+
+    thread_local! {
+        static LOOP: Cell<*mut Loop> = const { Cell::new(std::ptr::null_mut()) };
+        /// the iteration is running (a lifecycle event arriving meanwhile waits for its end)
+        static BUSY: Cell<bool> = const { Cell::new(false) };
+        /// the events of the coming iteration, in SDL's order
+        static INCOMING: RefCell<Vec<SDL_Event>> = const { RefCell::new(Vec::new()) };
+        static DEFERRED: RefCell<Vec<SDL_EventType>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn with<R>(f: impl FnOnce(&mut Loop) -> R) -> Option<R> {
+        let p = LOOP.with(Cell::get);
+        // SAFETY: the loop is only reached on the main thread, one call at a time (`BUSY` keeps the lifecycle events out
+        // of an iteration), between `spawn_app` and `finish`
+        unsafe { p.as_mut() }.map(f)
+    }
+
+    fn result() -> SDL_AppResult {
+        if with(|l| l.el.exiting()).unwrap_or(true) { SDL_APP_SUCCESS } else { SDL_APP_CONTINUE }
+    }
+
+    fn lifecycle(ty: SDL_EventType) -> bool {
+        ty == SDL_EVENT_WILL_ENTER_BACKGROUND || ty == SDL_EVENT_DID_ENTER_BACKGROUND || ty == SDL_EVENT_WILL_ENTER_FOREGROUND || ty == SDL_EVENT_DID_ENTER_FOREGROUND || ty == SDL_EVENT_TERMINATING || ty == SDL_EVENT_LOW_MEMORY
+    }
+
+    fn on_lifecycle(ty: SDL_EventType) {
+        if ty == SDL_EVENT_TERMINATING {
+            tracing::info!("the system ends the app");
+            finish();
+            return;
+        }
+        with(|l| {
+            if (ty == SDL_EVENT_WILL_ENTER_BACKGROUND || ty == SDL_EVENT_DID_ENTER_BACKGROUND) && !l.suspended {
+                l.suspended = true;
+                l.app.suspended(&l.el);
+            } else if ty == SDL_EVENT_DID_ENTER_FOREGROUND && l.suspended {
+                l.suspended = false;
+                l.app.foreground(&l.el);
+            }
+        });
+    }
+
+    /// The end: the application's `exiting`, the application dropped (its files closed), then `after`.
+    fn finish() {
+        let p = LOOP.with(|c| c.replace(std::ptr::null_mut()));
+        if p.is_null() {
+            return;
+        }
+        // SAFETY: the box `spawn_app` leaked, taken back once (the pointer is cleared above)
+        let l = unsafe { Box::from_raw(p) };
+        let Loop { mut app, el, after, .. } = *l;
+        app.exiting(&el);
+        drop(app);
+        after();
+    }
+
+    unsafe extern "C" fn app_init(_state: *mut *mut c_void, _argc: c_int, _argv: *mut *mut c_char) -> SDL_AppResult {
+        with(|l| l.app.resumed(&l.el));
+        result()
+    }
+
+    unsafe extern "C" fn app_event(_state: *mut c_void, ev: *mut SDL_Event) -> SDL_AppResult {
+        // SAFETY: SDL hands a valid event for the call
+        let ev = unsafe { *ev };
+        let ty = SDL_EventType(unsafe { ev.r#type });
+        if ty == SDL_EVENT_QUIT {
+            with(|l| l.el.exit());
+        } else if lifecycle(ty) {
+            if BUSY.with(Cell::get) {
+                DEFERRED.with(|d| d.borrow_mut().push(ty));
+            } else {
+                on_lifecycle(ty);
+            }
+        } else {
+            INCOMING.with(|b| b.borrow_mut().push(ev));
+        }
+        result()
+    }
+
+    unsafe extern "C" fn app_iterate(_state: *mut c_void) -> SDL_AppResult {
+        BUSY.with(|b| b.set(true));
+        let batch = INCOMING.with(|b| std::mem::take(&mut *b.borrow_mut()));
+        with(|l| {
+            l.st.dispatch(&batch, &mut *l.app, &l.el);
+            // in the background nothing is drawn: the redraws wait for the foreground
+            if !l.el.exiting() && !l.suspended {
+                let due = std::mem::take(&mut *PENDING_REDRAW.lock().unwrap_or_else(|e| e.into_inner()));
+                for id in due {
+                    l.app.window_event(&l.el, WindowId(id), WindowEvent::RedrawRequested);
+                    if l.el.exiting() {
+                        break;
+                    }
+                }
+            }
+        });
+        BUSY.with(|b| b.set(false));
+        let deferred = DEFERRED.with(|d| std::mem::take(&mut *d.borrow_mut()));
+        for ty in deferred {
+            on_lifecycle(ty);
+        }
+        result()
+    }
+
+    unsafe extern "C" fn app_quit(_state: *mut c_void, _result: SDL_AppResult) {
+        // SDL then quits and ends the process (`exit`)
+        finish();
+    }
+
+    impl EventLoop {
+        /// Hand the application to UIKit's loop (iOS's `run_app`): `resumed` is called at once, the frames and the events
+        /// follow from the display link once this returns, and the process ends when the application exits the loop
+        /// (`exiting`, the application dropped, then `after`; SDL then ends the process). Returns at once: the caller
+        /// returns from the main function [`run_main`] called.
+        pub fn spawn_app<A: ApplicationHandler + 'static>(self, app: A, after: fn()) -> Result<(), Error> {
+            let l = Box::new(Loop { app: Box::new(app), el: ActiveEventLoop { exit: Cell::new(false) }, st: PumpState::default(), suspended: false, after });
+            LOOP.with(|c| c.set(Box::into_raw(l)));
+            // SAFETY: on the main thread, inside `SDL_RunApp`'s main function; the callbacks are the functions above
+            let rc = unsafe { sdl3_sys::main::SDL_EnterAppMainCallbacks(0, std::ptr::null_mut(), Some(app_init), Some(app_iterate), Some(app_event), Some(app_quit)) };
+            if rc == 0 { Ok(()) } else { Err(Error(sdl_error())) }
+        }
+    }
+
+    /// Whether [`EventLoop::spawn_app`] handed an application over (and its loop has not ended).
+    pub fn spawned() -> bool {
+        !LOOP.with(Cell::get).is_null()
+    }
+
+    /// The process's entry on iOS: UIKit's `UIApplicationMain` through `SDL_RunApp`, which calls `main` once UIKit has
+    /// started (SDL's `postFinishLaunch`). Never returns.
+    pub fn run_main(main: unsafe extern "C" fn(c_int, *mut *mut c_char) -> c_int) -> ! {
+        unsafe extern "C" {
+            fn _NSGetArgc() -> *mut c_int;
+            fn _NSGetArgv() -> *mut *mut *mut c_char;
+        }
+        // SAFETY: called once, from the process's own main on the main thread; the process's own arguments (libSystem's, as
+        // `std::env::args` reads them) for `UIApplicationMain`
+        let rc = unsafe { sdl3_sys::main::SDL_RunApp(*_NSGetArgc(), *_NSGetArgv(), Some(main), std::ptr::null_mut()) };
+        std::process::exit(rc)
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub use ios::{run_main, spawned};
 
 /// One SDL_PollEvent. **PLATFORM GLUE** macOS: the pump runs AppKit (its event dispatch, a window edge's modal resize loop,
 /// the live-resize frames drawn from the watch); an Objective-C exception thrown in there would cross the Rust frames and abort
@@ -178,9 +370,11 @@ fn poll(ev: &mut SDL_Event) -> bool {
     }
 }
 
-/// Where the live-resize watch sends its frames: the handler, borrowed for one pump.
+/// Where the live-resize watch sends its frames (and, on Android, the application's lifecycle): the handler, borrowed for one pump.
 trait LiveTarget {
     fn live_frame(&mut self, id: WindowId, size: PhysicalSize<u32>);
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    fn lifecycle(&mut self, background: bool);
 }
 
 struct LiveSink<'a, A: ApplicationHandler> {
@@ -196,12 +390,35 @@ impl<A: ApplicationHandler> LiveTarget for LiveSink<'_, A> {
         self.app.window_event(self.el, id, WindowEvent::Resized(size));
         self.app.window_event(self.el, id, WindowEvent::RedrawRequested);
     }
+
+    fn lifecycle(&mut self, background: bool) {
+        lifecycle(&mut *self.app, self.el, background);
+    }
+}
+
+/// Android: the application to the background / back to the foreground, once each way (the watch sees SDL's event as it is queued,
+/// `dispatch` when it is read: whichever comes first).
+fn lifecycle<A: ApplicationHandler + ?Sized>(app: &mut A, el: &ActiveEventLoop, background: bool) {
+    if BACKGROUND.with(|b| b.replace(background)) == background {
+        return;
+    }
+    if background {
+        app.suspended(el);
+    } else {
+        app.foreground(el);
+    }
+}
+
+/// Android: the activity is in the background (between [`ApplicationHandler::suspended`] and [`ApplicationHandler::foreground`]).
+fn background() -> bool {
+    BACKGROUND.with(Cell::get)
 }
 
 thread_local! {
     /// the sink of the pump running now (`None` outside SDL_PollEvent), and whether a live frame is being drawn
     static LIVE: Cell<Option<*mut dyn LiveTarget>> = const { Cell::new(None) };
     static IN_LIVE: Cell<bool> = const { Cell::new(false) };
+    static BACKGROUND: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The sink installed for one pump, taken away when the guard drops.
@@ -227,9 +444,24 @@ impl Drop for LiveGuard {
 /// SDL's event watch (called as an event is queued): during a live resize SDL sends an exposure with `data1 = 1` from its
 /// modal loop's timer (`SDL_OnWindowLiveResizeUpdate`, ~60 a second), while our pump is blocked inside SDL_PollEvent. The
 /// window is drawn then — at its new pixel size — as the system's own redraws during a resize used to draw it.
+///
+/// **PLATFORM GLUE** Android: the activity's pause and resume reach the application here too, as SDL queues them (SDL's
+/// README-android: the pump blocks right after the pause's events, until the resume, so the events themselves would only be
+/// read after the resume): `suspended` runs before the game's thread stops, `foreground` once it runs again.
 unsafe extern "C" fn live_resize_watch(_userdata: *mut std::ffi::c_void, event: *mut SDL_Event) -> bool {
     // SAFETY: SDL hands a valid event; the type field is valid in every union member
     let ev = unsafe { &*event };
+    #[cfg(target_os = "android")]
+    {
+        let ty = SDL_EventType(unsafe { ev.r#type });
+        if ty == SDL_EVENT_WILL_ENTER_BACKGROUND || ty == SDL_EVENT_DID_ENTER_FOREGROUND {
+            if let Some(sink) = LIVE.with(Cell::get) {
+                // SAFETY: as for the live frames below: installed only while the pump runs on this thread
+                unsafe { (*sink).lifecycle(ty == SDL_EVENT_WILL_ENTER_BACKGROUND) };
+            }
+            return true;
+        }
+    }
     if SDL_EventType(unsafe { ev.r#type }) != SDL_EVENT_WINDOW_EXPOSED || unsafe { ev.window.data1 } != 1 {
         return true;
     }
@@ -337,7 +569,7 @@ pub(crate) fn text_event(text: String) -> KeyEvent {
 }
 
 impl PumpState {
-    fn dispatch<A: ApplicationHandler>(&mut self, batch: &[SDL_Event], app: &mut A, el: &ActiveEventLoop) {
+    fn dispatch<A: ApplicationHandler + ?Sized>(&mut self, batch: &[SDL_Event], app: &mut A, el: &ActiveEventLoop) {
         let mut i = 0;
         while i < batch.len() && !el.exiting() {
             let ev = &batch[i];
@@ -348,7 +580,23 @@ impl PumpState {
             if ty == SDL_EVENT_QUIT {
                 el.exit();
             } else if ty == SDL_EVENT_KEY_DOWN || ty == SDL_EVENT_KEY_UP {
-                let k = unsafe { ev.key };
+                #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
+                let mut k = unsafe { ev.key };
+                // **PLATFORM GLUE** Android: the system's back (SDL's `AC_BACK`, the back button trapped: `EventLoop::new`) is
+                // the Escape key: the front end's way back, a dialog's cancel, the pause in a race
+                #[cfg(target_os = "android")]
+                if k.scancode == sdl3_sys::scancode::SDL_SCANCODE_AC_BACK {
+                    k.scancode = sdl3_sys::scancode::SDL_SCANCODE_ESCAPE;
+                }
+                // **PLATFORM GLUE** iOS, Android: the on-screen keyboard's characters come as SDL's made-up key presses (the
+                // virtual keyboard, id 0: a press and a release for each character, Shift around a capital; Android's
+                // `SDLInputConnection` makes them of every ASCII character it commits) and then the text of them all: the
+                // text is what was typed, and a made-up press is no key of the player's (a `b` would be the front end's
+                // Back). Only its Return and Backspace, which type no text, are keys.
+                #[cfg(any(target_os = "ios", target_os = "android"))]
+                if k.which.0 == 0 && !matches!(KeyCode::from_scancode(k.scancode).and_then(named_key), Some(crate::keyboard::NamedKey::Enter | crate::keyboard::NamedKey::Backspace)) {
+                    continue;
+                }
                 // the press's text: SDL queues the text input event right after the key's own
                 let mut text = None;
                 if k.down
@@ -387,6 +635,33 @@ impl PumpState {
                 let w = unsafe { ev.wheel };
                 let flip = if w.direction == sdl3_sys::mouse::SDL_MOUSEWHEEL_FLIPPED { -1.0 } else { 1.0 };
                 app.window_event(el, win(w.windowID), WindowEvent::MouseWheel { delta: MouseScrollDelta::LineDelta(w.x * flip, w.y * flip) });
+            } else if ty == SDL_EVENT_FINGER_DOWN || ty == SDL_EVENT_FINGER_MOTION || ty == SDL_EVENT_FINGER_UP || ty == SDL_EVENT_FINGER_CANCELED {
+                let f = unsafe { ev.tfinger };
+                // SAFETY: plain query (an unknown id is "invalid")
+                if unsafe { sdl3_sys::touch::SDL_GetTouchDeviceType(f.touchID) } != sdl3_sys::touch::SDL_TOUCH_DEVICE_DIRECT {
+                    continue;
+                }
+                let phase = match ty {
+                    SDL_EVENT_FINGER_DOWN => TouchPhase::Started,
+                    SDL_EVENT_FINGER_MOTION => TouchPhase::Moved,
+                    SDL_EVENT_FINGER_UP => TouchPhase::Ended,
+                    _ => TouchPhase::Cancelled,
+                };
+                // SDL's place is 0..1 of the window: in its pixels here, as the pointer's
+                // SAFETY: SDL returns NULL for an id it does not know
+                let w = unsafe { sdl3_sys::video::SDL_GetWindowFromID(f.windowID) };
+                let (mut pw, mut ph) = (0, 0);
+                if !w.is_null() {
+                    // SAFETY: a live window
+                    unsafe { sdl3_sys::video::SDL_GetWindowSizeInPixels(w, &mut pw, &mut ph) };
+                }
+                let location = PhysicalPosition::new(f64::from(f.x) * f64::from(pw), f64::from(f.y) * f64::from(ph));
+                app.window_event(el, win(f.windowID), WindowEvent::Touch(Touch { id: f.fingerID.0, phase, location }));
+            } else if cfg!(any(target_os = "android", target_os = "ios")) && (ty == SDL_EVENT_WILL_ENTER_BACKGROUND || ty == SDL_EVENT_DID_ENTER_FOREGROUND) {
+                // **PLATFORM GLUE** Android: the lifecycle, when the watch did not see it queued (`live_resize_watch`). iOS: the
+                // lifecycle of a `run_app` loop (the first-start setup screen, before the game's `spawn_app`, whose callbacks take
+                // these events before any dispatch): nothing is drawn in the background
+                lifecycle(app, el, ty == SDL_EVENT_WILL_ENTER_BACKGROUND);
             } else if (SDL_EVENT_WINDOW_FIRST.0..=SDL_EVENT_WINDOW_LAST.0).contains(&ty.0) {
                 let w = unsafe { ev.window };
                 let id = w.windowID;

@@ -66,6 +66,9 @@ pub(crate) enum Cmd {
     /// ISS36-VRAM-LEAK: a material nothing draws any more (its bind groups let go of its textures)
     ReleaseMaterial(MaterialId),
     Resize(u32, u32),
+    /// PLATFORM GLUE (Android): a new surface of the window after the background
+    #[cfg(target_os = "android")]
+    NewSurface,
     LensProbe(bool),
     /// a new material at the slot the front handed out (ISS36-VRAM-LEAK: a released one's, or the next)
     CreateMaterial(MaterialDesc, MaterialId),
@@ -420,6 +423,13 @@ impl Renderer {
         }
         self.size = (width, height);
         self.rec(Cmd::Resize(width, height));
+    }
+
+    /// PLATFORM GLUE (Android): the app is back from the background, where its native surface was destroyed: the next frame draws to a
+    /// new one.
+    #[cfg(target_os = "android")]
+    pub fn recreate_surface(&mut self) {
+        self.rec(Cmd::NewSurface);
     }
 
     /// The surface's pixel size.

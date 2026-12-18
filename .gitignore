@@ -30,3 +30,6 @@ __pycache__/
 /remaster/hd_textures/
 /hd_textures
 *.ktx2
+
+# PLATFORM GLUE: the private Android build's APK and its debug keystore (packaging/android/build.sh)
+/build/

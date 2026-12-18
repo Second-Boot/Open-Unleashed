@@ -6,6 +6,8 @@ use super::*;
 
 impl Core {
     pub fn new(window: Arc<Window>) -> Result<Self> {
+        #[cfg(target_os = "android")]
+        let android_window = window.clone();
         let DeviceSetup { _instance, surface, adapter, device, queue, config, edr, present_modes, ms_supported, hdr_ok, ms_supported_hdr, gpu_class, surface_copy } = Self::create_device(window)?;
         let format = config.format;
         let depth_view = Self::make_depth(&device, &config);
@@ -112,6 +114,10 @@ impl Core {
         let SpriteSetup { sprite_layout, sprite_pipeline, sprite_flat_pipeline, sprite_depth_pipelines, belt, sprite_buf } = Self::create_sprite_setup(&device, format);
         let presenter = crate::present::Presenter::new(&device);
         let mut r = Self {
+            #[cfg(target_os = "android")]
+            android_surface: (_instance, android_window),
+            #[cfg(target_os = "android")]
+            android_lost: false,
             surface,
             device,
             queue,
@@ -393,9 +399,12 @@ impl Core {
         // (0x4D30BE) and the compare Thrash 0x28 sets — 3 `LESSEQUAL` (0x4D30C9), 6 `GREATEREQUAL`
         // inside a mask (0x4DAAC0 → 0x537830) — with the device's alpha test in the shader.
         let depth_state = |compare| Some(wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: Some(true), depth_compare: Some(compare), stencil: Default::default(), bias: Default::default() });
+        // PLATFORM GLUE (Android): the same test with the depth written by the shader (`sprite.wgsl` `fs_alpha_test_depth`: the
+        // Adreno's early depth test cut the list box's selection bar)
+        let alpha_fs = if cfg!(target_os = "android") { "fs_alpha_test_depth" } else { "fs_alpha_test" };
         let sprite_depth_pipelines = [
-            make_sprite_pipeline("sprite lessequal", "fs_alpha_test", depth_state(wgpu::CompareFunction::LessEqual)),
-            make_sprite_pipeline("sprite greaterequal", "fs_alpha_test", depth_state(wgpu::CompareFunction::GreaterEqual)),
+            make_sprite_pipeline("sprite lessequal", alpha_fs, depth_state(wgpu::CompareFunction::LessEqual)),
+            make_sprite_pipeline("sprite greaterequal", alpha_fs, depth_state(wgpu::CompareFunction::GreaterEqual)),
         ];
         let belt = wgpu::util::StagingBelt::new(device.clone(), BELT_CHUNK);
         let sprite_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("sprites"), size: MAX_SPRITES * 6 * std::mem::size_of::<SpriteVertex>() as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -445,6 +454,45 @@ impl Core {
         self.config.desired_maximum_frame_latency = latency;
         self.configure_surface();
         tracing::info!(level = self.enhancements.level(crate::E6), ?mode, latency, supported = ?self.present_modes, "E6 frame output");
+    }
+
+    /// PLATFORM GLUE (Android): the app came back from the background, where Android destroyed the window's native surface: a new
+    /// one of the same window (`Renderer::recreate_surface`).
+    #[cfg(target_os = "android")]
+    pub(super) fn recreate_surface(&mut self) {
+        let (instance, window) = &self.android_surface;
+        match instance.create_surface(window.clone()) {
+            Ok(s) => {
+                self.surface = s;
+                self.android_lost = false;
+                let size = window.inner_size();
+                if size.width > 0 && size.height > 0 {
+                    self.config.width = size.width;
+                    self.config.height = size.height;
+                }
+                self.configure_surface();
+                self.depth_view = Self::make_depth(&self.device, &self.config);
+                tracing::info!(width = self.config.width, height = self.config.height, "surface made again (Android resume)");
+            }
+            Err(e) => tracing::error!(error = %e, "surface could not be made again"),
+        }
+    }
+
+    /// PLATFORM GLUE (Android): the surface came back lost or outdated. When SDL's native window is gone (the activity's pause
+    /// destroyed it, SDL's window property is empty: the pause's event is still on its way to the loop), configuring the old surface
+    /// again is a validation error (which turns the enhancements off for the run): the frames wait for the resume's new surface
+    /// instead. With the native window still there it is the desktop's case (configure again).
+    #[cfg(target_os = "android")]
+    pub(super) fn android_surface_gone(&mut self) -> bool {
+        use wgpu::rwh::HasWindowHandle;
+        if self.android_surface.1.window_handle().is_ok() {
+            return false;
+        }
+        if !self.android_lost {
+            tracing::info!("the native surface went with the activity's pause: no frames until the resume");
+        }
+        self.android_lost = true;
+        true
     }
 
     /// Configure the window's surface from `self.config`. ENHANCEMENT E33: with the EDR output on, the surface is an

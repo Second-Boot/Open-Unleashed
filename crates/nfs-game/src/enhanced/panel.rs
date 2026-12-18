@@ -165,7 +165,7 @@ pub fn group_items(state: &Enhancements) -> Vec<Vec<Item>> {
                 if i == nfs_renderer::E38.0 as usize {
                     match state.level(nfs_renderer::E38) {
                         // UPSCALE-SOFT: the sharpness row is MetalFX's too (the port's RCAS pass after its scalers)
-                        nfs_renderer::UP_METALFX if cfg!(target_os = "macos") => v.extend([Item::Virtual(VRow::MfxMode), Item::Virtual(VRow::MfxScale), Item::Entry(nfs_renderer::E39.0 as usize)]),
+                        nfs_renderer::UP_METALFX if cfg!(any(target_os = "macos", target_os = "ios")) => v.extend([Item::Virtual(VRow::MfxMode), Item::Virtual(VRow::MfxScale), Item::Entry(nfs_renderer::E39.0 as usize)]),
                         nfs_renderer::UP_FSR => v.extend([Item::Virtual(VRow::FsrScale), Item::Entry(nfs_renderer::E39.0 as usize)]),
                         _ => {}
                     }

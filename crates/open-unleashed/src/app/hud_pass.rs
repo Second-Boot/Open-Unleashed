@@ -1113,7 +1113,7 @@ impl App {
     /// stretched over the real target with black gaps between the tiles).
     fn window_scale(&self) -> f32 {
         if let Some(w) = self.window.as_ref() {
-            self.hud_state.hud_scale.set(w.scale_factor() as f32);
+            self.hud_state.hud_scale.set(super::touch::hud_scale(w) as f32);
         }
         self.hud_state.hud_scale.get().max(1.0)
     }

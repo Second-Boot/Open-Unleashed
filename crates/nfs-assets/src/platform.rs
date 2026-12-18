@@ -12,7 +12,7 @@ pub fn home_dir() -> Option<PathBuf> {
 /// The port's own data directory, the parent of `SaveData` (and of the retired `career.json`,
 /// read once by the migration `nfs_game::save::migrate_legacy_json`).
 ///
-/// * macOS: `~/Library/Application Support/PorscheUnleashed`
+/// * macOS, iOS (the app's container): `~/Library/Application Support/PorscheUnleashed`
 /// * Windows: `%APPDATA%\PorscheUnleashed`
 /// * Linux and the rest: `$XDG_DATA_HOME/PorscheUnleashed`, else `~/.local/share/PorscheUnleashed`
 ///
@@ -22,7 +22,7 @@ pub fn data_dir() -> PathBuf {
     // PORT-DEVIATION D41 (RE/notes/PORT-DEVIATIONS.md): the saves live in the per-OS data folder, not in the
     // original's `.\SaveData\` (install.txt directory entry 48, `[0x65B360]`) under the game folder, and an
     // existing original profile is not imported.
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
         let base = home_dir().unwrap_or_else(|| PathBuf::from("."));
         base.join("Library").join("Application Support").join("PorscheUnleashed")
     } else if cfg!(windows) {
@@ -45,7 +45,7 @@ pub fn data_dir() -> PathBuf {
 /// The places the game data may live, in search order (the first that holds `GameData` and
 /// `FEData` wins): `game/` beside the executable (Windows / Linux packages), the macOS bundle's
 /// `../Resources/game`, `game/` beside the `.app` (macOS packages without the data), then
-/// `~/Games/NFS-Porsche-Unleashed[/game_info/data]`.
+/// the per-user `game/` of the setup screen, then `~/Games/NFS-Porsche-Unleashed[/game_info/data]`.
 pub fn game_data_candidates() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) {
@@ -55,6 +55,9 @@ pub fn game_data_candidates() -> Vec<PathBuf> {
             v.push(dir.join("../../../game"));
         }
     }
+    // PLATFORM GLUE (the first-start setup screen, `open-unleashed`'s `setup/`): where it installs the data when no folder was named
+    // and the executable's own folder is not writable (a macOS bundle, a system-wide install)
+    v.push(data_dir().join("game"));
     if let Some(home) = home_dir() {
         v.extend(nfs_devdata::HOME_FALLBACKS.iter().map(|r| home.join(r)));
     }
@@ -68,6 +71,7 @@ pub use nfs_devdata::dev_game_root;
 /// PORT-DEVIATION D46 (photo mode): the folder the stills go to, `<the user's Pictures>/PorscheUnleashed`.
 ///
 /// * macOS: `~/Pictures`
+/// * iOS: `Documents` of the app's container (the Files app shows it)
 /// * Windows: the Pictures known folder (`SHGetKnownFolderPath(FOLDERID_Pictures)`), so a folder moved by the
 ///   user or by OneDrive is followed; `%USERPROFILE%\Pictures` only when the shell gives none
 /// * Linux and the rest: `XDG_PICTURES_DIR` of `~/.config/user-dirs.dirs` (`$XDG_CONFIG_HOME`), else `~/Pictures`
@@ -79,7 +83,10 @@ pub fn photo_dir() -> PathBuf {
         return PathBuf::from(d);
     }
     let Some(home) = home_dir() else { return PathBuf::from("PorscheUnleashed") };
-    let pictures = if cfg!(windows) {
+    let pictures = if cfg!(target_os = "ios") {
+        // the app's container: `Documents` is the one folder the Files app shows
+        home.join("Documents")
+    } else if cfg!(windows) {
         known_pictures().unwrap_or_else(|| home.join("Pictures"))
     } else if cfg!(target_os = "macos") {
         home.join("Pictures")
