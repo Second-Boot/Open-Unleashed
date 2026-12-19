@@ -84,6 +84,18 @@ pub(super) struct SpotUniform {
     /// ISS32-ENH-OVERLAP: x the shape (1 the oval, 2 the wide round cone of `params.y` / `.z`), y the strength, z the foreground
     /// taper's floor at the lamp, w the distance (m) where it is whole
     shape: [f32; 4],
+    /// xyz each lamp's frame ([`frame`]): its level axis sideways, its axis up
+    side: [[f32; 4]; crate::MAX_SPOTS],
+    up: [[f32; 4]; crate::MAX_SPOTS],
+}
+
+/// The frame of a lamp shining along `d` (unit): the level axis across it and the axis up, as `spot_shape` measures the oval. A lamp
+/// straight up or down has none: `up` = `d` then, a slope past the cut-off everywhere, so it lights nothing.
+fn frame(d: Vec3) -> (Vec3, Vec3) {
+    match Vec3::Y.cross(d).try_normalize() {
+        Some(side) => (side, d.cross(side)),
+        None => (Vec3::ZERO, d),
+    }
 }
 
 pub(super) struct SpotState {
@@ -165,6 +177,8 @@ impl Core {
             u.pos[i] = [l.pos.x, l.pos.y, l.pos.z, l.intensity];
             let d = l.dir.normalize_or_zero();
             u.dir[i] = [d.x, d.y, d.z, 0.0];
+            let (side, up) = frame(d);
+            (u.side[i], u.up[i]) = (side.extend(0.0).to_array(), up.extend(0.0).to_array());
         }
         u.params = [(s.n as usize).min(crate::MAX_SPOTS) as f32, CONE_OUTER_DEG.to_radians().cos(), CONE_INNER_DEG.to_radians().cos(), RANGE];
         // ISS32-ENH-OVERLAP: the oval (variant A); TEST GLUE `NFS_E15_SHAPE=wide` the wide round cone (variant B), `NFS_E15_GAIN` a strength
@@ -276,6 +290,19 @@ mod tests {
         };
         let (main, haze) = (block(include_str!("../shader.wgsl")), block(include_str!("../haze.wgsl")));
         assert!(main.contains("fn spot_shape("));
+        // the arctangent's polynomial, over the slopes it is used for
+        let k = main.split("const SPOT_ATAN: vec3<f32> = vec3<f32>(").nth(1).and_then(|r| r.split(')').next()).expect("SPOT_ATAN");
+        let k: Vec<f32> = k.split(',').map(|v| v.trim().parse().unwrap()).collect();
+        for i in 0..=1000 {
+            let t = -0.6255 + (0.04895 + 0.6255) * i as f32 / 1000.0;
+            let t2 = t * t;
+            let a = t + t * t2 * (k[0] + t2 * (k[1] + t2 * k[2]));
+            assert!((a - t.atan()).abs() < 1e-4, "{t}: {a} {}", t.atan());
+        }
+        // a lamp's frame is the one the shader worked out per pixel: level across, up, both across the axis
+        let d = Vec3::new(0.3, -0.05, 0.9).normalize();
+        let (side, up) = frame(d);
+        assert!(side.y == 0.0 && side.dot(d).abs() < 1e-6 && up.dot(d).abs() < 1e-6 && up.y > 0.9 && (up.length() - 1.0).abs() < 1e-6);
         assert_eq!(main, haze);
     }
 }

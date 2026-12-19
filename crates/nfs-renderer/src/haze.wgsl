@@ -16,6 +16,9 @@ struct Spots {
     mat: mat4x4<f32>,
     origin: vec4<f32>,
     shape: vec4<f32>,
+    // PERF-034: each lamp's frame, worked out once a frame (`gpu/spot.rs` `frame`): xyz its level axis sideways, its axis up
+    side: array<vec4<f32>, MAX_SPOTS_N>,
+    up: array<vec4<f32>, MAX_SPOTS_N>,
 };
 @group(0) @binding(2) var<uniform> u: U;
 @group(0) @binding(3) var rays: texture_2d<f32>;
@@ -44,23 +47,32 @@ const SPOT_CUT_LO: f32 = -0.0175;
 const SPOT_CUT_HI: f32 = -0.0035;
 const SPOT_LOW_OUT: f32 = -0.6109;
 const SPOT_LOW_IN: f32 = -0.4363;
+// the slopes (over the lamp's axis) the oval never reaches, a little wide: tan(SPOT_PITCH + SPOT_CUT_HI), tan(SPOT_PITCH + SPOT_LOW_OUT),
+// SPOT_H_OUT * SPOT_FAN
+const SPOT_RISE_MAX: f32 = 0.04895;
+const SPOT_RISE_MIN: f32 = -0.6255;
+const SPOT_OFF_MAX: f32 = 2.938;
+const SPOT_ATAN: vec3<f32> = vec3<f32>(-0.3324, 0.1872, -0.083);
 fn spot_shape(i: i32, v: vec3<f32>) -> f32 {
     let f = spots.dir[i].xyz;
     if spots.shape.x > 1.5 {
         return smoothstep(spots.params.y, spots.params.z, dot(v, f) / max(length(v), 1e-4));
     }
     let along = dot(v, f);
-    let side = cross(vec3<f32>(0.0, 1.0, 0.0), f);
-    let sl = length(side);
-    if along <= 0.0 || sl < 1e-4 {
+    let rise = dot(v, spots.up[i].xyz);
+    let off = abs(dot(v, spots.side[i].xyz));
+    // PERF: behind the lamp and outside the beam's bounding slopes the smoothsteps below are 0 anyway (most of the view)
+    if along <= 0.0 || rise > along * SPOT_RISE_MAX || rise < along * SPOT_RISE_MIN || off > along * SPOT_OFF_MAX {
         return 0.0;
     }
-    let r = side / sl;
-    let up = cross(f, r);
-    let el = atan2(dot(v, up), along) - SPOT_PITCH;
+    let inv = 1.0 / along;
+    // atan(t) over the slopes left, as a polynomial (within 0.0001 rad; PERF: `atan2` was the dearest part of the beam)
+    let t = rise * inv;
+    let t2 = t * t;
+    let el = t + t * t2 * (SPOT_ATAN.x + t2 * (SPOT_ATAN.y + t2 * SPOT_ATAN.z)) - SPOT_PITCH;
     // the foreground spreads wider (a low beam's near fan): the width grows below SPOT_FAN_FROM to SPOT_FAN x at SPOT_FAN_TO
     let fan = 1.0 + (SPOT_FAN - 1.0) * smoothstep(SPOT_FAN_FROM, SPOT_FAN_TO, -el);
-    let th = abs(dot(v, r)) / along / fan;
+    let th = off * inv / fan;
     let across = smoothstep(SPOT_H_OUT, SPOT_H_EDGE, th) * mix(SPOT_SIDE, 1.0, smoothstep(SPOT_H_MID_OUT, SPOT_H_MID, th));
     return across * smoothstep(SPOT_CUT_HI, SPOT_CUT_LO, el) * smoothstep(SPOT_LOW_OUT, SPOT_LOW_IN, el);
 }
