@@ -30,23 +30,37 @@ On Linux the runtime needs (Debian / Ubuntu package names) `libasound2` or `liba
 (gamepads), `libvulkan1` and a Vulkan driver (`mesa-vulkan-drivers` or your vendor's); without Vulkan the game
 falls back to OpenGL 3.3 through EGL (`libegl1` and `libgl1-mesa-dri` or your vendor's driver).
 
-If the `game` folder is empty, the game opens its **setup screen** instead: choose a ZIP, an ISO image or the game's folder
-(or drop one on the window), or receive the data from another computer over the network (as below). On Linux the file dialog
-comes from the desktop (xdg-desktop-portal, or zenity); without either, drop the folder on the window. The data is copied into `game`.
+### The setup screen
+
+Instead of step 2 you can start the game with an empty `game` folder: when it finds no data it opens its **setup screen**. Choose a
+ZIP, an ISO image or the game's folder (or drop one on the window), or receive the data from another computer
+[over the network](#over-the-network). On Linux the file dialog comes from the desktop (xdg-desktop-portal, or zenity); without either,
+drop the folder on the window. The data is copied into the folder the screen names: `game` beside the program on Windows and Linux, `game`
+in the [saves folder](#saves-settings-and-the-log) on macOS.
 
 ## Phones, tablets and TV boxes
 
 The data is the same `GameData` and `FEData` from your PC copy; the device installs it once into the app's own storage,
 and an update of the app keeps it. On the first start the app shows its setup screen:
 
-- **Pick a file or a folder** on the device: a ZIP of the game folder, the game's ISO image or an unpacked game folder
-  (copied there by cable, from a cloud drive, a USB stick...). TV boxes usually have no file picker: use the network.
-- **Receive over the network:** press «Receive over the network» on the device; it shows a 4-digit code. On a computer on the same
-  network, unpack the desktop archive, put the game data into its `game` folder (as in the steps above) and run
-  `send_to_device` (`.command` on macOS, `.bat` on Windows, `.sh` on Linux). Pick the device in the list (or type the
-  address the device shows) and type the code. About half a gigabyte; an interrupted transfer continues where it stopped.
-  Wi-Fi, a cable or a VPN all work, and the receiver can be another computer; over a VPN the device is usually not in the
-  list, so type its address.
+- **From a file on the device:** press «Choose file (ZIP or ISO)» or «Choose game folder» and pick a ZIP of the game folder, the game's
+  ISO image or an unpacked game folder (copied there by cable, from a cloud drive, a USB stick...). TV boxes usually have no file
+  picker: use the network.
+- **[Over the network](#over-the-network)** from a computer.
+
+The data takes about half a gigabyte.
+
+### Over the network
+
+1. On the computer, unpack the OpenUnleashed archive for its system (0.4.0 or newer) and put the game data into its `game` folder, as in
+   the steps above.
+2. On the device, press «Receive over the network». It shows a 4-digit code and its address.
+3. On the computer, run `send_to_device` from the archive (`.command` on macOS, `.bat` on Windows, `.sh` on Linux), pick the device in
+   the list and type the code.
+
+Both have to be on the same network: Wi-Fi, a cable or a VPN all work. If the device is not in the list (usual over a VPN), type the address
+it shows. An interrupted transfer continues where it stopped: send again. The receiver can also be another computer with the setup
+screen open. The transfer uses TCP port 9460 on the receiving device.
 
 ### Android
 
@@ -54,8 +68,12 @@ and an update of the app keeps it. On the first start the app shows its setup sc
    installing apps from that source (the browser or the file manager).
 2. Start **OpenUnleashed** and install the data as above.
 
-On a weak GPU (most phones and TV boxes) the race starts at half the screen's height with lower graphics settings;
-Options → graphics changes both (`размер экрана` / screen size and the detail rows).
+To update, open the new APK over the installed app: the data and the saves stay. Uninstalling the app deletes both.
+
+On a weak GPU (most phones and TV boxes) the race is drawn at half the screen's height with lower graphics settings, so that it stays
+playable. Options → graphics changes both: the «screen size» row and the detail rows.
+
+**TV boxes:** the remote works the setup screen and the menus; to drive you need a gamepad (Bluetooth or USB).
 
 ### iPhone and iPad
 
@@ -72,6 +90,14 @@ lasts a year.
 
 Then start **OpenUnleashed** and install the data as above (iOS asks once to allow the local network: allow it for the
 network transfer and for network races).
+
+To update, install the new `.ipa` the same way with the same Apple ID, without deleting the app: the data and the saves stay.
+
+### Playing
+
+The touch screen is a pad in a race and the mouse in the menus; a gamepad works too. The buttons are described in
+[controls](controls.md#touch-screen). The graphics start as the original's; Options → graphics → enhancements turns the
+[enhancements](enhanced.md) on, but most phones and TV boxes are too weak for them.
 
 ## Network games
 

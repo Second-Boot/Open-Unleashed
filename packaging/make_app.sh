@@ -54,6 +54,10 @@ if [ "$UNIVERSAL" = 1 ]; then
 else
   cp target/release/open-unleashed "$APP/Contents/MacOS/$APP_ID"
 fi
+# the debug map (the linker's paths of the sources and objects, which --remap-path-prefix does not reach) out; the symbols stay
+# for the backtraces in the log
+strip -S "$APP/Contents/MacOS/$APP_ID"
+no_home_inside "$APP/Contents/MacOS/$APP_ID" || exit 1
 # the Finder / Dock icon (packaging/brand/render_icons.py)
 cp packaging/brand/icon.icns "$APP/Contents/Resources/AppIcon.icns"
 if [ "$WITH_DATA" = 1 ]; then

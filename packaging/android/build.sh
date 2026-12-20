@@ -97,6 +97,8 @@ for abi in $ABIS; do
 done
 
 echo "== native library"
+# PLATFORM GLUE as in make_app.sh: no home directory in the library
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$HOME=/build"
 # (cargo-ndk passes the NDK's linker; the example is the crate root as a cdylib, `crates/open-unleashed/Cargo.toml`; sdl3-sys puts
 # the libSDL3.so it built beside it)
 set +e
@@ -114,6 +116,7 @@ for abi in $ABIS; do
   # debug info out; the symbol table stays for the backtraces in the log
   "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-strip" --strip-debug -o "$OUT/apk/lib/$abi/lib$LIB.so" "$SO"
   "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-strip" --strip-debug -o "$OUT/apk/lib/$abi/libSDL3.so" "$REL/libSDL3.so"
+  no_home_inside "$OUT/apk/lib/$abi/lib$LIB.so" "$OUT/apk/lib/$abi/libSDL3.so" || exit 1
 done
 
 echo "== activity (javac + d8: SDL's classes and ours)"

@@ -43,6 +43,11 @@ protocol are unchanged. Details: [docs/en/enhanced.md](docs/en/enhanced.md).
 2. Copy the `GameData` and `FEData` folders of your installed game into the `game` folder of the archive.
 3. Start `OpenUnleashed` (on macOS, `OpenUnleashed.app`).
 
+**Phone, tablet or TV box:** install the `.apk` (Android) or the `.ipa` (iPhone / iPad, with your own Apple ID), start the app and
+install the data of your copy on its setup screen: from a ZIP, an ISO image or a folder on the device, or over the network from a
+computer. Step by step: [phones, tablets and TV boxes](docs/en/install.md#phones-tablets-and-tv-boxes); the on-screen buttons:
+[touch screen](docs/en/controls.md#touch-screen).
+
 Details and troubleshooting: [installation](docs/en/install.md).
 
 ## Licence

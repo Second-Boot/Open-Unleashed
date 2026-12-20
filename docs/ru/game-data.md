@@ -23,6 +23,11 @@
 1. папка из переменной окружения `NFS5_GAME_PATH`;
 2. `game/` рядом с программой (в архивах релизов есть пустая);
 3. на macOS: `game/` рядом с `OpenUnleashed.app`, затем внутри приложения (`Contents/Resources/game`);
-4. `~/Games/NFS-Porsche-Unleashed/game_info/data`, затем `~/Games/NFS-Porsche-Unleashed`.
+4. `game/` в [папке сохранений](install.md#сохранения-настройки-и-журнал): туда данные кладёт экран установки на macOS, а в
+   других системах — если в папку рядом с программой нельзя записать;
+5. `~/Games/NFS-Porsche-Unleashed/game_info/data`, затем `~/Games/NFS-Porsche-Unleashed`.
+
+Если данных нет нигде, игра откроет [экран установки](install.md#экран-установки), который установит их из ZIP, образа ISO,
+папки или по сети. На Android и iPhone / iPad данные ставятся именно так и хранятся внутри приложения.
 
 Частая ошибка — лишняя вложенность: `game/data/GameData` вместо `game/GameData`.

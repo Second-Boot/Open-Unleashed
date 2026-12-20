@@ -75,6 +75,9 @@ fi
 rm -rf "$APP"; mkdir -p "$APP"
 # (UIKit's main is SDL's, with its UIScene lifecycle: iOS 27 traps at start for an app linked against its SDK without one)
 cp target/aarch64-apple-ios/release/open-unleashed "$APP/$APP_ID"
+# the debug map out, as in make_app.sh
+strip -S "$APP/$APP_ID"
+no_home_inside "$APP/$APP_ID" || exit 1
 [ "$IPA" = 1 ] || cp "$PROFILE" "$APP/embedded.mobileprovision"
 for n in 120 180; do sips -s format png -z $n $n packaging/brand/icon-ios-1024.png --out "$APP/AppIcon$n.png" >/dev/null; done
 if [ "$DATA" = 1 ]; then
