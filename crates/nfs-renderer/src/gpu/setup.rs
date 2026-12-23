@@ -193,7 +193,7 @@ impl Core {
                     l.max_storage_textures_per_shader_stage = have.max_storage_textures_per_shader_stage.min(8);
                     l.max_compute_workgroup_storage_size = have.max_compute_workgroup_storage_size.min(32768);
                 }
-                l
+                l.or_worse_values_from(&have)
             },
             ..Default::default()
         }))
