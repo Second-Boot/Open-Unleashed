@@ -114,6 +114,16 @@ impl App {
         }
         let mut wanted: Vec<(usize, String, i16, Vec<[i16; 3]>, Paint, Option<i8>)> = Vec::new();
         for w in &widgets {
+            // An empty used-car lot has no car for the box either: the widget's model query 0x4BFFD0 clears `[+0x1AC]`
+            // (0x4BFFF9) and slot 25 (0x4C0A90) queues nothing. On the running original (2026-12-15) the box is empty.
+            let base = w.accessor.as_deref().map(|a| a.split('(').next().unwrap_or(a).trim());
+            if base == Some("UsedCar.Car") && self.used_car().is_none() {
+                // nor the picture of the last car that stood in it, once the lot is bought out
+                if let Some(l) = self.fe.layout_preview.as_mut() {
+                    l.set_car_view(w.index, None);
+                }
+                continue;
+            }
             let model = self
                 .logo_car(w.accessor.as_deref(), w.othersource.as_deref())
                 .map(|c| (c.model.clone(), c.variant, self.fe_car_swaps(w.accessor.as_deref(), c), self.fe_car_paint(w.accessor.as_deref(), c), self.fe_car_decal(w.accessor.as_deref())))
@@ -1522,7 +1532,8 @@ fn fe_blob_shadow(blob: (nfs_renderer::MeshId, nfs_renderer::MaterialId), place:
 const BOX_VIEW_HALF_ANGLE: f32 = 45.0;
 
 /// The size a boxed car's view is rendered at: the 4:3 part of a `w × h` window, as tall as the
-/// window (or as wide, on a window narrower than 4:3).
+/// window (or as wide, on a window narrower than 4:3). 4:3 is the port's choice, not a value read from
+/// the exe: the original's screens are 4:3, and the widgets' boxes are laid out for that.
 fn box_view_size(w: u32, h: u32) -> (u32, u32) {
     if w * 3 >= h * 4 {
         (((h as f32) * 4.0 / 3.0).round() as u32, h)
@@ -1547,10 +1558,11 @@ mod box_view_tests {
 /// The turn `FECar3DControl`'s tick gives a boxed car (`positiontype` 1…3, 0x4C086C…0x4C08BD):
 /// the clock over twenty seconds' worth of its rate as the yaw (0x4D1600 → 0x532600, about y),
 /// the other way round for type 2 (0x4C0896 `fchs`), then a fixed −0.02 turn about x on top
-/// (0x4D1620 → 0x5325A0). The car's own rotation, not the room's spin.
+/// (0x4D1620 → 0x5325A0). The car's own rotation, not the room's spin. The sense is the running original's
+/// (car compare, 2026-12-15): the left car goes front → nose left → rear, clockwise from above, the right one mirrored.
 fn boxed_car_rotation(ms: u64, position_type: i64) -> Quat {
     let turns = (ms % 20_000) as f32 / 20_000.0;
-    let yaw = if position_type == 2 { turns } else { -turns };
+    let yaw = if position_type == 2 { -turns } else { turns };
     Quat::from_rotation_x(-0.02 * std::f32::consts::TAU) * Quat::from_rotation_y(yaw * std::f32::consts::TAU)
 }
 
@@ -1591,5 +1603,8 @@ mod boxed_car_rotation_tests {
         let a = boxed_car_rotation(5_000, 3) * Vec3::Z;
         let b = boxed_car_rotation(5_000, 2) * Vec3::Z;
         assert!((a.x + b.x).abs() < 1e-5 && a.x.abs() > 0.9, "{a} {b}");
+        // the left car of the compare screen: nose to the viewer (−z), then to the left (−x)
+        let nose = |ms| boxed_car_rotation(ms, 1) * Vec3::Z;
+        assert!(nose(10_000).z < -0.9 && nose(15_000).x < -0.9, "{} {}", nose(10_000), nose(15_000));
     }
 }
