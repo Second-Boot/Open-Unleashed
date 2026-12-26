@@ -18,6 +18,7 @@ other.
 - The **0** key switches everything between your settings and the original, live — handy for comparing. The panel's
   first row, **graphics** (enhanced / as in the original), shows which one is on and switches it too. The choice is
   remembered for the next start, and your settings are kept for the way back.
+- On a phone or a tablet there is no **0** key: use the panel's **graphics** row.
 - From the command line: `NFS_ENH=off` starts as the original, `NFS_ENH=all` with everything on.
 
 The settings are kept in `enhancements.json` in the saves folder.

@@ -36,7 +36,10 @@ impl App {
             && let Some(r) = self.renderer.as_mut()
         {
             let (w, h, levels) = crate::app::pad::glyphs::atlas();
+            // ISS36-VRAM-LEAK: made once for the whole run, not a race's (`gpu_owned.rs`)
+            r.capture_barrier();
             self.draws.pad_atlas = Some(r.upload_texture_mips(w, h, &levels));
+            r.capture_end();
         }
         self.pad_icons = self.draws.pad_atlas.map(|tex| PadIcons { tex, kind });
         if let Some(h) = &self.hud {

@@ -314,22 +314,11 @@ impl App {
 
     /// The held scrollbar, combo and car-setting arrows, each on its 150 ms repeat.
     fn fe_held_repeats(&mut self, dt_ms: u32) {
-        // A held scrollbar arrow repeats. 0x4D0A97: the press starts `0x529220(this, 0x96, 1)` —
-        // a **150 ms** repeating timer, the same one `NFS5.CARSETTINGBUTTON` uses (§4.40) — and
-        // slot 10 (0x4D0B40) steps the position each time it fires.
-        if let Some((index, delta, ref mut acc)) = self.fe.list_repeat {
-            *acc += dt_ms;
-            let steps = *acc / SCROLL_REPEAT_MS;
-            *acc %= SCROLL_REPEAT_MS;
-            if steps > 0 && let Some(l) = self.fe.layout_preview.as_mut() {
-                l.scroll_list(index, delta * steps as i32);
-            }
-        }
-        // and so does a held open combo's **own** scrollbar arrow — `FeListScrollBar` slot 19
+        // A held `FeListScrollBar` arrow (an open combo's or a list box's) repeats — `FeListScrollBar` slot 19
         // fires again each time `0x4DB1D0`'s `[+0xEC] == [+0xF0]` (the same 150 ms timer), off
         // the direction the press already latched (`[+0xDC]`); the release (0x4DB180) is
         // `combo_arrow_repeat = None` below, at the button-up handler that already clears
-        // `list_repeat`/`combo_drag`. `combo_scroll_press` itself is the one-step body (§4.101),
+        // `combo_drag`. `combo_scroll_press` itself is the one-step body (§4.101),
         // reused here exactly as the press already calls it once immediately.
         if let Some((index, region, ref mut acc)) = self.fe.combo_arrow_repeat {
             let (steps, new_acc) = nfs_game::layout::repeat_steps(*acc, dt_ms, SCROLL_REPEAT_MS);

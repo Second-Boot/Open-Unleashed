@@ -52,6 +52,32 @@ is up (never while driving): d-pad / left stick picks, A answers, B goes back.
 | "overwrite?" question | d-pad picks, A answers, B is "no" |
 | replay playback | A play / pause, d-pad right / left speed up / down, d-pad up the result pages again, d-pad down restart (a network replay: previous car), X save the replay, B quit, Y camera |
 
+## Touch screen
+
+On a phone or a tablet the touch screen is a pad in a race and the mouse everywhere else: in the menus a tap is a click and a drag drags.
+The keyboard opens by itself when a name has to be typed.
+
+In a race:
+
+| Where | What it does |
+|---|---|
+| left half of the screen | steering: put the thumb down anywhere (below the top buttons) and slide it left or right |
+| GAS, BRAKE | the pedals, at the bottom right; the thumb can slide from one to the other. BRAKE is also reverse |
+| HAND | handbrake |
+| UP, DOWN | gears; shown only with a manual gearbox |
+| PAUSE | the pause menu, at the top left |
+| VIEW | next camera, at the top right |
+| RESET | put the car back on the track |
+
+There are no buttons for the headlights, the turn signals, the horn and looking back: use a gamepad for those. On Android the system's back
+(the button or the gesture) is also the pause in a race and the way back in the menus. Leaving the app pauses the race, except a network race.
+
+In photo mode (from the pause menu) the left half of the screen moves the camera and the right half turns it; PHOTO takes a picture,
+UP / DOWN raise and lower the camera, ZOOM + / - zoom, HUD switches the race display and EXIT leaves.
+
+A gamepad connected by Bluetooth or USB takes over: the on-screen buttons disappear and come back when it is disconnected. Its layout is the one
+above. On a TV box the remote works the menus, and a race needs a gamepad.
+
 ## Driving
 
 | Key | Action |
@@ -114,7 +140,7 @@ in the pause menu or a replay. The race or the replay stands still while it is u
 | Tab, R | | the hint, reset the camera |
 | K, Esc, P, Backspace | B | leave |
 
-Pictures are saved as PNG to `PorscheUnleashed` in the user's Pictures folder: `~/Pictures` on macOS, the Pictures folder Explorer shows on Windows (also when it was moved or OneDrive keeps it), `XDG_PICTURES_DIR` (else `~/Pictures`) on Linux. `NFS_PHOTO_DIR` names another folder.
+Pictures are saved as PNG to `PorscheUnleashed` in the user's Pictures folder: `~/Pictures` on macOS, the Pictures folder Explorer shows on Windows (also when it was moved or OneDrive keeps it), `XDG_PICTURES_DIR` (else `~/Pictures`) on Linux. On Android they go to `Android/data/com.fussraider.openunleashed/files/photos`, on iPhone / iPad to the app's folder in the Files app. `NFS_PHOTO_DIR` names another folder.
 
 ## Window and full screen
 
@@ -132,6 +158,9 @@ largest one that fits inside it is taken (else the smallest).
 
 Arrows move between rows and change values, **Enter** confirms, **Esc** goes back. The mouse works as in the
 original.
+
+The Quick Race track screen has a **police** row that is not in the original's menus: it starts the original's
+police race (four police cars), which the original opens only with a cheat code. It is off at each start of the game.
 
 ### Race panel
 

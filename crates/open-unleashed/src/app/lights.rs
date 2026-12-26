@@ -135,6 +135,11 @@ impl App {
                 * Mat4::from_translation(Vec3::new(0.0, HEADLIGHT_DROP, 0.0))
                 * Mat4::from_rotation_translation(car_rot, car_pos).inverse()
         });
+        // the decal's per-piece gate (0x453CCB) is worked out with the track's lists, from this frame
+        let decal = self.scene.headlight.filter(|_| self.scene.headlight_decal);
+        if let Some(w) = self.world.as_mut() {
+            w.set_decal_frame(decal);
+        }
     }
 
     /// ENHANCEMENT E13: the sun's screen point for the light shafts — the same projection the sky pass

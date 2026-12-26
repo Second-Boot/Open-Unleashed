@@ -2,7 +2,7 @@
 //!
 //! An MPEG-1-style DCT codec: the MPEG-1 default intra quantiser matrix, the MPEG-1 zig-zag scan
 //! (transposed), MPEG-1's DCT coefficient codes (ISO/IEC 11172-2 Table B.14) with EA's own escape,
-//! and an AAN inverse transform. The decoder is read from `nfs5.exe`; nothing is invented.
+//! and an AAN inverse transform. The decoder was reverse engineered from `nfs5.exe`; nothing is invented.
 //!
 //! Its tables are all the standard's: [`MadTables::standard`] builds them from the standard's own
 //! definitions, so no movie needs the executable. [`MadTables::from_exe`] reads the original's

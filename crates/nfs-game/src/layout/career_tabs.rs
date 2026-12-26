@@ -68,6 +68,11 @@ impl LayoutScreen {
     /// The bottom bar's slot 21, **0x4D7FD0**: after the layout's own load (0x4E0840) the career
     /// tab pack and the two fonts (0x4D7FEA…0x4D80BA).
     pub fn load_career_tabs(&mut self, r: &mut Renderer, paths: &GamePaths) {
+        // ISS36-VRAM-LEAK: what it makes is the screen's own (given back when the screen is dropped)
+        self.own(r, |s, r| s.load_career_tabs_owned(r, paths))
+    }
+
+    fn load_career_tabs_owned(&mut self, r: &mut Renderer, paths: &GamePaths) {
         let dir = paths.fe_data().join("Art");
         let images = GamePaths::find_file(&dir, PACK)
             .and_then(|p| std::fs::read(&p).ok().map(|d| (p, d)))

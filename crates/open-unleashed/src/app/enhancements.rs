@@ -189,12 +189,15 @@ impl App {
     /// current setting is left alone, so this is cheap when E53 did not change.
     pub(crate) fn enh_refresh_fonts(&mut self) {
         let Some(r) = self.renderer.as_mut() else { return };
+        // ISS36-VRAM-LEAK: the front end's screens outlive a race: their fonts are not the race's (`gpu_owned.rs`)
+        r.capture_barrier();
         for l in [self.fe.layout_preview.as_mut(), self.fe.layout_bottom.as_mut()].into_iter().flatten() {
             l.refresh_fonts(r);
         }
         for (_, l) in self.fe.layout_under.iter_mut() {
             l.refresh_fonts(r);
         }
+        r.capture_end();
         if let Some(h) = self.hud.as_mut() {
             h.refresh_fonts(r);
         }
@@ -223,15 +226,17 @@ impl App {
         if let Some(s) = self.sky.as_mut() {
             s.sync_hd(&mut r, &self.track);
         }
-        let mut models: Vec<&mut nfs_game::world::CarModel> = Vec::new();
-        models.extend(self.car_model.as_mut());
-        models.extend(self.road.opponent_models.iter_mut());
-        models.extend(self.road.traffic_models.iter_mut());
-        models.extend(self.road.police_models.iter_mut());
-        models.extend(self.fe.cars.iter_mut().map(|c| &mut c.4));
-        models.extend(self.fe.dealer_prev.as_mut());
+        // ISS36-VRAM-LEAK: `true` = a model of the front end's, which outlives a race: its twins are synced under a barrier, so they
+        // are its own and not the race's (`gpu_owned.rs`)
+        let mut models: Vec<(&mut nfs_game::world::CarModel, bool)> = Vec::new();
+        models.extend(self.car_model.as_mut().map(|m| (m, false)));
+        models.extend(self.road.opponent_models.iter_mut().map(|m| (m, false)));
+        models.extend(self.road.traffic_models.iter_mut().map(|m| (m, false)));
+        models.extend(self.road.police_models.iter_mut().map(|m| (m, false)));
+        models.extend(self.fe.cars.iter_mut().map(|c| (&mut c.4, true)));
+        models.extend(self.fe.dealer_prev.as_mut().map(|m| (m, true)));
         let mut pending = false;
-        for m in models {
+        for (m, fe) in models {
             if !m.live_pending(&r) {
                 continue;
             }
@@ -239,7 +244,13 @@ impl App {
                 pending = true;
                 break;
             }
+            if fe {
+                r.capture_barrier();
+            }
             m.sync_live(&mut r, &self.paths, &mut self.enh_live_cache);
+            if fe {
+                r.capture_end();
+            }
         }
         if !pending {
             self.enh_live_dirty = false;

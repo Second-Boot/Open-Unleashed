@@ -1,4 +1,4 @@
-// (Components no code reads, written by `gpu/fill.rs`: `sun_dir.w`, `ambient.y`, `cam_pos.w`, `headlight_on.w`, `beacon_on.yzw`,
+// (Components no code reads, written by `gpu/fill.rs`: `sun_dir.w`, `ambient.y`, `cam_pos.w`, `beacon_on.yzw`,
 // `soft.w`; `Object::refl.y`; `Csm::misc.zw`, `moon.w`. They stay while the Rust layouts have them.)
 struct Globals {
     view_proj: mat4x4<f32>,
@@ -9,7 +9,8 @@ struct Globals {
     ambient: vec4<f32>,
     cam_pos: vec4<f32>,
     headlight: mat4x4<f32>,
-    // x 1 while the projector lights, y 1 while the HEAD decal does, z ENHANCEMENT E24: 1 - the projector's gain
+    // x 1 while the projector lights, y 1 while the HEAD decal does, z ENHANCEMENT E24: 1 - the projector's gain, w ENHANCEMENT E15
+    // (ISS32-ENH-OVERLAP): the share of the projector and the decal on the track the camera car's own spots take over
     headlight_on: vec4<f32>,
     beacon: mat4x4<f32>,
     // x 1 while the police beacon lights
@@ -125,6 +126,12 @@ struct Spots {
     mat: mat4x4<f32>,
     // xyz the shadow's origin, w one texel in map coordinates
     origin: vec4<f32>,
+    // ISS32-ENH-OVERLAP: x the shape (1 the oval, 2 the wide round cone), y the strength, z the foreground taper's floor at the lamp,
+    // w the distance (m) where it is whole
+    shape: vec4<f32>,
+    // PERF-034: each lamp's frame, worked out once a frame (`gpu/spot.rs` `frame`): xyz its level axis sideways, its axis up
+    side: array<vec4<f32>, MAX_SPOTS>,
+    up: array<vec4<f32>, MAX_SPOTS>,
 };
 @group(0) @binding(B_SPOT_MAP) var t_spot: texture_depth_2d;
 @group(0) @binding(B_SPOTS) var<uniform> spots: Spots;
@@ -301,13 +308,25 @@ fn headlight_w(world: vec3<f32>) -> f32 {
     return max((night_byte(row * NIGHT_ROW_LEN + col + NIGHT_COL_ORIGIN) - y) * HEAD_W_SCALE, 0.0);
 }
 
+// How much of the original's projector and `HEAD` decal counts on this item, 0..1 (1 = the original's, whole): ENHANCEMENT E24's
+// tunnel ramp (`headlight_on.z` = 1 - its gain), and on a track item (E15's receiver role 2) less the share ENHANCEMENT E15's own
+// spots take over (`headlight_on.w`, ISS32-ENH-OVERLAP; the cars keep the original's light: E15's cut-off beam does not reach
+// their bodies)
+fn head_gain() -> f32 {
+    var g = 1.0 - globals.headlight_on.z;
+    if object.soft.z > RECV_CAR + 0.5 {
+        g = g * (1.0 - globals.headlight_on.w);
+    }
+    return g;
+}
+
 fn headlit(world: vec3<f32>, c: vec4<f32>) -> vec4<f32> {
     let w = headlight_w(world);
     if w <= 0.0 {
         return vec4<f32>(c.rgb, 1.0);
     }
-    // ENHANCEMENT E24: `headlight_on.z` = 1 - the projector's gain (0 = the original's, whole)
-    let add = round(HEAD_GAIN * w * (1.0 - globals.headlight_on.z));
+    // ENHANCEMENT E24 / E15: `head_gain` (1 = the original's, whole)
+    let add = round(HEAD_GAIN * w * head_gain());
     return vec4<f32>(min(round(c.rgb * BYTE) + vec3<f32>(add), vec3<f32>(BYTE)) / BYTE, 1.0);
 }
 
@@ -321,9 +340,10 @@ fn headlit(world: vec3<f32>, c: vec4<f32>) -> vec4<f32> {
 // handed to the pass at 0x453D4D.
 //
 // The layer refuses to run unless `byte[0x61C16C]` says the vertex-light layer lit something
-// (0x453CCB), so a piece entirely outside the beam takes no decal at all; here the gate is the
-// same 0x452910 weight but **per vertex**, not per piece, which is the one place the footprint
-// can differ from the original's.
+// (0x453CCB), so a piece entirely outside the beam takes no decal at all, and a piece with one lit
+// vertex takes it all over. The gate is worked out per item on the CPU from the piece's own vertices
+// (`World::gate_decals`) and comes in as a negative `shadow_on.y`; an item without kept vertices falls back
+// to the 0x452910 weight per vertex (the older APPROXIMATION).
 //
 // The pass's combine is read (`RE/notes/thrash.md` §6c): its `Rs` block, the `Opaque` method's
 // data block under the second pass's key 0x52730003, is `{0, 2, −1, 1, 0}` — blending on, and state 0x38 = −1, which 0x540550 turns
@@ -397,6 +417,22 @@ fn uvlight(uvw: vec3<f32>) -> vec3<f32> {
 // the maths below reads the same values as it did from the per-draw dynamic-offset uniform.
 @group(1) @binding(0) var<storage, read> objects: array<Object>;
 var<private> object: Object;
+// The fragment lies on a back face of a material whose specular / sky-map passes cull back faces: the `Rs` block of those passes,
+// `{1, 2, 0, 1, 0, −1}` (keys 0x52730004 / 0x52730006), sets cull 1 (the view's own) whatever the first pass culls, and the
+// projector pass after them keeps it (`RE/notes/lighting.md` §3.1) — so on a two-sided material seen from behind (a windscreen
+// from the cockpit) only the first pass draws. Set by `face` at the fragment entries.
+var<private> layer_back: bool = false;
+
+// `env_mix.y` carries ±8 for such a material (+ its front faces are the culled ones: a mirrored scene or item) plus 1 for an
+// item the projector lights (`gpu/fill.rs` `EnvSlot::pack`). PERF: every fragment of the track pays for this line, so it is one product and one
+// compare (the first form's integer bit tests cost the original look 7 % more shader on an Intel GPU)
+fn face(front: bool) {
+    layer_back = object.env_mix.y * select(-1.0, 1.0, front) > 4.0;
+}
+// the projector lights the item: `env_mix.y` is odd
+fn item_headlit() -> bool {
+    return fract(object.env_mix.y * 0.5) > 0.25;
+}
 // ENHANCEMENT ENH-TEMPORAL: the reprojection matrices (this frame's UN-jittered clip -> the previous frame's clip) of the
 // temporal pass: 0 the static world's, 1 the sky's (the camera's rotation alone), then one per item that moved of its own.
 // Only the `_t` fragment entry points read it; the temporal pipeline layout is the one that has the binding.
@@ -522,7 +558,7 @@ fn vs_main(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
     // env_mix.zw carries a per-object uv offset (the sky layers scroll with it)
     out.uv = in.uv + object.env_mix.zw;
     out.color = in.color;
-    if object.env_mix.y > 0.5 {
+    if item_headlit() {
         if globals.headlight_on.x > 0.5 {
             out.color = headlit(world.xyz, in.color);
         }
@@ -553,8 +589,10 @@ fn vs_main(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
     out.env_uv = vec2<f32>(vne.x * vr + 0.5, vne.y * vr + 0.5);
     out.head_w = 0.0;
     out.head_uvw = vec3<f32>(0.0, 0.0, 1.0);
-    if object.shadow_on.y > 0.5 && globals.headlight_on.x > 0.5 {
-        out.head_w = headlight_w(world.xyz);
+    if object.shadow_on.y != 0.0 && globals.headlight_on.x > 0.5 {
+        // the gate `[0x61C16C]` (0x453CCB): a piece with one lit vertex takes the decal all over
+        // (`shadow_on.y` < 0: such a piece)
+        out.head_w = select(headlight_w(world.xyz), 1.0, object.shadow_on.y < 0.0);
         out.head_uvw = uvlight_vertex(world.xyz);
     }
     return out;
@@ -1173,10 +1211,6 @@ fn fs_lamp_low(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
 }
 //@endif
 
-// ENHANCEMENT E15 (MONACO-TUNNEL): the headlight's foreground taper, `spot_light`. APPROXIMATION (by the stills: the patch over the
-// bonnet in monaco1's tunnel, `RE/notes/ENHANCEMENTS.md` E15 MONACO-TUNNEL)
-const SPOT_NEAR_FLOOR: f32 = 0.15;
-const SPOT_NEAR_END: f32 = 20.0;
 // ENHANCEMENT E15 (APPROXIMATION, enhancement content by eye): the least distance to a lamp (m), the falloff's `(d / 25)^2` (m), the
 // lamps' warm white; the light's gain on a receiver; the `n.l` floor of a track item and of a car (the track has no lighting model,
 // `gpu/spot.rs`); ENHANCEMENT E23: a car's share of the street lamps' light
@@ -1187,6 +1221,57 @@ const SPOT_GAIN: f32 = 1.25;
 const FLOOR_TRACK: f32 = 0.45;
 const FLOOR_CAR: f32 = 0.1;
 const LAMP_CAR_GAIN: f32 = 0.6;
+
+// ENHANCEMENT E15 (ISS32-ENH-OVERLAP, APPROXIMATION: enhancement content by eye, after a dipped headlamp's beam): the share of lamp
+// `i`'s light that reaches the point `v` (from the lamp) by direction. Shape 1 (variant A): an oval in the lamp's frame (across =
+// level, `cross(Y, dir)`; the car's roll is not followed): sideways full to SPOT_H_EDGE, nothing past SPOT_H_OUT (tangents), the
+// middle (SPOT_H_MID) brighter than the sides (SPOT_SIDE), the foreground wider (SPOT_FAN: below 5 deg under the level the width grows to
+// 3.5 x at 20 deg, the road beside the car's nose); up and down by the elevation over the car's level (`dir` is pitched
+// SPOT_PITCH down, `car_lights.rs` SPOT_PITCH_DEG): cut off between SPOT_CUT_LO and SPOT_CUT_HI just below the lamp's horizon (no
+// light up on walls, signs, the mirrors of the cars ahead), faded out under SPOT_LOW_IN .. SPOT_LOW_OUT. Shape 2 (variant B,
+// TEST GLUE `NFS_E15_SHAPE=wide`): the round cone of `params.y` / `.z`.
+const SPOT_PITCH: f32 = 0.0523599;
+const SPOT_H_OUT: f32 = 0.8391;
+const SPOT_H_EDGE: f32 = 0.6249;
+const SPOT_H_MID_OUT: f32 = 0.3249;
+const SPOT_H_MID: f32 = 0.1763;
+const SPOT_SIDE: f32 = 0.45;
+const SPOT_FAN: f32 = 3.5;
+const SPOT_FAN_FROM: f32 = 0.0873;
+const SPOT_FAN_TO: f32 = 0.3491;
+const SPOT_CUT_LO: f32 = -0.0175;
+const SPOT_CUT_HI: f32 = -0.0035;
+const SPOT_LOW_OUT: f32 = -0.6109;
+const SPOT_LOW_IN: f32 = -0.4363;
+// the slopes (over the lamp's axis) the oval never reaches, a little wide: tan(SPOT_PITCH + SPOT_CUT_HI), tan(SPOT_PITCH + SPOT_LOW_OUT),
+// SPOT_H_OUT * SPOT_FAN
+const SPOT_RISE_MAX: f32 = 0.04895;
+const SPOT_RISE_MIN: f32 = -0.6255;
+const SPOT_OFF_MAX: f32 = 2.938;
+const SPOT_ATAN: vec3<f32> = vec3<f32>(-0.3324, 0.1872, -0.083);
+fn spot_shape(i: i32, v: vec3<f32>) -> f32 {
+    let f = spots.dir[i].xyz;
+    if spots.shape.x > 1.5 {
+        return smoothstep(spots.params.y, spots.params.z, dot(v, f) / max(length(v), 1e-4));
+    }
+    let along = dot(v, f);
+    let rise = dot(v, spots.up[i].xyz);
+    let off = abs(dot(v, spots.side[i].xyz));
+    // PERF: behind the lamp and outside the beam's bounding slopes the smoothsteps below are 0 anyway (most of the view)
+    if along <= 0.0 || rise > along * SPOT_RISE_MAX || rise < along * SPOT_RISE_MIN || off > along * SPOT_OFF_MAX {
+        return 0.0;
+    }
+    let inv = 1.0 / along;
+    // atan(t) over the slopes left, as a polynomial (within 0.0001 rad; PERF: `atan2` was the dearest part of the beam)
+    let t = rise * inv;
+    let t2 = t * t;
+    let el = t + t * t2 * (SPOT_ATAN.x + t2 * (SPOT_ATAN.y + t2 * SPOT_ATAN.z)) - SPOT_PITCH;
+    // the foreground spreads wider (a low beam's near fan): the width grows below SPOT_FAN_FROM to SPOT_FAN x at SPOT_FAN_TO
+    let fan = 1.0 + (SPOT_FAN - 1.0) * smoothstep(SPOT_FAN_FROM, SPOT_FAN_TO, -el);
+    let th = off * inv / fan;
+    let across = smoothstep(SPOT_H_OUT, SPOT_H_EDGE, th) * mix(SPOT_SIDE, 1.0, smoothstep(SPOT_H_MID_OUT, SPOT_H_MID, th));
+    return across * smoothstep(SPOT_CUT_HI, SPOT_CUT_LO, el) * smoothstep(SPOT_LOW_OUT, SPOT_LOW_IN, el);
+}
 
 fn spot_light(world: vec3<f32>, n: vec3<f32>, floor_: f32) -> vec3<f32> {
     // PERF: the shadow lookup happens once, and only for a fragment one of the shadowed lamps reaches (below)
@@ -1201,12 +1286,12 @@ fn spot_light(world: vec3<f32>, n: vec3<f32>, floor_: f32) -> vec3<f32> {
         }
         //@endif
         let lv = spots.pos[i].xyz - world;
-        let dist = max(length(lv), SPOT_MIN_DIST);
-        let l = lv / dist;
-        let cone = smoothstep(spots.params.y, spots.params.z, dot(-l, spots.dir[i].xyz));
+        let cone = spot_shape(i, -lv);
         if cone <= 0.0 {
             continue;
         }
+        let dist = max(length(lv), SPOT_MIN_DIST);
+        let l = lv / dist;
         let r = clamp(1.0 - dist / spots.params.w, 0.0, 1.0);
         if r <= 0.0 {
             continue;
@@ -1214,9 +1299,17 @@ fn spot_light(world: vec3<f32>, n: vec3<f32>, floor_: f32) -> vec3<f32> {
         let d25 = dist / SPOT_FALL_DIST;
         // MONACO-TUNNEL: the foreground, seen just over the bonnet, takes a part of the light (a dipped beam puts its hot spot
         // near the cut-off far ahead and keeps the road under the car's nose dim; the plain falloff made the first metres the
-        // brightest, a clipped patch on the lane markings that hid the road): SPOT_NEAR_FLOOR at the lamp, whole from SPOT_NEAR_END
-        let fore = mix(SPOT_NEAR_FLOOR, 1.0, smoothstep(0.0, SPOT_NEAR_END, dist));
-        var s = spots.pos[i].w * cone * r * r / (1.0 + d25 * d25) * fore * mix(floor_, 1.0, clamp(dot(n, l), 0.0, 1.0));
+        // brightest, a clipped patch on the lane markings that hid the road): the floor at the lamp, whole from the end (`gpu/spot.rs` NEAR_FLOOR / NEAR_END)
+        // ISS32-ENH-OVERLAP: the shape's own taper (`shape.z` at the lamp, whole from `shape.w` m): the camera car's spots now stand for
+        // the original's pool, which is brightest near the car
+        let fore = mix(spots.shape.z, 1.0, smoothstep(0.0, spots.shape.w, dist));
+        // (the shape's strength on the track; a car takes the spots as before, 1: the strength makes up for the road's grazing
+        // `n.l` floor, a car's body faces the lamps)
+        var gain = spots.shape.y;
+        if floor_ < FLOOR_TRACK {
+            gain = 1.0;
+        }
+        var s = spots.pos[i].w * gain * cone * r * r / (1.0 + d25 * d25) * fore * mix(floor_, 1.0, clamp(dot(n, l), 0.0, 1.0));
         if f32(i) < spots.shadow.x {
             if vis < 0.0 {
                 vis = spot_visibility(world, n);
@@ -1290,8 +1383,9 @@ fn shade_tested(in: VsOut) -> vec4<f32> {
 }
 
 @fragment
-fn fs_opaque(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_opaque(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     object = objects[in.obj];
+    face(front);
     e9r_opaque();
     let c = shade_tested(in);
     return held(vec4<f32>(fogged(in, c).rgb, 1.0));
@@ -1302,8 +1396,9 @@ fn fs_opaque(in: VsOut) -> @location(0) vec4<f32> {
 // where the original has it, but the edge is a sharpened coverage ramp (one pixel wide, by the
 // alpha's screen-space slope) instead of a discard, so the cut-out edge is antialiased.
 @fragment
-fn fs_opaque_a2c(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_opaque_a2c(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     object = objects[in.obj];
+    face(front);
     e9r_cutout();
     // (FOREST-E9PERF: no early discard here: a `discard` in this entry, which has none, cost more than it saved — measured 0.3-0.4 ms
     // slower in the open and under the canopy alike; the GPU's early depth test is worth more than the cut-out texels' shading)
@@ -1322,16 +1417,18 @@ fn fs_opaque_a2c(in: VsOut) -> @location(0) vec4<f32> {
 // full coverage everywhere, `fs_opaque` would never discard: the same colour without either, so the GPU keeps its hidden-surface
 // removal (a coverage output or a `discard` turns it off for the draw, and every covered layer of the scene was shaded).
 @fragment
-fn fs_opaque_solid(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_opaque_solid(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     object = objects[in.obj];
+    face(front);
     e9r_opaque();
     let c = shade(in, false);
     return held(vec4<f32>(fogged(in, c).rgb, 1.0));
 }
 
 @fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     object = objects[in.obj];
+    face(front);
     e9r_cutout();
     let c = shade_tested(in);
     return held(soften(in, particle_fx(in, fogged(in, c))));
@@ -1404,8 +1501,9 @@ fn temporal_out(in: VsOut, col: vec4<f32>) -> FsOutT {
 }
 
 @fragment
-fn fs_opaque_t(in: VsOut) -> FsOutT {
+fn fs_opaque_t(in: VsOut, @builtin(front_facing) front: bool) -> FsOutT {
     object = objects[in.obj];
+    face(front);
     let c = shade_tested(in);
     var o: FsOutT;
     o.c = held(vec4<f32>(fogged(in, c).rgb, 1.0));
@@ -1418,16 +1516,18 @@ fn fs_opaque_t(in: VsOut) -> FsOutT {
 // `object.soft.w`: 0 = a blended item that is opaque-like (it writes depth: the pipeline replaces the vector and leaves
 // the masks alone), 1 = a translucent effect (reactive coverage), 2 = a sky layer (writes the vector, no mask)
 @fragment
-fn fs_main_t(in: VsOut) -> FsOutT {
+fn fs_main_t(in: VsOut, @builtin(front_facing) front: bool) -> FsOutT {
     object = objects[in.obj];
+    face(front);
     let c = shade_tested(in);
     return temporal_out(in, held(soften(in, particle_fx(in, fogged(in, c)))));
 }
 
 // ENHANCEMENT ENH-TEMPORAL: `fs_layers` on the temporal set (the blended pair 0 draws only; the layers' coverage is `col.a`)
 @fragment
-fn fs_layers_t(in: VsOut) -> FsOutT {
+fn fs_layers_t(in: VsOut, @builtin(front_facing) front: bool) -> FsOutT {
     object = objects[in.obj];
+    face(front);
     return temporal_out(in, held(layers_color(in)));
 }
 
@@ -1935,6 +2035,12 @@ const RAIN_SKID_SHEEN: f32 = 0.3;
 // `GREATER 10` drops that overlay.
 fn layers_color(in: VsOut) -> vec4<f32> {
     let c = shade(in, true);
+    // each of the original's passes is a draw of its own under the alpha test `GREATER 10` with depth writes on (`RE/notes/
+    // thrash.md` §6d.4): a pixel none of them passes is neither drawn nor written to depth. The layers add coverage only where
+    // they pass (the first pass's is 0 where it fails), so no coverage = no pass: the fragment leaves the depth alone
+    if object.shadow_on.w > 0.0 && c.a <= 0.0 {
+        discard;
+    }
     var fog = globals.fog;
     if object.sky_on.y > 0.5 {
         fog = globals.sky_fog;
@@ -1953,8 +2059,9 @@ fn layers_color(in: VsOut) -> vec4<f32> {
 }
 
 @fragment
-fn fs_layers(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_layers(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     object = objects[in.obj];
+    face(front);
     e9r_cutout();
     return held(layers_color(in));
 }
@@ -1965,7 +2072,8 @@ fn fs_layers(in: VsOut) -> @location(0) vec4<f32> {
 fn shade_coat(in: VsOut, layered: bool, n: vec3<f32>, tex: vec4<f32>, dwx: vec3<f32>, dwy: vec3<f32>, lit0: vec3<f32>, alpha0: f32) -> vec4<f32> {
     var lit = lit0;
     var alpha = alpha0;
-    if object.refl.x > REFL_PAINT - 0.5 && object.refl.x < REFL_GLASS + 0.5 && globals.refl.x > 0.0 && globals.ambient.z < 0.5 && (object.shadow_on.w <= 0.0 || alpha * BYTE >= object.shadow_on.w) {
+    // (not where the original's reflection passes are culled, `layer_back`)
+    if object.refl.x > REFL_PAINT - 0.5 && object.refl.x < REFL_GLASS + 0.5 && globals.refl.x > 0.0 && globals.ambient.z < 0.5 && (object.shadow_on.w <= 0.0 || alpha * BYTE >= object.shadow_on.w) && !layer_back {
         var v = normalize(globals.cam_pos.xyz - in.world);
         let nv = clamp(dot(n, v), COAT_MIN_NV, 1.0);
         let r = reflect(-v, n);
@@ -2347,7 +2455,7 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
     // strength
     var near_geo = vec4<f32>(0.0);
     //@endif
-    if object.env_mix.x > 0.0 && globals.ambient.z < 0.5 {
+    if object.env_mix.x > 0.0 && globals.ambient.z < 0.5 && !layer_back {
         // `R3DSpecularTextureLayer` 0x445520 (the layer class code 0x8100): the normal goes into
         // eye space through a matrix whose translation rows are zeroed (0x4456E6…0x445714), and
         // then, with `t = |z| + 1.0` ([0x5B2750]) and `r` the reciprocal square root of `t` —
@@ -2462,7 +2570,7 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
     // −1}` (`rmthpasses`: key 0x52730006), the layer and the draw — so the section map × the light
     // colour, laid over by its texel alpha under the alpha test `GREATER 10`. The `.env` maps are
     // loaded like `carcmn.fsh` (0x440AAA → 0x44D270), so `CLAMP`, level 0.
-    if object.sky_on.x > 0.5 {
+    if object.sky_on.x > 0.5 && !layer_back {
         let sky = textureSampleLevel(t_sky, s_proj, in.sky_uv, 0.0);
         if sky.a * 255.0 > 10.0 {
             if layered {
@@ -2478,11 +2586,16 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
     // by its alpha under the same `GREATER 10` test
     // the headlight decal, `Opaque`'s second pass: the first pass's pixel × 2 · `HEAD`
     // (0x453CA3: only while lamp 0 of the camera's car is lit, `headlight_on.y`)
-    if object.shadow_on.y > 0.5 && globals.headlight_on.y > 0.5 && in.head_w > 0.0 {
+    // the gate `[0x61C16C]` (0x453CCB), from the vertex stage: `head_w` is 1 on a piece with a lit vertex this frame (worked out per
+    // item on the CPU, `World::gate_decals`), the whole piece takes the decal; with no gate known for the item it is the per-vertex
+    // weight (APPROXIMATION, `lighting.md` §5.2)
+    if object.shadow_on.y != 0.0 && in.head_w > 0.0 && globals.headlight_on.y > 0.5 {
         var head = uvlight(in.head_uvw);
-        if globals.headlight_on.z > 0.0 {
-            // ENHANCEMENT E24: a car's lamps fading in or out at a tunnel mouth
-            head = mix(vec3<f32>(1.0), head, 1.0 - globals.headlight_on.z);
+        // (`|shadow_on.y|`: `head_gain` worked out per item, `gpu/fill.rs`)
+        let hg = abs(object.shadow_on.y);
+        if hg < 1.0 {
+            // ENHANCEMENT E24: a car's lamps fading in or out at a tunnel mouth; E15: its own spots taking the decal over
+            head = mix(vec3<f32>(1.0), head, hg);
         }
         lit = lit * head;
     }
@@ -2534,7 +2647,7 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
     }
     //@endif
     //@if !LEANL
-    if object.shadow_on.x > 0.5 {
+    if object.shadow_on.x > 0.5 && !layer_back {
         let uv = vec2<f32>(dot(object.shadow_u.xyz, in.world) + object.shadow_u.w, dot(object.shadow_v.xyz, in.world) + object.shadow_v.w);
         // `sh80`'s material asks for a LOD bias of −1 (`mt+0x40`, `RE/notes/thrash.md` §7)
         let sh = textureSampleBias(t_proj, s_proj, uv, -1.0);

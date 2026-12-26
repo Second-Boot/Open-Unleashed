@@ -38,23 +38,24 @@ impl Element {
         Some((number(a)? as f32, number(b)? as f32))
     }
 
-    /// An integer value. 0x527D60: an empty string is 0, a `0x` prefix goes to the hex parser
-    /// 0x5242D0, and anything else goes through the same evaluator 0x52DC40.
-    /// The components a comma-separated value actually yields, following the front end's own
-    /// tokeniser at **0x4B58E9**: it collects characters up to the next comma or NUL, dropping
-    /// spaces, tabs and carriage returns, and at 0x4B5936 it **skips an empty token outright** —
-    /// no parse, no store, and the running count is not advanced. So `"150,"` yields **one**
-    /// value, not two, and a consumer that writes one component per parsed value leaves the rest
-    /// of its destination alone. `RE/notes/controls.md` §4.116.
-    pub fn parts_of(&self, key: &str) -> Vec<f32> {
-        let Some(v) = self.get(key) else { return Vec::new() };
-        v.split(',')
-            .map(|t| t.trim())
-            .filter(|t| !t.is_empty())
-            .filter_map(|t| number(t).map(|v| v as f32))
-            .collect()
+    /// A point value with a comma whose one half is blank (`size=150,`): `PointAttribute::slot4`
+    /// 0x527B80 cuts the text at its first comma (`strchr`, 0x527BA9) and hands **both** halves
+    /// to the evaluator 0x52DC40 (0x527C0C, 0x527C7F), which answers 0 for an empty one
+    /// (0x5309E0 -> 0x530F0A -> 0x530F41). So `150,` is `(150, 0)` and `,50` is `(0, 50)`.
+    /// `None` when there is no comma (nothing is evaluated, 0x527BB7) or both halves are present
+    /// (that is `pair`). Not the tokeniser 0x4B58E9: that one belongs to the `fe.txt` option
+    /// reader 0x4B5470. `RE/notes/controls.md` §4.116.
+    pub fn pair_with_blank_half(&self, key: &str) -> Option<(f32, f32)> {
+        let (a, b) = self.get(key)?.split_once(',')?;
+        if !a.trim().is_empty() && !b.trim().is_empty() {
+            return None;
+        }
+        let half = |t: &str| number(t).unwrap_or(0.0) as f32;
+        Some((half(a), half(b)))
     }
 
+    /// An integer value. 0x527D60: an empty string is 0, a `0x` prefix goes to the hex parser
+    /// 0x5242D0, and anything else goes through the same evaluator 0x52DC40.
     pub fn int(&self, key: &str) -> Option<i64> {
         let v = self.get(key)?.trim();
         if let Some(h) = v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {

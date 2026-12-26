@@ -8,17 +8,33 @@ license.workspace = true
 name = "open-unleashed"
 path = "src/main.rs"
 
+# PLATFORM GLUE (Android, `packaging/android/`): the same crate root built as the shared library SDL's activity loads beside
+# `libSDL3.so` (`libopen_unleashed_android.so`, entry `SDL_main` in `src/android.rs`). An example only so that it can be a cdylib
+# of the binary's own sources; `required-features` keeps it out of every desktop build.
+[[example]]
+name = "open_unleashed_android"
+# (a link to `main.rs`: one file in two targets is a warning of every cargo command)
+path = "src/android_lib.rs"
+crate-type = ["cdylib"]
+required-features = ["android"]
+
+[features]
+android = []
+
 [dependencies]
 nfs-assets.workspace = true
 nfs-formats.workspace = true
 nfs-renderer.workspace = true
 nfs-game.workspace = true
 nfs-net.workspace = true
+nfs-transfer.workspace = true
 nfs-input.workspace = true
 nfs-physics.workspace = true
 nfs-window.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
+fontdue.workspace = true
+bytemuck.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -26,6 +42,20 @@ glam.workspace = true
 nfs-math.workspace = true
 image.workspace = true
 nfs-audio.workspace = true
+
+# PLATFORM GLUE: the few UIKit / AVFoundation calls SDL has no function for (`app/touch.rs`)
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+# the setup screen's picker (`src/setup/ios.rs`): the `completion:` argument's type
+block2 = "0.6"
+
+# PLATFORM GLUE: free disk space and a picked file's descriptor (`src/setup/`)
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# PLATFORM GLUE (Android): cpal's view of the activity (`src/android.rs`)
+[target.'cfg(target_os = "android")'.dependencies]
+ndk-context = "0.1"
 
 [build-dependencies]
 embed-resource = "3"

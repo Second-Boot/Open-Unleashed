@@ -564,14 +564,67 @@ impl App {
         specs
     }
 
-    /// The race's player car: its id (`player_car_id`) and the record itself (`player_car_rec`) —
-    /// the object 0x4EB710 hands 0x4EEDA0, whose own record the needles are read off.
-    /// The player car's `.CABRIODOWN` for the race model's slot 19 (`CarUpload::race_roof`, the body `car_body` reads):
-    /// `Car.Roof`'s row for a cabriolet, 0 for any other body.
+    /// The player car's `.CABRIODOWN` (`carinfo+0x50C`, id 0x24B) — the one word the race model's slot 19 roof
+    /// line (`CarUpload::race_roof`, 0x43AE8E), the body `car_body` reads and the open-car test 0x443EE0
+    /// ([`Self::player_car_open`]) all take.
+    ///
+    /// **Every front-end launch** (quick race, knockouts, Evolution, test drives, Factory Driver, network): its only
+    /// writer is the launch's accessor dump (0x4ED5D0 → 0x4B7F10 at 0x4ED653 → slot 1 0x4BC3D0), which sends the
+    /// **global** `Car.Roof` accessor (registered with 0x24B at 0x4F2666…0x4F2672; one value in the profile, not
+    /// one per car) through its predicate 0x4F1E40: the car `CARSETTINGS.CAR` names (0x4B7AB0, slot 0x90) must
+    /// have the convertible byte `+0x1BF`, else 0 is sent (no car: 0 too, 0x4F1E70). `CARSETTINGS.CAR` forwards by
+    /// `Game.GameType` (0x4B88F0): 4 `OwnedCars.Car`, 9 `FactoryDriver.Car`, any other type `zMergedList.Car`
+    /// ([`Self::car_settings_car`]) — so a dealer / used-car test drive (6 / 7 ride on the launch override 0x50C110,
+    /// `Game.GameType` stays as the screens set it, 4 in Evolution) is gated on the garage car, not the car driven. 0x4EEDA0 sends 0x24B = 0 for every other car (kind ≠ 1,
+    /// 0x4EEF0C…0x4EEF1A) and never for the player's; the mission record writes `.PASSENGER` 0x24C, not this.
+    ///
+    /// **A playback** runs the recording's word (`Replay_begin` 0x413CF0 copies the block back over `0x6573E8`).
+    /// A file without it, and a launch with no front end (`fe = 0`, the command line and its `--career` /
+    /// `--mission` glue: no dump, `.CABRIODOWN` stays what `fe.txt` names) take `Car.Roof`'s row (`NFS_CHOICE`)
+    /// for a car whose own record has the convertible byte (TEST GLUE, what the port did for every race before).
     pub(crate) fn race_roof(&self) -> u32 {
-        if self.car.cabrio { self.choice_index(choice::CAR_ROOF).map_or(0, |(i, _)| i as u32) } else { 0 }
+        let playback = self.playback_running();
+        let launch = match self.fe.race_game_type {
+            Some(_) if !playback => RoofLaunch::FrontEnd { car_settings_convertible: self.car_settings_car().is_some_and(|e| e.cabrio) },
+            _ => RoofLaunch::Glue { own_record_convertible: self.car.cabrio },
+        };
+        let recorded = if playback { self.replay.setup.cabrio_down } else { None };
+        cabrio_down(recorded, launch, self.choice_index(choice::CAR_ROOF).map_or(0, |(i, _)| i as u32))
     }
 
+    /// The car record `CARSETTINGS.CAR` answers with (`FECarSettingsCarAccessor`, slot 0x90 through the delegate
+    /// 0x4B88F0 picks by `Game.GameType`, [`Self::car_settings_delegate`]). During the race the front end's menu is
+    /// the one kept for the way back (`menu_template`).
+    pub(crate) fn car_settings_car(&self) -> Option<&nfs_formats::fedata::CarCatalogEntry> {
+        match self.car_settings_delegate() {
+            "zMergedList.Car" => {
+                let m = self.fe.menu.as_ref().or(self.fe.menu_template.as_ref())?;
+                // the merged index in the garage half is the garage car (0x4F4DF0, as `logo_car`)
+                if m.car_garage { self.garage_car().map(|(e, _)| e) } else { m.cars.get(m.car_idx) }
+            }
+            name => self.logo_car(Some(name), None),
+        }
+    }
+
+    /// The player car's `.PASSENGER` (`carinfo+0x520`, id 0x24C) for slot 19's slot 59 (0x43AEC4…0x43AECC):
+    /// 0x4EEDA0 writes it for the player (kind 1) in a Factory Driver mission only (`[esp+0x14C] == 9`), as
+    /// `movzx byte [0x51AE80()+0x2A]`, the current mission record's byte (0x4EEF39…0x4EEF5A); otherwise the
+    /// launch leaves the cleared block's 0. A playback runs the recording's word (0 for a file without it).
+    pub(crate) fn race_passenger(&self) -> u32 {
+        if self.playback_running() {
+            return self.replay.setup.passenger.unwrap_or(0);
+        }
+        self.mission.as_ref().map_or(0, |m| u32::from(m.mission.passenger))
+    }
+
+    /// `0x443EE0` for the race's player car ([`nfs_game::camera::car_is_open`]): its `.tpg`
+    /// `noroof` (`R3DCar+0x2BC`) or the `.CABRIODOWN` the race model was built with ([`Self::race_roof`]).
+    pub(crate) fn player_car_open(&self) -> bool {
+        nfs_game::camera::car_is_open(self.car.no_roof(), self.race_roof())
+    }
+
+    /// The race's player car: its id (`player_car_id`) and the record itself (`player_car_rec`) —
+    /// the object 0x4EB710 hands 0x4EEDA0, whose own record the needles are read off.
     pub(crate) fn set_player_car(&mut self, car: &nfs_formats::fedata::CarCatalogEntry) {
         self.player_car_id = Some(car.id);
         self.player_car_rec = Some(Box::new(car.clone()));
@@ -711,7 +764,8 @@ impl App {
                     let t = m.track().to_string();
                     // the single race, game type 0: the Fuzzyfuz code (bit 5) makes it the cops
                     // race — `RACE_TYPE` 1 (0x4EB4FD) and four cop cars (0x4ED0BC…0x4ED282)
-                    let cops_race = self.cheat_bits & CHEAT_COPS != 0;
+                    // PORT-DEVIATION D72: or the Quick Race screen's police row (`Game.Police`) — the same path, ORed with the code
+                    let cops_race = self.cheat_bits & CHEAT_COPS != 0 || (m.police && game_type == 0);
                     let rs = RaceSetup {
                         opponents: m.opponents,
                         laps: fe_laps(&m.circuits, &t, m.laps),
@@ -875,6 +929,10 @@ impl App {
         window: Option<Arc<Window>>,
         event_loop: &LoopCtl,
     ) {
+        // ISS36-VRAM-LEAK: the last pass's resources go back, and what this race makes from here is recorded as the race's
+        // (`gpu_owned.rs`)
+        crate::app::glue::res_probe::mark();
+        self.race_gpu_begin(&mut renderer, self.race_pass);
         // ENHANCEMENT ENH-AUTO: the menu's reference scene is drawn at the menu's window size (`enh_auto.rs`)
         if self.enh_ref.is_none() {
             self.enter_race_mode(&mut renderer);
@@ -1033,6 +1091,10 @@ impl App {
                 // `.TRANSMISSION` 0x221 (`carinfo+0xC`), the word the car is built with: a playback restores it
                 transmission: Some(self.player_automatic()),
                 opponent_transmission: Some(self.option_automatic()),
+                // `.CABRIODOWN` 0x24B and `.PASSENGER` 0x24C of slot 0 (`carinfo+0x50C` / `+0x520`), the words the
+                // model, the body and the open-car test were built from: a playback restores them with the block
+                cabrio_down: Some(self.race_roof()),
+                passenger: Some(self.race_passenger()),
                 // the mission's launch words (0x4EC040), the block's copy a playback runs the HUD from
                 mission: self.mission.as_ref().map(|m| nfs_game::replay::mission_words(&m.mission)),
                 // the player's own record when the catalogue's of its id is another (a mod car): the block
@@ -1111,7 +1173,12 @@ impl App {
         self.track.reverse = self.backwards;
         // the texture pixels are read again for a restart / replay pass (released after the last upload)
         self.track.ensure_textures().expect("track textures");
-        let mut world = TrackWorld::upload(&mut renderer, &self.track).expect("track");
+        // ISS36-VRAM-REUSE (port-side resource management): a pass of the same race (the automatic replay, a restart) takes the last
+        // pass's identical uploads back (`race_upload_memo_begin`)
+        Self::race_upload_memo_begin(&mut renderer, &mut self.draws.track_memo, &self.track.name, self.backwards);
+        let world = TrackWorld::upload(&mut renderer, &self.track);
+        Self::race_upload_memo_end(&mut renderer, &mut self.draws.track_memo, &self.track.name, self.backwards, "track");
+        let mut world = world.expect("track");
         // ENHANCEMENT E32: the bounce light read (or baked once per track) while the loading screen is up
         // (not for the menu's ENH-AUTO reference scene: its measurement never draws E32, `enh_auto.rs`)
         world.gi_prepare(&mut renderer, if self.enh_ref.is_some() { 0 } else { self.enh.level(nfs_renderer::E32) });
@@ -1168,7 +1235,7 @@ impl App {
         } else {
             self.career.as_ref().map_or(nfs_game::save::DEFAULT_PICTURE, |c| c.profile.picture)
         };
-        self.car.driver = nfs_assets::car::DriverSeat { driver: picture as u32, no_driver: false, factory_driver };
+        self.car.driver = nfs_assets::car::DriverSeat { driver: picture as u32, no_driver: false, factory_driver, passenger: self.race_passenger() };
         let car = CarModel::upload_with_env(
             &mut renderer,
             &self.car,
@@ -1207,6 +1274,8 @@ impl App {
         // constructor, 0x428C2D; see `fe_rng`), which comes before the loop's pass remakes the sky
         // (0x4B6878 before 0x4B6DB4 → 0x4690A0 → 0x45DD00): the pass's sky and weather draw from
         // it. `NFS_FE_TIME=<seconds>` pins `time(0)` (diagnostic).
+        // the launch's traffic colours come first: 0x4ECF00 draws them in the front end, before this load
+        self.launch_traffic_colours(race_pass);
         if !race_pass {
             let t = nfs_game::config::cfg().nfs_fe_time.as_str().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or_else(|| {
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32)
@@ -1254,7 +1323,10 @@ impl App {
         // the sky after the pick: the pass draws the pick (`AudioLoadTrack` 0x4A88A0, 0x4A8A6D) before
         // its sky remake (0x414EB0 → 0x4690A0 → 0x45DBD0, 0x414F21), race_stages.rs; the sky's
         // jitter draws from the same generator (0x5561D0 → 0x538040)
+        // ISS36-VRAM-REUSE: the sky's identical uploads too (its jitter draws from `fe_rng`: what came out different is uploaded)
+        Self::race_upload_memo_begin(&mut renderer, &mut self.draws.sky_memo, &self.track.name, self.backwards);
         self.sky = Sky::upload(&mut renderer, &self.track, sky_level, &mut self.fe_rng);
+        Self::race_upload_memo_end(&mut renderer, &mut self.draws.sky_memo, &self.track.name, self.backwards, "sky");
         // 0x4B6855: step 7 after `SND_coll` 0x4A8CD0 (the collision sounds, `CollisionSfx` above)
         self.race_loading_frame(&mut renderer, 7);
         // 0x414E63: step 8 in the race init 0x414DB0, before `Cars_create` 0x411130 (0x414E68) makes the cars
@@ -1503,7 +1575,7 @@ impl App {
     /// Stage "finish" — the end of `start_race`: the weather layer a pass keeps, the skid marks' tree, the trackside cameras, the player's
     /// model and dash, the damage option on every car, the load barrier, the first scene and the scripted run or still that waits for it
     /// (moved out whole; nothing follows it in `start_race`).
-    fn race_stage_finish(&mut self, mut renderer: Renderer, window: Option<Arc<Window>>, world: TrackWorld, car: CarModel, race_pass: bool, event_loop: &LoopCtl) {
+    fn race_stage_finish(&mut self, mut renderer: Renderer, window: Option<Arc<Window>>, mut world: TrackWorld, car: CarModel, race_pass: bool, event_loop: &LoopCtl) {
         // **A pass keeps the weather layer.** The session's track load makes it (0x469092 →
         // 0x458B80 → 0x458C90) and the session's end deletes it (0x4690F0 → 0x458BB0); every pass
         // in between — the race, a restart, the automatic replay — only runs 0x4690A0 from 0x414EB0,
@@ -1548,6 +1620,7 @@ impl App {
             && let Some(m) = nfs_assets::track::night_map(&self.paths)
         {
             renderer.set_headlight_map(&m);
+            world.set_head_map(&m);
         }
         self.world = Some(world);
         let mut car = car;
@@ -1598,6 +1671,8 @@ impl App {
         // 0x4B68C4: the barrier between them, the loading screen redrawn while it waits
         self.net_load_barrier(&mut renderer);
         self.race_loading_frame(&mut renderer, 10);
+        // TEST GLUE (`NFS_RES_PROBE`): what the GPU side holds with the race loaded
+        crate::app::glue::res_probe::probe(&mut renderer, "race start");
         self.renderer = Some(renderer);
         self.window = window;
         self.rebuild_scene();
@@ -1653,6 +1728,7 @@ impl App {
         // `App::fe_rng` after the race-start pick already made one — recorded 2026-09-27 as a
         // divergence, now matched: one pick, the race-start one.)*
         self.audio_paused = false;
+        self.audio_halt_by_photo = false;
         self.stop_race_audio();
         // 0x4AB360's own `MusicStop(0)` (0x4AB3EF, after its voice sweep): the song stops at once —
         // already the case after the pause menu's 0x4AB18E, so it does nothing there, but a
@@ -1699,6 +1775,53 @@ pub(crate) fn fe_laps(circuits: &[String], track: &str, laps: u32) -> u32 {
 /// `TRAFFIC_DENSITY` 0..3 → number of traffic cars for a single race, quick knockout and knockout:
 /// `_ftol(index · 2.5)` (0x4FC13B, `traffic.md` §1). Career events use `{0, 2, 4, 8}` instead.
 pub(crate) const TRAFFIC_COUNT: [u32; 4] = [0, 2, 5, 7];
+
+/// How the player car's `.CABRIODOWN` reaches the race ([`App::race_roof`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RoofLaunch {
+    /// A front-end launch: the accessor dump (0x4ED653) sends `Car.Roof` through 0x4F1E40, which tests the car
+    /// `CARSETTINGS.CAR` names (by `Game.GameType`, 0x4B88F0) for the convertible byte `+0x1BF`.
+    FrontEnd { car_settings_convertible: bool },
+    /// A launch with no front end (`fe = 0`, the command line, a playback of a file without the word): TEST GLUE, the
+    /// race car's own record's byte.
+    Glue { own_record_convertible: bool },
+}
+
+/// `.CABRIODOWN` (`carinfo+0x50C`): a playback's recorded word when the file has one (`Replay_begin` 0x413CF0 restores
+/// the block), else `Car.Roof`'s row `roof_row` through the convertible test of `launch` (0 when the car fails it:
+/// 0x4F1E7F…0x4F1E89 writes 0 and returns 1, the dump pushes the 0).
+pub(crate) fn cabrio_down(recorded: Option<u32>, launch: RoofLaunch, roof_row: u32) -> u32 {
+    if let Some(v) = recorded {
+        return v;
+    }
+    let convertible = match launch {
+        RoofLaunch::FrontEnd { car_settings_convertible } => car_settings_convertible,
+        RoofLaunch::Glue { own_record_convertible } => own_record_convertible,
+    };
+    if convertible { roof_row } else { 0 }
+}
+
+#[cfg(test)]
+mod cabrio_down_tests {
+    use super::{cabrio_down, RoofLaunch};
+
+    /// One rule for every front-end launch: `Car.Roof` (one value in the profile) when the `CARSETTINGS.CAR` car is a
+    /// convertible, 0 otherwise — an Evolution race in an owned cabriolet with the roof down is 1, a dealer test drive of
+    /// a cabriolet while the garage car is a coupé is 0 (0x4B88F0 still forwards to `OwnedCars.Car` under type 4).
+    /// A playback takes the recording's word whatever the session's `Car.Roof` is.
+    #[test]
+    fn the_roof_word_follows_the_dump_and_a_playback_the_recording() {
+        let fe = |c| RoofLaunch::FrontEnd { car_settings_convertible: c };
+        assert_eq!(cabrio_down(None, fe(true), 1), 1);
+        assert_eq!(cabrio_down(None, fe(true), 0), 0);
+        assert_eq!(cabrio_down(None, fe(false), 1), 0);
+        assert_eq!(cabrio_down(Some(1), fe(false), 0), 1);
+        assert_eq!(cabrio_down(Some(0), fe(true), 1), 0);
+        let glue = |c| RoofLaunch::Glue { own_record_convertible: c };
+        assert_eq!(cabrio_down(None, glue(true), 1), 1);
+        assert_eq!(cabrio_down(None, glue(false), 1), 0);
+    }
+}
 
 /// The player's `.RACENUMBER` (`FECar+0x688`, key 0x24D streamed at 0x4EF15D) before a garage car's own number replaces it.
 ///

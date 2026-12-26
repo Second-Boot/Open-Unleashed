@@ -7,6 +7,23 @@ use crate::*;
 /// 0x4D56ED), in ms.
 pub(crate) const MUSIC_STOP_FADE_MS: u32 = 1500;
 
+/// PORT-DEVIATION D46: a halt that began as photo mode's own freeze of a playback (the pause menu is not up).
+fn halt_is_photo_freeze(paused: bool, photo_froze_replay: bool) -> bool {
+    !paused && photo_froze_replay
+}
+
+#[cfg(test)]
+mod photo_halt_tests {
+    use super::halt_is_photo_freeze;
+
+    #[test]
+    fn only_a_photo_freeze_with_no_pause_menu_leaves_the_music_alone() {
+        assert!(halt_is_photo_freeze(false, true));
+        assert!(!halt_is_photo_freeze(true, true), "the pause menu's own 0x4AB150 / 0x4AB200");
+        assert!(!halt_is_photo_freeze(false, false), "the replay bar's own pause 0x415835 / unfreeze 0x41583E");
+    }
+}
+
 impl App {
     /// The song names, from the live player in a race and from the files in the front end.
     pub(crate) fn cd_names(&self) -> Vec<String> {
@@ -455,6 +472,18 @@ impl App {
         let halted = self.paused || self.replay.frozen;
         if halted != self.audio_paused {
             self.audio_paused = halted;
+            // PORT-DEVIATION D46: photo mode freezes a running playback with no original counterpart (the
+            // bar's pause 0x4AB150 / unfreeze 0x4AB200 are the original's, and are the player's own act).
+            // The music neither stops at that freeze nor gets the resume's `MusicPlay(NULL, 0)` (0x4AB222:
+            // a fresh pick of the list as it stands) when photo mode lets go, so leaving photo mode
+            // never changes the song.
+            if halted {
+                self.audio_halt_by_photo = halt_is_photo_freeze(self.paused, self.photo.froze_replay);
+            }
+            let music_untouched = self.audio_halt_by_photo;
+            if !halted {
+                self.audio_halt_by_photo = false;
+            }
             if halted {
                 self.snd.audio_settings.pause_levels(&self.snd.sfx_saved);
             } else {
@@ -473,7 +502,7 @@ impl App {
                 } else {
                     tracing::info!("race resume (0x4AB200)");
                 }
-                if let Some(m) = self.snd.music.as_mut() {
+                if let Some(m) = self.snd.music.as_mut().filter(|_| !music_untouched) {
                     if halted {
                         m.stop(a);
                     } else if self.race.is_some() && self.vehicle.is_some() {

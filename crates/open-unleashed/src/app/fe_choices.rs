@@ -448,6 +448,11 @@ impl App {
                 let rows = BOOL_OPTIONS.iter().map(|id| ListRow::Text(self.fe.strings.get(*id).unwrap_or_default().to_string())).collect();
                 Some((rows, Some(usize::from(m.damage))))
             }
+            // PORT-DEVIATION D72: the Quick Race police row, the same two rows as `Game.Damage`'s
+            "Game.Police" => {
+                let rows = BOOL_OPTIONS.iter().map(|id| ListRow::Text(self.fe.strings.get(*id).unwrap_or_default().to_string())).collect();
+                Some((rows, Some(usize::from(m.police))))
+            }
             // and the four counted settings, at the ranges their own steppers clamp to
             "Game.NumOpponents" => num(0, 7, m.opponents as i64),
             "Game.NumKOOpponents" => num(1, 7, m.ko_opponents as i64),
@@ -488,6 +493,27 @@ impl App {
     /// takes, PORT-DEVIATION D11 on the depth (0x44E73D) (the original's own fallback is `0x10`, 16-bit, a
     /// DirectDraw-era default this port has no equivalent reason to pick).
     pub(crate) fn resolution_list(&self) -> Vec<(u32, u32, u32)> {
+        let mut list = self.display_modes();
+        // PLATFORM GLUE (LOW-END): a phone or a TV box lists the one mode its panel runs at, and its GPU has no time
+        // for it (a Mali-G310 TV box draws the original's race at 1920 x 1080 in ~66 ms, at half the height in ~23 ms,
+        // packaging/android/README.md "Measured"): the list also offers three quarters and half of the largest mode, the original's
+        // own way to a smaller race frame (D11: the 3D image at the mode's height)
+        if low_end()
+            && let Some(&(w, h, d)) = list.iter().max_by_key(|m| (m.0 as u64) * (m.1 as u64))
+        {
+            for (n, k) in [(3, 4), (1, 2)] {
+                let m = ((w * n / k) & !1, (h * n / k) & !1, d);
+                if !list.iter().any(|x| (x.0, x.1) == (m.0, m.1)) {
+                    list.push(m);
+                }
+            }
+            list.sort();
+        }
+        list
+    }
+
+    /// The display's own modes (D11), or one row at the window's size.
+    fn display_modes(&self) -> Vec<(u32, u32, u32)> {
         let Some(window) = self.window.as_ref() else { return vec![(640, 480, 32)] };
         let modes: std::collections::BTreeSet<(u32, u32, u32)> = window
             .current_monitor()
@@ -539,7 +565,18 @@ impl App {
         if self.fe.resolution_race.is_some() {
             return;
         }
-        let Some(want) = super::fullscreen::stored_race_mode() else { return };
+        let stored = super::fullscreen::stored_race_mode();
+        // PLATFORM GLUE (LOW-END): no pick stored on a low-end device = the race at half the largest mode's height (the row
+        // `resolution_list` adds); not stored, so the player's own pick in Graphics replaces it
+        let low = stored.is_none() && low_end() && !self.glue.scripted;
+        let want = match stored {
+            Some(w) => w,
+            None if low => match self.resolution_list().iter().max_by_key(|m| (m.0 as u64) * (m.1 as u64)) {
+                Some(&(w, h, d)) => ((w / 2) & !1, (h / 2) & !1, d),
+                None => return,
+            },
+            None => return,
+        };
         let modes = self.resolution_list();
         if modes.is_empty() {
             return;
@@ -550,7 +587,8 @@ impl App {
             stored = format!("{}x{}x{}", want.0, want.1, want.2).as_str(),
             row = self.fe.resolution_sel,
             mode = ?modes[self.fe.resolution_sel],
-            "race mode from display.json (D11)"
+            low_end_default = low,
+            "race mode from display.json (D11; LOW-END: a low-end device's default, half the display's height)"
         );
     }
 
@@ -699,6 +737,7 @@ impl App {
             // the race HUD's option block `cfg2` is the profile's `XXhud2XX.hud` — a copy of the
             // shipped `nfs5-2.hud`'s record for the layout — and it, not `fe.txt`, is where a
             // profile that never changed a Display option has them (HM, [`hud_cfg2_default`])
+            None if !self.fe0 && low_end() && let Some(v) = low_end_default(name) => v,
             None => {
                 // a `fe = 0` launch (`App::fe0`) has no dump, the block is cleared and holds only the keys
                 // `fe.txt` / the command line name (`modes.md` §1.2, the SV run's `skyrendering = 2` line): the four
@@ -1211,4 +1250,43 @@ mod choice_name_tests {
         }
         assert_eq!(n, 26);
     }
+}
+
+/// PLATFORM GLUE (LOW-END): the device is a low-end one — Android with a weak GPU (`GpuClass::Weak`: every phone
+/// and TV box GPU so far; a desktop's integrated GPU is weak too but has time for the original's frame, so it is not one). Set once
+/// the adapter is known (`app::session`); TEST GLUE `NFS_LOW_END=1|0` forces it either way.
+static LOW_END: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn set_low_end(class: nfs_renderer::GpuClass) {
+    let on = match std::env::var("NFS_LOW_END").ok().as_deref() {
+        Some("1") => true,
+        Some("0") => false,
+        _ => cfg!(target_os = "android") && class == nfs_renderer::GpuClass::Weak,
+    };
+    LOW_END.store(on, std::sync::atomic::Ordering::Relaxed);
+    if on {
+        tracing::info!("low-end device: the race frame at half height and lower Graphics defaults until the player picks (LOW-END)");
+    }
+}
+
+pub(crate) fn low_end() -> bool {
+    LOW_END.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// PLATFORM GLUE (LOW-END): a fresh profile's Graphics tiers on a low-end device — the original's own hardware probe's tiers for a
+/// weak machine (the options container's constructor 0x4E5760 stores the probes' results: CarChrome / CarDetail ← 0x44E5F0, sky
+/// ← 0x44E410, SpecialFX ← 0x44E480, ViewDistance ← 0x44E670), as the original showed them on a fresh profile over a software
+/// renderer (`RE/notes/REFERENCE-2026-09-28.md` Pass 13 §3: детали авто «очень низко», освещение авто «низко», окружающая среда
+/// «низко», дистанция обзора «низко», небо «средне»). The probes themselves grade texture memory, RAM and a CPU benchmark, which
+/// any phone saturates: the tiers are taken by the GPU class instead. Texture detail is left as the shipped `fe.txt` has it (its
+/// cost is memory, not frame time). Only an unset option: a stored profile's value wins.
+fn low_end_default(name: &str) -> Option<usize> {
+    Some(match name {
+        "Graphics.CarDetail" => 0,    // 1506 «очень низко»
+        "Graphics.CarChrome" => 0,    // 1502 «низко»
+        "Graphics.SpecialFX" => 0,    // 1502 «низко»
+        "Graphics.ViewDistance" => 0, // 1502 «низко»
+        "Graphics.SkyRendering" => 1, // 1511 «средне»
+        _ => return None,
+    })
 }

@@ -66,7 +66,7 @@ impl App {
     /// Load the room's models and the car that stands in it, keeping whatever is already loaded.
     pub(crate) fn load_fe_room(&mut self) {
         let Some(room) = self.fe_room_of() else {
-            self.fe.room.clear();
+            self.fe_room_models_release();
             return;
         };
         // the car the screen's own `NFS5.3DCAR` names — with `positiontype` 0 the room owns it
@@ -162,7 +162,7 @@ impl App {
             .map(|(n, _)| n.as_str())
             .ne(room.models.iter().copied())
         {
-            self.fe.room.clear();
+            self.fe_room_models_release();
             let dir = self.paths.fe_data().join("Models");
             for name in room.models {
                 let Some(r) = self.renderer.as_mut() else {
@@ -211,21 +211,51 @@ impl App {
         }
         let car_env = self.fe.cars_env.unwrap_or_default();
         if env_stale || self.fe.cars_key != key || self.fe.cars.len() != key.len() {
+            let cars_t0 = std::time::Instant::now();
             // The dealership keeps the car it is leaving: its tick builds a second car `[+0x2F8]`
             // from the name and paint of the car shown until then, which it copies from the
             // accessor at the end of every tick (0x4E9624…0x4E967F), and draws it where the row
             // slides away from (`nfs_game::room::DealerRow`)
-            self.fe.dealer_prev = if room.id == "ID_DEALER" {
-                self.fe.cars.iter().position(|c| c.0 == usize::MAX).map(|k| self.fe.cars.swap_remove(k).4).or(self.fe.dealer_prev.take())
-            } else {
-                None
+            let old_prev = self.fe.dealer_prev.take();
+            let (prev, dropped) = match (room.id == "ID_DEALER", self.fe.cars.iter().position(|c| c.0 == usize::MAX)) {
+                (true, Some(k)) => (Some(self.fe.cars.swap_remove(k).4), old_prev),
+                (true, None) => (old_prev, None),
+                (false, _) => (None, old_prev),
             };
-            self.fe.cars.clear();
+            self.fe.dealer_prev = prev;
+            // ISS36-VRAM-LEAK (port-side resource management): the cars the widgets showed until now are let go with their GPU
+            // resources, but for the one the dealership keeps. ISS36-VRAM-REUSE: the last few go into the cache instead, as their
+            // upload left them (`fe_car_cache.rs`)
+            let gone: Vec<CarModel> = self.fe.cars.drain(..).map(|c| c.4).chain(dropped).collect();
+            if let Some(r) = self.renderer.as_mut() {
+                self.fe.car_cache.let_go(r, self.enh_live_dirty, gone);
+            }
             self.fe.cars_key = key;
+            let license = self.career.as_ref().map(|c| c.profile.name.clone()).unwrap_or_default();
             for (slot, model, variant, swaps, paint, decal) in wanted {
                 let Some(r) = self.renderer.as_mut() else {
                     return;
                 };
+                // ISS36-VRAM-REUSE: everything the upload below is made from (the plate's name, the reflection passes, the twins' levels)
+                let cache_key = crate::app::fe_car_cache::FeCarKey {
+                    model: model.clone(),
+                    variant,
+                    swaps: swaps.clone(),
+                    paint,
+                    decal,
+                    license: license.clone(),
+                    env: (car_env.chrome_passes, car_env.specular),
+                    e41: r.enhancements().level(nfs_renderer::E41),
+                    e42: r.enhancements().level(nfs_renderer::E42),
+                };
+                if let Some(m) = self.fe.car_cache.take(r, self.enh_live_dirty, &cache_key) {
+                    if slot == usize::MAX {
+                        self.fe.room_car_half = Some(m.box_half);
+                    }
+                    tracing::debug!(model, "front-end car taken from the cache (ISS36-VRAM-REUSE)");
+                    self.fe.cars.push((slot, model, variant, paint.exterior, m));
+                    continue;
+                }
                 // **A model with no `.crp` is the car under a sheet** (MOD-FE-EDEN2, read 2026-12-06): the 3D car
                 // widget's refresh 0x4BFFD0 asks the probe 0x4F09C0 (is `carmodel\<model>.crp` there?) and
                 // takes `postship` (0x5D7BAC, 0x4C004E) instead of the accessor's name when it says no,
@@ -254,7 +284,7 @@ impl App {
                         // same as a shipped car's own `DecalNum`). *(Until now: no licence text,
                         // and no race-number text either, on any shipped garage/dealer car.)*
                         c.page_text = Some(nfs_assets::car::PageText {
-                            license: self.career.as_ref().map(|c| c.profile.name.clone()).unwrap_or_default(),
+                            license: license.clone(),
                             race_number: decal.unwrap_or(-1) as i32,
                         });
                         c
@@ -268,16 +298,49 @@ impl App {
                         if slot == usize::MAX {
                             self.fe.room_car_half = Some((hi - lo) * 0.5);
                         }
-                        CarModel::upload_with_env(r, &a, &self.paths, 1, paint, nfs_game::world::CarUpload { env: car_env, ..Default::default() }).map(|mut m| {
+                        let upload = |r: &mut Renderer| CarModel::upload_with_env(r, &a, &self.paths, 1, paint, nfs_game::world::CarUpload { env: car_env, ..Default::default() });
+                        r.take_upload_failures();
+                        let mut up = upload(r);
+                        // PORT-DEVIATION D73 (ISS36-ARENA-OOM, port-side robustness): video memory ran out during the upload (a mesh
+                        // left out): the cached cars (`fe_car_cache.rs`) are given back and the car is loaded once more
+                        if r.take_upload_failures() > 0
+                            && let Ok(m) = up.as_mut()
+                        {
+                            tracing::warn!(model, cached = self.fe.car_cache.held().0, "front-end car: video memory ran out during its upload; the cached cars are given back and the car loaded again (PORT-DEVIATION D73)");
+                            m.release_gpu(r);
+                            self.fe.car_cache.clear(r, self.enh_live_dirty);
+                            up = upload(r);
+                        }
+                        up.map(|mut m| {
                             m.box_half = (hi - lo) * 0.5;
                             m
                         })
                     });
                 match loaded {
-                    Ok(m) => self.fe.cars.push((slot, model, variant, paint.exterior, m)),
+                    Ok(m) => {
+                        self.fe.car_cache.uploaded(cache_key, &m);
+                        self.fe.cars.push((slot, model, variant, paint.exterior, m))
+                    }
                     Err(e) => tracing::warn!(model, error = %e, "front-end car model unavailable"),
                 }
             }
+            // TEST GLUE (`NFS_RES_PROBE`): what the GPU side holds with the front end's new cars
+            if let Some(r) = self.renderer.as_mut() {
+                crate::app::glue::res_probe::probe(r, "fe cars");
+                let c = &self.fe.car_cache;
+                let (cars, mib) = c.held();
+                if nfs_game::config::cfg().nfs_res_probe.is_on() {
+                    tracing::info!(target: "res_probe", ms = cars_t0.elapsed().as_millis() as u64, cached = cars, cached_mib = mib, hits = c.hits, uploads = c.uploads, stored = c.stored, released = c.released, "FECARCACHE");
+                }
+            }
+        }
+    }
+
+    /// ISS36-VRAM-LEAK: the room's own models (`load_fe_room`) let go with their GPU resources.
+    fn fe_room_models_release(&mut self) {
+        let gone: Vec<CarModel> = self.fe.room.drain(..).map(|(_, m)| m).collect();
+        if let Some(r) = self.renderer.as_mut() {
+            Self::fe_models_release(r, self.enh_live_dirty, gone);
         }
     }
 
@@ -343,7 +406,7 @@ impl App {
     /// `UsedCar.Car`, no shipped button). So the left car's paint, decal and parts are that
     /// accessor's own.
     fn compare_left_accessor(&self) -> &'static str {
-        if self.fe.compare_dealer { "DealerCar.Car" } else { "zMergedList.Car" }
+        self.fe.compare_left.accessor()
     }
 
     fn fe_car_paint(&self, accessor: Option<&str>, car: &nfs_formats::fedata::CarCatalogEntry) -> Paint {
@@ -869,8 +932,12 @@ impl App {
         let (w, h) = box_view_size(w, h);
         camera.fov_y_radians = nfs_game::camera::fov_y_window_at(BOX_VIEW_HALF_ANGLE, 4.0 / 3.0);
         let mut rendered: Vec<(usize, nfs_renderer::TextureId)> = Vec::new();
+        // ISS36-VRAM-REUSE (port-side resource management): a widget of a new screen takes an offscreen view no screen shows any more
+        // (each `carcompare` / `usedcardamage` visit made a window-sized target of its own and never gave it back)
+        let shown: Vec<nfs_renderer::TextureId> = [self.fe.layout_preview.as_ref(), self.fe.layout_bottom.as_ref()].into_iter().flatten().chain(self.fe.layout_under.iter().map(|(_, l)| l)).flat_map(|l| l.car_view_ids()).collect();
+        let mut spare: Vec<nfs_renderer::TextureId> = self.fe.car_view_pool.iter().copied().filter(|t| !shown.contains(t)).collect();
         for (slot, items) in views {
-            let reuse = self.fe.layout_preview.as_ref().and_then(|l| l.car_view(slot));
+            let reuse = self.fe.layout_preview.as_ref().and_then(|l| l.car_view(slot)).or_else(|| spare.pop());
             let scene = Scene {
                 items,
                 ambient,
@@ -883,7 +950,15 @@ impl App {
             let Some(r) = self.renderer.as_mut() else {
                 return;
             };
-            rendered.push((slot, r.render_offscreen(&scene, &camera, nfs_renderer::OffscreenSpec { width: w, height: h, reuse, clear_colour: None, depth_far: None })));
+            let tex = r.render_offscreen(&scene, &camera, nfs_renderer::OffscreenSpec { width: w, height: h, reuse, clear_colour: None, depth_far: None });
+            // a target of another size replaced `reuse` (the renderer let it go)
+            if let Some(old) = reuse.filter(|&o| o != tex) {
+                self.fe.car_view_pool.retain(|&t| t != old);
+            }
+            if !self.fe.car_view_pool.contains(&tex) {
+                self.fe.car_view_pool.push(tex);
+            }
+            rendered.push((slot, tex));
         }
         if let Some(l) = self.fe.layout_preview.as_mut() {
             for (slot, tex) in rendered {

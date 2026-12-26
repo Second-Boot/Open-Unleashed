@@ -426,10 +426,8 @@ impl App {
                 }
                 // the two showcase callbacks set the accessor the next screen's left car reads
                 // (0x50E6A0) and let the button's `destination` go on
-                match c.callback.as_deref() {
-                    Some("SHOWCASE.DEALERCAR") => self.fe.compare_dealer = true,
-                    Some("CARCOMPARE.MERGEDCAR") => self.fe.compare_dealer = false,
-                    _ => {}
+                if let Some(which) = c.callback.as_deref().and_then(CompareLeft::of_callback) {
+                    self.fe.compare_left = which;
                 }
                 let on_dealer = self.fe.layout_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("dealership")) && self.career.is_some();
                 if on_dealer
@@ -829,7 +827,7 @@ impl App {
             // 0x4C1FB0: the release hands `[this+0x14C]` to 0x5292D0 and zeroes it
             self.fe.setting_repeat = None;
             // 0x4DB180: same shape, for the combo drop-down's own scrollbar arrow — unconditional
-            // like `list_repeat`/`setting_repeat` above, so a release with the pointer carried
+            // like `setting_repeat` above, so a release with the pointer carried
             // off the arrow entirely (where `combo_scroll_at` below finds nothing) still stops it.
             self.fe.combo_arrow_repeat = None;
         }
@@ -847,10 +845,10 @@ impl App {
         // 0x4DB164. Arms 1 and 2 step the list and swallow the press — the drop-down must
         // not close under the pointer (§4.101). Arms 3 and 4 (the knob and the track) start a
         // drag instead of stepping once — the same grab/move/release shape §4.46 already ports
-        // for the list box's own scrollbar (`list_drag` below), against this bar's own numbers
+        // against this bar's own numbers
         // (§4.90's `FeListScrollBar`, not `NFS5.VerticalSlider`). *(User report, 2026-09-30 (b):
         // until this fix the open combo's scrollbar had no drag at all — only the arrows moved
-        // it.)*
+        // it.)* A list box's bar is the same object (`combo_scroll_at` finds it, ISS26-SCROLL-TRACK).
         if let Some((cx, cy)) = self.fe.cursor
             && let Some((i, region)) = self.fe.layout_preview.as_ref().and_then(|l| l.combo_scroll_at(cx, cy))
         {
@@ -999,15 +997,6 @@ impl App {
         }
         // the press moves the screen's current widget onto whatever is under the pointer,
         // and the release runs it
-        // a list's scrollbar arrows, hit-tested in design coordinates: the original moves
-        // the position in the scrollbar object the row loop reads (§4.45)
-        if !down {
-            if let (Some((i, _, _)), Some(l)) = (self.fe.list_drag, self.fe.layout_preview.as_mut()) {
-                l.park_knob(i, None);
-            }
-            self.fe.list_drag = None;
-            self.fe.list_repeat = None;
-        }
         // The open combo takes the release before anything else once its rows (above)
         // did not: 0x4C6E2E plays sound **3** (not a list box) and lets go (0x4C7DA0);
         // a release outside the widget's own box (0x4C8670) is then handed on to the
@@ -1022,9 +1011,6 @@ impl App {
             }
         }
         if down && let (Some(l), Some((cx, cy))) = (self.fe.layout_preview.as_ref(), self.fe.cursor) {
-            let mut moved = None;
-            let mut grabbed = None;
-            let mut parked = None;
             // A click on one of `Parts.AllParts`'s two section headers opens or closes it.
             // `FePartsAllPartsAccessor`'s slot 11, 0x515440, decodes the row (0x5152E0) and
             // for a **header** flips `[this+0x2C]` or `[this+0x2D]` with a `sete`
@@ -1046,43 +1032,6 @@ impl App {
                         None
                     }
                 });
-            for w in l.list_boxes() {
-                let Some(b) = l.list_scrollbar(w.index) else { continue };
-                let inside = |r: (f32, f32, f32, f32)| cx >= r.0 && cx < r.0 + r.2 && cy >= r.1 && cy < r.1 + r.3;
-                if inside(b.up) {
-                    moved = Some((w.index, -1));
-                } else if inside(b.down) {
-                    moved = Some((w.index, 1));
-                } else if inside(b.knob) {
-                    // 0x4D0973: the press remembers where it grabbed and the position it
-                    // grabbed at, and the move (0x4D0F20) works from those two
-                    grabbed = Some((w.index, cy, b.at));
-                } else if cx >= b.up.0 && cx < b.up.0 + b.up.2 && cy >= b.track_top && cy < b.down.1 {
-                    // regions 4 and 5, the track either side of the knob (0x4D0995): the
-                    // press does **not** move the model — it remembers the knob's own
-                    // top-left as the grab (0x4D09D6, 0x4D09E3) and the position it is on
-                    // (0x4D09F6), so the bar only moves once the pointer does. It does
-                    // move the knob's **drawn** rect to the pointer, though (0x4D0A0A /
-                    // 0x4D0A18 → 0x5276E0), and re-runs the hit test so the region becomes
-                    // the knob — a look that lasts until the first move.
-                    grabbed = Some((w.index, b.knob.1, b.at));
-                    parked = Some((w.index, cy));
-                }
-            }
-            if let Some(g) = grabbed {
-                self.fe.list_drag = Some(g);
-                if let (Some((i, ky)), Some(l)) = (parked, self.fe.layout_preview.as_mut()) {
-                    l.park_knob(i, Some(ky));
-                }
-                return;
-            }
-            if let Some((index, delta)) = moved
-                && let Some(l) = self.fe.layout_preview.as_mut()
-            {
-                l.scroll_list(index, delta);
-                self.fe.list_repeat = Some((index, delta, 0));
-                return;
-            }
             if let Some(sec) = section {
                 self.fe.parts_open[sec] = !self.fe.parts_open[sec];
                 // the two headers move the second one's row, so the picked part goes with
@@ -1094,7 +1043,10 @@ impl App {
                 return;
             }
             if let Some(r) = picked_part {
-                self.fe.parts_sel = Some(r);
+                // 0x515532...0x515565: a part already in the basket is dropped again at once
+                let in_basket = self.career.as_ref().and_then(|c| parts_shop::PartsShop::all_parts_rows(c, &self.fe.strings, self.fe.parts_open)).is_some_and(|(_, kinds)| !self.fe.shop.all_parts_selectable(&kinds, r));
+                self.fe.parts_sel = (!in_basket).then_some(r);
+                self.bind_lists();
                 self.bind_parts_buttons();
                 return;
             }
@@ -1344,14 +1296,15 @@ impl App {
             // 0x4BC690 (0x4C6C33) and plays sound **5** (0x4C6C38); it does not open.
             // Anywhere else in `backrect` it opens on sound **2** (0x4C6C97), only with
             // rows to show (slot 9 ≠ 0, 0x4C6C4F).
-            // ENHANCEMENT ENH-UPSCALER: an inactive row of the «Улучшения» panel (`state=disabled`: its setting cannot act now) neither opens
-            // nor steps
-            let combos: Vec<_> = self
-                .fe
-                .layout_preview
-                .as_ref()
-                .map(|l| l.combo_sliders().into_iter().filter(|c| !(l.widget_disabled_routed(c.index) && c.accessor.as_deref().is_some_and(|a| a.starts_with(nfs_game::enhanced::ACCESSOR_PREFIX)))).collect())
-                .unwrap_or_default();
+            // **A disabled combo takes no release at all** (`FeComboBox` slot 9 0x4C6AF0 opens with 0x4C7E40, the disabled test, and
+            // `xor al, al; ret` at 0x4C6AF9…0x4C6B05; the press, slot 5 0x4C6AB0, has the same guard at 0x4C6AB3): neither the strip's
+            // step nor the drop-down. Every combo, not only the «Улучшения» panel's inactive rows (ENHANCEMENT ENH-UPSCALER).
+            let combos: Vec<_> = self.fe.layout_preview.as_ref().map(|l| l.combo_sliders()).unwrap_or_default();
+            // the click stays the disabled combo's (slot 9 answers 0): it must not fall through to the control arm
+            // below, whose release on a non-combo control is Enter (the screen's accept: a race launch here)
+            if combos.iter().any(|c| c.index == hit) && self.fe.layout_preview.as_ref().is_some_and(|l| l.widget_disabled_routed(hit)) {
+                return;
+            }
             let strip = !down
                 && was_open != Some(hit)
                 && self.fe.cursor.is_some_and(|(cx, cy)| self.fe.layout_preview.as_ref().is_some_and(|l| l.in_combo_strip(hit, cx, cy)));

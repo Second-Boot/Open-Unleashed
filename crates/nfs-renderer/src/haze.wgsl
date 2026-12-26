@@ -15,12 +15,67 @@ struct Spots {
     shadow: vec4<f32>,
     mat: mat4x4<f32>,
     origin: vec4<f32>,
+    shape: vec4<f32>,
+    // PERF-034: each lamp's frame, worked out once a frame (`gpu/spot.rs` `frame`): xyz its level axis sideways, its axis up
+    side: array<vec4<f32>, MAX_SPOTS_N>,
+    up: array<vec4<f32>, MAX_SPOTS_N>,
 };
 @group(0) @binding(2) var<uniform> u: U;
 @group(0) @binding(3) var rays: texture_2d<f32>;
 @group(0) @binding(6) var<uniform> spots: Spots;
 @group(0) @binding(7) var t_spot: texture_depth_2d;
 @group(0) @binding(8) var s_shadow: sampler_comparison;
+
+// ENHANCEMENT E15 (ISS32-ENH-OVERLAP, APPROXIMATION: enhancement content by eye, after a dipped headlamp's beam): the share of lamp
+// `i`'s light that reaches the point `v` (from the lamp) by direction. Shape 1 (variant A): an oval in the lamp's frame (across =
+// level, `cross(Y, dir)`; the car's roll is not followed): sideways full to SPOT_H_EDGE, nothing past SPOT_H_OUT (tangents), the
+// middle (SPOT_H_MID) brighter than the sides (SPOT_SIDE), the foreground wider (SPOT_FAN: below 5 deg under the level the width grows to
+// 3.5 x at 20 deg, the road beside the car's nose); up and down by the elevation over the car's level (`dir` is pitched
+// SPOT_PITCH down, `car_lights.rs` SPOT_PITCH_DEG): cut off between SPOT_CUT_LO and SPOT_CUT_HI just below the lamp's horizon (no
+// light up on walls, signs, the mirrors of the cars ahead), faded out under SPOT_LOW_IN .. SPOT_LOW_OUT. Shape 2 (variant B,
+// TEST GLUE `NFS_E15_SHAPE=wide`): the round cone of `params.y` / `.z`.
+const SPOT_PITCH: f32 = 0.0523599;
+const SPOT_H_OUT: f32 = 0.8391;
+const SPOT_H_EDGE: f32 = 0.6249;
+const SPOT_H_MID_OUT: f32 = 0.3249;
+const SPOT_H_MID: f32 = 0.1763;
+const SPOT_SIDE: f32 = 0.45;
+const SPOT_FAN: f32 = 3.5;
+const SPOT_FAN_FROM: f32 = 0.0873;
+const SPOT_FAN_TO: f32 = 0.3491;
+const SPOT_CUT_LO: f32 = -0.0175;
+const SPOT_CUT_HI: f32 = -0.0035;
+const SPOT_LOW_OUT: f32 = -0.6109;
+const SPOT_LOW_IN: f32 = -0.4363;
+// the slopes (over the lamp's axis) the oval never reaches, a little wide: tan(SPOT_PITCH + SPOT_CUT_HI), tan(SPOT_PITCH + SPOT_LOW_OUT),
+// SPOT_H_OUT * SPOT_FAN
+const SPOT_RISE_MAX: f32 = 0.04895;
+const SPOT_RISE_MIN: f32 = -0.6255;
+const SPOT_OFF_MAX: f32 = 2.938;
+const SPOT_ATAN: vec3<f32> = vec3<f32>(-0.3324, 0.1872, -0.083);
+fn spot_shape(i: i32, v: vec3<f32>) -> f32 {
+    let f = spots.dir[i].xyz;
+    if spots.shape.x > 1.5 {
+        return smoothstep(spots.params.y, spots.params.z, dot(v, f) / max(length(v), 1e-4));
+    }
+    let along = dot(v, f);
+    let rise = dot(v, spots.up[i].xyz);
+    let off = abs(dot(v, spots.side[i].xyz));
+    // PERF: behind the lamp and outside the beam's bounding slopes the smoothsteps below are 0 anyway (most of the view)
+    if along <= 0.0 || rise > along * SPOT_RISE_MAX || rise < along * SPOT_RISE_MIN || off > along * SPOT_OFF_MAX {
+        return 0.0;
+    }
+    let inv = 1.0 / along;
+    // atan(t) over the slopes left, as a polynomial (within 0.0001 rad; PERF: `atan2` was the dearest part of the beam)
+    let t = rise * inv;
+    let t2 = t * t;
+    let el = t + t * t2 * (SPOT_ATAN.x + t2 * (SPOT_ATAN.y + t2 * SPOT_ATAN.z)) - SPOT_PITCH;
+    // the foreground spreads wider (a low beam's near fan): the width grows below SPOT_FAN_FROM to SPOT_FAN x at SPOT_FAN_TO
+    let fan = 1.0 + (SPOT_FAN - 1.0) * smoothstep(SPOT_FAN_FROM, SPOT_FAN_TO, -el);
+    let th = off * inv / fan;
+    let across = smoothstep(SPOT_H_OUT, SPOT_H_EDGE, th) * mix(SPOT_SIDE, 1.0, smoothstep(SPOT_H_MID_OUT, SPOT_H_MID, th));
+    return across * smoothstep(SPOT_CUT_HI, SPOT_CUT_LO, el) * smoothstep(SPOT_LOW_OUT, SPOT_LOW_IN, el);
+}
 
 const STEPS: i32 = STEPS_N;
 const CONE_COLOUR: vec3<f32> = vec3<f32>(1.0, 0.9, 0.7);
@@ -121,7 +176,8 @@ fn phase(c: f32) -> f32 {
                     let lv = p - spots.pos[k].xyz;
                     let d = max(length(lv), LAMP_MIN_DIST);
                     let l = lv / d;
-                    let cone = smoothstep(spots.params.y, spots.params.z, dot(l, spots.dir[k].xyz));
+                    // ISS32-ENH-OVERLAP: the beam's air takes the spot's own shape (`shader.wgsl` `spot_shape`, the same constants)
+                    let cone = spot_shape(k, lv);
                     if cone <= 0.0 {
                         continue;
                     }

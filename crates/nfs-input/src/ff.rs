@@ -544,6 +544,7 @@ impl HapticWheel {
                 if id.0 < 0 {
                     return self.fail(i, "create");
                 }
+                tracing::info!(slot = i, "haptic: effect created");
                 self.effects[i] = Some((id, eff));
                 id
             }
@@ -561,6 +562,20 @@ impl HapticWheel {
     fn fail(&mut self, i: usize, what: &str) {
         tracing::warn!(slot = i, error = %crate::gamepad::sdl_error(), "haptic: effect {what} failed; the effect is left off");
         self.failed[i] = true;
+    }
+
+    /// 0x4121B0 → 0x411D20 at each race's start: the four effects are made afresh (CONFIRMED,
+    /// `RE/notes/force-feedback.md` §1). Here: every effect is destroyed (the next call creates it
+    /// again) and the "left off" marks are cleared, so an effect the device refused once is tried
+    /// again in the next race instead of staying off until the game restarts.
+    pub(crate) fn reset(&mut self) {
+        self.stop_all();
+        for e in self.effects.iter_mut() {
+            if let Some((id, _)) = e.take() {
+                unsafe { SDL_DestroyHapticEffect(self.haptic, id) };
+            }
+        }
+        self.failed = [false; 4];
     }
 
     /// Stop every effect (the pause / race-exit paths, 0x412030…).

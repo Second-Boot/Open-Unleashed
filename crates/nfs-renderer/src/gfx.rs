@@ -71,9 +71,21 @@ impl<'a> Fullscreen<'a> {
 /// `loop` / `while` is refused). Backend independent: it holds on Vulkan / Android as on Metal.
 pub(crate) fn wgsl_module(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
     let desc = wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) };
+    if shader_checks_off() {
+        // SAFETY: the game's own shaders, whose indices stay in their arrays and whose loops end (what the checks guard against)
+        return unsafe { device.create_shader_module_trusted(desc, wgpu::ShaderRuntimeChecks::unchecked()) };
+    }
     let checks = wgpu::ShaderRuntimeChecks { force_loop_bounding: false, ..wgpu::ShaderRuntimeChecks::checked() };
     // SAFETY: the only check given up is the loop bounding, and every loop of the renderer's shaders terminates (above)
     unsafe { device.create_shader_module_trusted(desc, checks) }
+}
+
+/// PLATFORM GLUE (measurement on a phone's GPU): `NFS_SHADER_CHECKS=0` compiles the shaders without naga's remaining run-time
+/// guards (the bounds checks on every array index, the integer division checks; the loop bounding is off anyway, above). Nothing
+/// drawn changes for correct shaders; a mobile GPU pays for each guard. Off = the checks, as before.
+fn shader_checks_off() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var("NFS_SHADER_CHECKS").is_ok_and(|v| v == "0" || v.eq_ignore_ascii_case("off")))
 }
 
 /// A pipeline layout of these bind group layouts, no immediates.

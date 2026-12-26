@@ -3470,8 +3470,9 @@ pub(crate) struct RoadCars {
     /// car ids to build the traffic from instead of the track's list (a tournament's own
     /// `trn+0x382`, `career_ui::StartRequest::traffic_ids`)
     pub(crate) traffic_ids: Option<Vec<u16>>,
-    /// per traffic car, the colour the host's per-slot record (`.COLOUR` 0x225, 0x4EEDA0) named
-    /// when it differs from the model's first paint set (a network race only)
+    /// per traffic car, the colour of its launch record: the launch's own draw (0x4ECF00,
+    /// `launch_traffic_colours`), or in a network race the host's per-slot `.COLOUR` (0x225,
+    /// 0x4EEDA0) when it differs from the model's first paint set; kept for the session's passes
     pub(crate) traffic_colours: Vec<Option<[u8; 3]>>,
 }
 

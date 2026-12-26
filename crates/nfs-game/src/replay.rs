@@ -585,6 +585,16 @@ pub struct ReplaySetup {
     /// `[2]` is `SPEEDUNITS`, which [`Self::speed_units`] carries too (the writer takes that one). `None` = a
     /// file that does not carry them: the session's. A sixth trailing section (tag 5), after `SPEEDUNITS`'.
     pub display: Option<[u32; DISPLAY_COUNT]>,
+    /// `.CABRIODOWN` 0x24B (`carinfo+0x50C`, slot 0 +0x50C) as the launch left it: the global `Car.Roof` through
+    /// 0x4F1E40's convertible test (the accessor dump 0x4ED653). Slot 19's roof line (0x43AE8E), the box and `BndP`
+    /// filter after it and the open-car test 0x443EE0 read it from the block, which `Replay_begin` 0x413CF0
+    /// restores, so a playback's roof is the recording's, not the session's `Car.Roof`. `None` = a file that
+    /// does not carry it: the session's. A seventh trailing section (tag 6), with [`Self::passenger`].
+    pub cabrio_down: Option<u32>,
+    /// `.PASSENGER` 0x24C (`carinfo+0x520`, slot 0 +0x520): the Factory Driver mission's `+0x2A` the launch wrote
+    /// (0x4EEF39…0x4EEF5A), slot 19's slot 59 (0x43AEC4). Restored with the block like [`Self::cabrio_down`],
+    /// in the same section; `None` = 0.
+    pub passenger: Option<u32>,
 }
 
 /// The tags of the trailing sections after the car records' (tag 2): the player's own record, the block's `SPEEDUNITS`,
@@ -592,6 +602,7 @@ pub struct ReplaySetup {
 const TAG_CAR_RECORD: u8 = 3;
 const TAG_SPEED_UNITS: u8 = 4;
 const TAG_DISPLAY: u8 = 5;
+const TAG_ROOF: u8 = 6;
 
 /// The block offset of the Display globals `0x657DB8…0x657DF0` (ids 0x5B…0x69, `ReplaySetup::display`), less the
 /// block base `0x6573E8`.
@@ -1029,7 +1040,7 @@ impl ReplayFile {
             }
         }
         // the car-info records and the rest of the block: a second trailing section, marker 2
-        if s.player.is_some() || s.opponent_cars.is_some() || s.scene.is_some() || s.derby.is_some() || s.nocollision.is_some() || s.transmission.is_some() || s.opponent_transmission.is_some() || s.mission.is_some() || s.car_record.is_some() || s.speed_units.is_some() || s.display.is_some() {
+        if s.player.is_some() || s.opponent_cars.is_some() || s.scene.is_some() || s.derby.is_some() || s.nocollision.is_some() || s.transmission.is_some() || s.opponent_transmission.is_some() || s.mission.is_some() || s.car_record.is_some() || s.speed_units.is_some() || s.display.is_some() || s.cabrio_down.is_some() {
             if s.race_type.is_none() && s.fegame_type.is_none() && s.camera.is_none() {
                 // the first trailing section is the reader's way in: an empty one (all three absent)
                 o.extend_from_slice(&[1, 0xFF, 0xFF, 0]);
@@ -1092,6 +1103,12 @@ impl ReplayFile {
                 for v in w {
                     o.extend_from_slice(&v.to_le_bytes());
                 }
+            }
+            // the block's `.CABRIODOWN` and `.PASSENGER` of slot 0 (tag 6)
+            if let Some(r) = s.cabrio_down {
+                o.push(TAG_ROOF);
+                o.extend_from_slice(&r.to_le_bytes());
+                o.extend_from_slice(&s.passenger.unwrap_or(0).to_le_bytes());
             }
         }
         o
@@ -1205,7 +1222,13 @@ impl ReplayFile {
             }
             display = Some(w);
         }
-        Some(Self { setup: ReplaySetup { track, car, sim, car_id, paint, laps, opponents, traffic, cops, damage, backwards, mirror, seed, skill, driver_name, net, race_type, fegame_type, camera, player, opponent_cars, scene, derby, nocollision, transmission, opponent_transmission, mission, car_record, speed_units, display, ..Default::default() }, final_tick, stream })
+        // the block's `.CABRIODOWN` / `.PASSENGER`
+        let (mut cabrio_down, mut passenger) = (None, None);
+        if tagged(c, TAG_ROOF)? {
+            cabrio_down = Some(c.u32().ok()?);
+            passenger = Some(c.u32().ok()?);
+        }
+        Some(Self { setup: ReplaySetup { track, car, sim, car_id, paint, laps, opponents, traffic, cops, damage, backwards, mirror, seed, skill, driver_name, net, race_type, fegame_type, camera, player, opponent_cars, scene, derby, nocollision, transmission, opponent_transmission, mission, car_record, speed_units, display, cabrio_down, passenger, ..Default::default() }, final_tick, stream })
     }
 }
 
@@ -1274,6 +1297,9 @@ pub mod snapshot {
     /// `.CAMERA` (id 0x148, replay.md 16.2): four dwords up to `.COLORCONFIG` at +0x218
     pub const CAR_CAMERA: usize = 0x0208;
     pub const CAR_CAMERA_LEN: usize = 4;
+    /// `.CABRIODOWN` (id 0x24B, §16.2) and `.PASSENGER` (id 0x24C): one dword each
+    pub const CAR_CABRIODOWN: usize = 0x050C;
+    pub const CAR_PASSENGER: usize = 0x0520;
     pub const CAR_DRIVERNAME_LEN: usize = 0x44;
     /// `[0x65741C]` — this machine's own race index, at `LOCAL_CAR` (+0x34, above) — and the launch's two network
     /// words `COMM_MODE` (`[0x657404]`, +0x1C) and `COMMSPOSITIONAL` (`[0x657408]`, +0x20)
@@ -1708,6 +1734,11 @@ pub fn original_rpl_car(
             put(&mut out, base + f::CAR_CAMERA + k * 4, *v);
         }
     }
+    // the car slot's `.CABRIODOWN` / `.PASSENGER` (the launch's own words for the player's car)
+    if let Some(r) = setup.cabrio_down {
+        put(&mut out, base + f::CAR_CABRIODOWN, r);
+        put(&mut out, base + f::CAR_PASSENGER, setup.passenger.unwrap_or(0));
+    }
     // the block's other launch words and the car-info records: `DERBY`, `NOCOLLISION`, `SCENENUMBER`, the
     // player's record in slot 0 and the opponents' in slots 1...
     put(&mut out, f::DERBY, u32::from(setup.derby.unwrap_or(false)));
@@ -1811,6 +1842,7 @@ pub fn parse_original_rpl(data: &[u8]) -> Option<(ReplaySetup, u64, Vec<u8>)> {
     let u32at = |at: usize| bytes::read_u32(data, at);
     // the launch's own fields of the player's slot ([`rpl_car`]): `SPEEDUNITS` and the Display words are read only with them
     let recorded_car = rpl_car(data);
+    let local_base = f::CARS + (u32at(f::LOCAL_CAR) as usize).min(8) * f::CAR_STRIDE;
     let end = data[f::TRACK_NAME..f::FE_PLAYER_FILENAME].iter().position(|b| *b == 0).unwrap_or(0);
     let track: String = data[f::TRACK_NAME..f::TRACK_NAME + end].iter().map(|&b| b as char).collect();
     // `.DRIVERNAME` (+0x17C, §16.2), restored by `Replay_begin`'s bulk `memcpy` on playback —
@@ -1875,6 +1907,10 @@ pub fn parse_original_rpl(data: &[u8]) -> Option<(ReplaySetup, u64, Vec<u8>)> {
         // launch's file always has the slot's fields; an `.rpl` the port wrote before them holds zeros, and one it
         // wrote before the Display words, 2026-12-05, reads as layout 1 with the box: what zeros stand for)
         display: recorded_car.as_ref().map(|_| std::array::from_fn(|k| u32at(DISPLAY_WORDS + 4 * k))),
+        // the player's slot's `.CABRIODOWN` / `.PASSENGER`, restored with the block: read under the same test (an `.rpl` the
+        // port wrote before them holds 0 there, which is what a launch without `Car.Roof` down or a passenger leaves)
+        cabrio_down: recorded_car.as_ref().map(|_| u32at(local_base + f::CAR_CABRIODOWN)),
+        passenger: recorded_car.as_ref().map(|_| u32at(local_base + f::CAR_PASSENGER)),
     };
     let final_tick = u32at(SNAPSHOT_LEN) as u64;
     let stream = data[SNAPSHOT_LEN + 4..].to_vec();
@@ -2936,5 +2972,30 @@ mod tests {
         assert_eq!(rpl_car(&old), None);
         assert_eq!(parse_original_rpl(&old).map(|(s, _, _)| s.speed_units), Some(None));
         assert_eq!(parse_original_rpl(&old).map(|(s, _, _)| s.display), Some(None), "nor Display globals");
+    }
+
+    /// `.CABRIODOWN` (slot +0x50C) and `.PASSENGER` (slot +0x520) come back with the block `Replay_begin` 0x413CF0
+    /// restores: through the port's file (tag 6) and the original's `.rpl`; a file without them reads `None`.
+    #[test]
+    fn the_roof_and_the_passenger_words_round_trip_through_both_files() {
+        use nfs_formats::fedata::{parse_car_catalog, CAR_RECORD_SIZE};
+        let base = ReplaySetup { track: "coastal".into(), car: "boxster".into(), sim: "boxster".into(), car_id: 161, ..Default::default() };
+        let setup = ReplaySetup { cabrio_down: Some(1), passenger: Some(1), ..base.clone() };
+        let f = ReplayFile { setup: setup.clone(), final_tick: 5, stream: vec![1] };
+        let back = ReplayFile::parse(&f.write()).unwrap().setup;
+        assert_eq!((back.cabrio_down, back.passenger), (Some(1), Some(1)));
+        let old = ReplayFile { setup: base.clone(), final_tick: 5, stream: vec![1] };
+        let back = ReplayFile::parse(&old.write()).unwrap().setup;
+        assert_eq!((back.cabrio_down, back.passenger), (None, None));
+        // the original's `.rpl`: the player's slot's two words, read with the slot's launch fields
+        let mut rec = parse_car_catalog(&[0u8; CAR_RECORD_SIZE]).unwrap().pop().unwrap();
+        (rec.model, rec.sim, rec.sound_set) = ("boxster".into(), "boxster".into(), "sd3a".into());
+        let rc = RplCar::from_record(&rec, false);
+        let rpl = original_rpl_car(&setup, 9, &[1], Ramp::default(), 1, &|_| None, Some(&rc));
+        assert_eq!((bytes::read_u32(&rpl, 0xCA4 + 0x50C), bytes::read_u32(&rpl, 0xCA4 + 0x520)), (1, 1));
+        let (back, _, _) = parse_original_rpl(&rpl).unwrap();
+        assert_eq!((back.cabrio_down, back.passenger), (Some(1), Some(1)));
+        let (back, _, _) = parse_original_rpl(&original_rpl(&base, 9, &[1], Ramp::default(), 1)).unwrap();
+        assert_eq!((back.cabrio_down, back.passenger), (None, None), "no slot fields: the session's");
     }
 }

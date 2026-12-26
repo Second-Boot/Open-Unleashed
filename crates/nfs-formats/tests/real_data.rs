@@ -1,5 +1,6 @@
 //! Regression tests against the original game data. Skipped (with a message) when the
-//! installation is not present; see docs/en/game-data.md.
+//! installation is not present (see docs/en/game-data.md); the values are pinned per known data set
+//! (`nfs_devdata::DataSet`: the retail data, the repack), and data that is neither fails.
 use nfs_formats::{
     bigf::Bigf,
     crp::Crp,
@@ -11,11 +12,11 @@ use nfs_formats::{
     sim::CarSim,
 };
 use std::path::PathBuf;
-use nfs_devdata::{dev_game_root as game_root, need_game};
+use nfs_devdata::{dev_game_root as game_root, need_data_set};
 
 #[test]
 fn refpack_roundtrip_sizes() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     for (f, expect) in [("GameData/Track/alps.crp", 6_168_576usize), ("GameData/Track/skidpad.crp", 2_596_864), ("GameData/CarModel/356_1.crp", 2_686_976)] {
         let d = std::fs::read(r.join(f)).unwrap();
         assert!(refpack::is_refpack(&d));
@@ -25,7 +26,7 @@ fn refpack_roundtrip_sizes() {
 
 #[test]
 fn bigf_camera_viv() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     let d = std::fs::read(r.join("GameData/Track/Data/camera.viv")).unwrap();
     let b = Bigf::parse(&d).unwrap();
     assert_eq!(b.entries.len(), 21);
@@ -35,7 +36,7 @@ fn bigf_camera_viv() {
 
 #[test]
 fn fsh_car_and_track() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     let d = std::fs::read(r.join("GameData/CarModel/356_1D.fsh")).unwrap();
     let f = Fsh::parse(&d).unwrap();
     assert_eq!(f.entries.len(), 43);
@@ -56,7 +57,7 @@ fn fsh_car_and_track() {
 /// (`r << 3 | r >> 2` etc.), alpha 255 unless the raw `u16` is the fixed colour-key `0x0000`.
 #[test]
 fn fsh_fulloval_0x29_palette_matches_0x570820() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     let d = std::fs::read(r.join("FEData/Art/FullOval.fsh")).unwrap();
     let f = Fsh::parse(&d).unwrap();
     assert_eq!(f.entries[0].name, "fbr0");
@@ -71,7 +72,7 @@ fn fsh_fulloval_0x29_palette_matches_0x570820() {
 
 #[test]
 fn crp_articles() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     let d = refpack::decompress(&std::fs::read(r.join("GameData/CarModel/356_1.crp")).unwrap()).unwrap();
     let c = Crp::parse(&d).unwrap();
     assert_eq!(c.level.len(), 127);
@@ -87,7 +88,7 @@ fn crp_articles() {
 /// window (the dark wedge on the Carrera RS 2.7's door handle at LOD 3).
 #[test]
 fn car_primitive_corners_stay_in_their_windows() {
-    let r = need_game!();
+    let (r, set) = need_data_set!();
     let (mut lone_uv, mut prims) = (0, 0);
     for e in std::fs::read_dir(r.join("GameData/CarModel")).unwrap().flatten() {
         let p = e.path();
@@ -117,14 +118,15 @@ fn car_primitive_corners_stay_in_their_windows() {
             }
         }
     }
-    assert_eq!(lone_uv, 132, "lone-uI primitives over {prims}");
+    // the repack's four bonus cars (928, 959, GT2, GT3) carry three more
+    assert_eq!(lone_uv, set.pick(nfs_devdata::per_set!(retail: 129, repack: 132)), "lone-uI primitives over {prims}");
 }
 
 /// Every shipped car material carries `R3DLightLayer`'s block (`lighting.md` §6): the exterior on
 /// slot 0, the interior on slot 1, and slot 2 only on env-mapped or window materials.
 #[test]
 fn car_materials_carry_their_light_layer() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     let mut n = 0;
     for e in std::fs::read_dir(r.join("GameData/CarModel")).unwrap().flatten() {
         let p = e.path();
@@ -149,7 +151,7 @@ fn car_materials_carry_their_light_layer() {
 
 #[test]
 fn sim_993() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     let s = CarSim::parse(&std::fs::read(r.join("GameData/Simulation/CarData/993coupe36.sim")).unwrap()).unwrap();
     assert_eq!(s.name, "1994 993 Carrera 3.6L");
     assert_eq!(s.mass_kg, 1370.0);
@@ -161,7 +163,7 @@ fn sim_993() {
 
 #[test]
 fn scn_all_track_files_parse() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     let mut n = 0;
     for e in std::fs::read_dir(r.join("GameData/Track")).unwrap().flatten() {
         let p = e.path();
@@ -181,7 +183,7 @@ fn scn_all_track_files_parse() {
 
 #[test]
 fn map_ini() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     let ini = Ini::parse(&std::fs::read_to_string(r.join("GameData/Track/alps.map")).unwrap());
     assert_eq!(ini.section("header").unwrap().get_i64("count"), Some(39));
     assert_eq!(ini.section("section1").unwrap().get_i64("startslice"), Some(414));
@@ -189,7 +191,7 @@ fn map_ini() {
 
 #[test]
 fn car_catalog() {
-    let r = need_game!();
+    let (r, set) = need_data_set!();
     let cars = nfs_formats::fedata::parse_car_catalog(&std::fs::read(r.join("FEData/Data/nfs5.car")).unwrap()).unwrap();
     assert_eq!(cars.len(), 109);
     assert_eq!(cars[0].display_name, "'50 356 1100 Cabriolet");
@@ -206,10 +208,11 @@ fn car_catalog() {
         assert!(c.compare.iter().all(|v| (0..=100).contains(v)), "{} {:?}", c.display_name, c.compare);
     }
     assert_eq!(cars[0].paint_sets[0].colours[1], [0xFF, 0x00, 0x00]);
-    // every model and sim referenced must exist on disk
-    for c in &cars {
-        assert!(r.join("GameData/CarModel").join(format!("{}.crp", c.model)).exists() || std::fs::read_dir(r.join("GameData/CarModel")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(&format!("{}.crp", c.model))), "model {}", c.model);
-    }
+    // every model referenced exists on disk — but the retail data's catalogue names four models it does
+    // not ship (the 959, the 928 and the two GT 911s, whose `.crp` only the repack's bonus cars add)
+    let mut missing_models: Vec<&str> = cars.iter().filter(|c| !std::fs::read_dir(r.join("GameData/CarModel")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(&format!("{}.crp", c.model)))).map(|c| c.model.as_str()).collect();
+    missing_models.dedup();
+    assert_eq!(missing_models, set.pick(nfs_devdata::per_set!(retail: vec!["959", "928", "GT2", "GT3"], repack: vec![])), "catalogue models without a .crp");
     // .sim variants may be missing on disk: the loader falls back to default.sim (RE/notes/loaders.md)
     let empty = cars.iter().filter(|c| c.sim.is_empty()).count();
     eprintln!("catalogue entries without a sim name: {empty}");
@@ -220,27 +223,37 @@ fn car_catalog() {
 
 #[test]
 fn fntf_fonts() {
-    let r = need_game!();
+    let (r, set) = need_data_set!();
     let f = nfs_formats::fnt::Font::parse(&std::fs::read(r.join("GameData/DashHud/UniversC12b.ffn")).unwrap()).unwrap();
-    assert_eq!((f.atlas_width, f.atlas_height), (240, 85));
+    assert_eq!((f.atlas_width, f.atlas_height), set.pick(nfs_devdata::per_set!(retail: (128, 108), repack: (240, 85))));
     let g = f.glyph('0').unwrap();
-    assert_eq!((g.width, g.height, g.x, g.y), (8, 13, 166, 44));
-    // the '0' glyph has ink in its interior rows and none in its last row
+    assert_eq!((g.width, g.height, g.x, g.y), set.pick(nfs_devdata::per_set!(retail: (7, 12, 116, 37), repack: (8, 13, 166, 44))));
+    // the '0' glyph has ink in its interior rows (the repack's has none in its last row; the
+    // retail glyph's last row is the bottom of the ring)
     assert!(f.texel(g.x as u32, g.y as u32 + 5) > 9);
-    assert_eq!((0..g.width as u32).map(|dx| f.texel(g.x as u32 + dx, g.y as u32 + 12) as u32).sum::<u32>(), 0);
+    let last = (0..g.width as u32).map(|dx| f.texel(g.x as u32 + dx, g.y as u32 + g.height as u32 - 1) as u32).sum::<u32>();
+    assert_eq!(last, set.pick(nfs_devdata::per_set!(retail: 48, repack: 0)));
     let d = nfs_formats::fnt::Font::parse(&std::fs::read(r.join("GameData/DashHud/debug.ffn")).unwrap()).unwrap();
-    assert_eq!((d.atlas_width, d.atlas_height, d.glyphs.len()), (256, 60, 224));
+    assert_eq!((d.atlas_width, d.atlas_height, d.glyphs.len()), set.pick(nfs_devdata::per_set!(retail: (128, 43, 96), repack: (256, 60, 224))));
+    // the front end's 17 pt font differs per set: the German 3.0 disc ships its own (`nfs_devdata::DE30_DIFFERS`), the
+    // build the 14 / 20 / 24 pt fonts are (flags 9), with the umlauts and ß but of 0x80…0x9F only ‘ ’
+    let u = nfs_formats::fnt::Font::parse(&std::fs::read(r.join("FEData/Art/Univers17b.ffn")).unwrap()).unwrap();
+    assert_eq!((u.atlas_width, u.atlas_height, u.line_height, u.flags, u.glyphs.len()), set.pick(nfs_devdata::per_set!(retail: (256, 242, 55, 0, 224), repack: (240, 141, 21, 1, 159), de30: (256, 193, 49, 9, 193))));
+    if set == nfs_devdata::DataSet::De30 {
+        let has = |c: char| u.glyph_code(nfs_formats::locale::to_cp1252(c).unwrap() as u16).is_some();
+        assert!("ÄÖÜäöüß‘’".chars().all(has) && !"–“”…€".chars().any(has));
+    }
 }
 
 /// Every character of every shipped `FEStrings.csv` string (all seven languages) against every
 /// front-end and HUD font, through the text draw's own lookup (`Font::lookup`: the Windows-1252
 /// byte, then the other case, 0x53E270). The characters left over are the ones the original
 /// skips — no quad, no advance (0x53DBE9 / 0x53DBFD) — whenever a string holding them is drawn in
-/// that font. The expected lists were worked out from the raw bytes of the file and the fonts'
+/// that font. The repack's expected lists were worked out from the raw bytes of the file and the fonts'
 /// key tables alone (`RE/notes/hud.md` "Glyph lookup", 2026-09-26).
 #[test]
 fn festrings_glyphs_the_fonts_lack() {
-    let r = need_game!();
+    let (r, set) = need_data_set!();
     let csv = std::fs::read(r.join("FEData/Locale/FEStrings.csv")).unwrap();
     let mut used = std::collections::BTreeSet::new();
     for lang in 0..7 {
@@ -253,29 +266,34 @@ fn festrings_glyphs_the_fonts_lack() {
     assert!(used.iter().all(|&c| nfs_formats::locale::to_cp1252(c).is_some()));
     // the accented letters decode to themselves (`Côte d'Azur`, 0xF4)
     assert!(used.contains(&'ô') && used.contains(&'\u{2019}'));
+    // (font, what it lacks on the retail data, on the repack, on the German 3.0 data when not the retail list); the retail lists were recorded through the same
+    // lookup 2026-12-14 (its fonts carry `!` and no Cyrillic remap)
     let fonts = [
-        ("FEData/Art/Univers10b.ffn", "!"),
-        ("FEData/Art/Univers11b.ffn", "!"),
-        ("FEData/Art/Univers14b.ffn", "!"),
-        ("FEData/Art/Univers17b.ffn", "…‘’“”–¡ª°º¿"),
-        ("FEData/Art/Univers20b.ffn", "!"),
-        ("FEData/Art/Univers24b.ffn", "!…‘’“”–¡ª°º¿"),
-        ("FEData/Art/Univers45b.FFN", "!…‘’“”–¡ª°º¿"), // (it lacks `_` too, which no string holds)
-        ("FEData/Art/Univers7b.ffn", "!"),
-        ("FEData/Art/Univers8b.ffn", "!…“”–"),
-        ("FEData/Art/UniversC11b.ffn", "!"),
-        ("FEData/Art/UniversC11m.ffn", "!"),
-        ("FEData/Art/UniversC12b.ffn", "!…‘’“”–¡ª°º¿"),
-        ("GameData/DashHud/UniversC12b.ffn", "!…‘’“”–¡ª°º¿"),
-        ("GameData/DashHud/debug.ffn", ""),
-        ("GameData/DashHud/instrument.ffn", ""),
-        ("GameData/DashHud/profiler.ffn", ""),
-        ("GameData/DashHud/unviers9b.ffn", "!"),
+        ("FEData/Art/Univers10b.ffn", "", "!", None),
+        ("FEData/Art/Univers11b.ffn", "", "!", None),
+        ("FEData/Art/Univers14b.ffn", "", "!", None),
+        // the German 3.0 disc's own 17 pt font (`nfs_devdata::DE30_DIFFERS`): 193 glyphs, the Latin-1 half (umlauts, ß)
+        // and of 0x80…0x9F only ‘ ’, where the retail one has all 224; the original skips the four the strings use
+        ("FEData/Art/Univers17b.ffn", "", "…‘’“”–¡ª°º¿", Some("–“”…")),
+        ("FEData/Art/Univers20b.ffn", "", "!", None),
+        ("FEData/Art/Univers24b.ffn", "¡ª°º¿ÁÂÃÄÅÇÉÊÍÑÓÕÖÙÜßàáâãäåçèéêìíîñòóôõöùúûü–‘’“”…", "!…‘’“”–¡ª°º¿", None),
+        ("FEData/Art/Univers45b.FFN", "¡ª°º¿ÁÂÃÄÅÇÉÊÍÑÓÕÖÙÜßàáâãäåçèéêìíîñòóôõöùúûü–‘’“”…", "!…‘’“”–¡ª°º¿", None), // (it lacks `_` too, which no string holds)
+        ("FEData/Art/Univers7b.ffn", "", "!", None),
+        ("FEData/Art/Univers8b.ffn", "–“”…", "!…“”–", None),
+        ("FEData/Art/UniversC11b.ffn", "", "!", None),
+        ("FEData/Art/UniversC11m.ffn", "", "!", None),
+        ("FEData/Art/UniversC12b.ffn", "¡ª°º¿ÁÂÃÄÅÇÉÊÍÑÓÕÖÙÜßàáâãäåçèéêìíîñòóôõöùúûü–‘’“”…", "!…‘’“”–¡ª°º¿", None),
+        ("GameData/DashHud/UniversC12b.ffn", "#&*+;ª‘“”", "!…‘’“”–¡ª°º¿", None),
+        ("GameData/DashHud/debug.ffn", "¡ª°º¿ÁÂÃÄÅÇÉÊÍÑÓÕÖÙÜßàáâãäåçèéêìíîñòóôõöùúûü–‘’“”…", "", None),
+        ("GameData/DashHud/instrument.ffn", "¡ª°º¿ÁÂÃÄÅÇÉÊÍÑÓÕÖÙÜßàáâãäåçèéêìíîñòóôõöùúûü–‘’“”…", "", None),
+        ("GameData/DashHud/profiler.ffn", "¡ª°º¿ÁÂÃÄÅÇÉÊÍÑÓÕÖÙÜßàáâãäåçèéêìíîñòóôõöùúûü–‘’“”…", "", None),
+        ("GameData/DashHud/unviers9b.ffn", "", "!", None),
         // the italic HUD font holds digits and a few signs; the HUD falls back for anything else
         // (it lacks `|` too, which only the tag column holds)
-        ("GameData/DashHud/unviers9bi.ffn", "#&*+;ABCDEFGHIJKLMOPQSTUVWXYZabcdefghijklmopqstuvwxyz‘“”ªÁÂÃÄÅÇÉÊÍÑÓÕÖÚßàáâãäåçèéêìíîñòóôõöùúû"),
+        ("GameData/DashHud/unviers9bi.ffn", "#&*+;ABCDEFGHIJKLMOPQSTUVWXYZabcdefghijklmopqstuvwxyzªÁÂÃÄÅÇÉÊÍÑÓÕÖÙßàáâãäåçèéêìíîñòóôõöùúû‘“”", "#&*+;ABCDEFGHIJKLMOPQSTUVWXYZabcdefghijklmopqstuvwxyz‘“”ªÁÂÃÄÅÇÉÊÍÑÓÕÖÚßàáâãäåçèéêìíîñòóôõöùúû", None),
     ];
-    for (file, expect) in fonts {
+    for (file, retail, repack, de30) in fonts {
+        let expect = set.pick(nfs_devdata::PerSet { retail, repack, de30 });
         let f = nfs_formats::fnt::Font::parse(&std::fs::read(r.join(file)).unwrap()).unwrap();
         let lacking: String = used.iter().filter(|&&c| f.lookup(c).is_none()).collect();
         // the table's own order is by byte; compare as sets of bytes
@@ -288,7 +306,7 @@ fn festrings_glyphs_the_fonts_lack() {
 #[test]
 fn career_tables() {
     use nfs_formats::career::*;
-    let r = need_game!();
+    let r = need_data_set!().0;
     let d = r.join("FEData/Data");
     let tracks = parse_track_table(&std::fs::read(d.join("nfs5.trk")).unwrap()).unwrap();
     assert_eq!(tracks.len(), 15);
@@ -353,7 +371,7 @@ fn career_tables() {
 /// every zero-time slot with `"n/a"` / 359 999, and insertion is a strict `<` with a shift.
 #[test]
 fn track_record_file_fixup_and_insert() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     let d = std::fs::read(r.join("FEData/Data/nfs5.trk")).unwrap();
     assert_eq!(d.len(), 15 * 1192);
     let mut f = nfs_formats::career::TrackRecordFile::load(&d).unwrap();
@@ -701,7 +719,7 @@ fn the_sky_colour_record_steps_down_to_an_enabled_one() {
 /// A car's own `.loc`: the strings the showcase screens read (`nfs_formats::loc`).
 #[test]
 fn car_locale_files() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     let dir = r.join("FEData/Locale");
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap()
@@ -743,18 +761,20 @@ fn car_locale_files() {
 }
 
 /// `FEStrings.loc` and `hud.loc` through the game's own lookup (`nfs_formats::loc::LocTable`,
-/// 0x536DA0): the index, the bsearch, block 0 — Russian Windows-1251 in this install — and the
-/// header's six other offsets, which do not lead to a `LOCL` (the blocks are in the file, at
-/// other offsets: whoever put the Russian block in did not rewrite the header).
+/// 0x536DA0): the index, the bsearch and block 0. On the retail data block 0 is English
+/// (Windows-1252) and the header's seven offsets each lead to a `LOCL`; on the repack it is Russian
+/// Windows-1251 and the header's six other offsets do not lead to a `LOCL` (the blocks are in the
+/// file, at other offsets: whoever put the Russian block in did not rewrite the header).
 #[test]
 fn festrings_loc_and_hud_loc() {
     use nfs_formats::loc::LocTable;
-    let r = need_game!();
-    let cp1251 = |s: &str| -> Vec<u8> {
+    let (r, set) = need_data_set!();
+    // the text as its block's bytes: Windows-1252 for the retail strings, Windows-1251 for the repack's
+    let bytes = |s: &str| -> Vec<u8> {
         s.chars()
             .map(|c| match c {
                 'А'..='я' => (c as u32 - 'А' as u32 + 0xC0) as u8,
-                c => c as u8,
+                c => nfs_formats::locale::to_cp1252(c).unwrap(),
             })
             .collect()
     };
@@ -763,39 +783,58 @@ fn festrings_loc_and_hud_loc() {
     assert_eq!(fe.index().len(), 2846);
     // 539 is listed twice (indices 183, 184); the bsearch lands on the second
     assert_eq!(fe.ids().len(), 2845);
-    assert_eq!(fe.get(539), Some(&cp1251("Класс 3 / Модерн")[..]));
-    assert_eq!(fe.get(0), Some(&cp1251("Здравствуй, Мир!")[..]));
-    assert_eq!(fe.get(612), Some(&cp1251("н/д")[..]));
-    assert_eq!(fe.get(521), Some(&cp1251("КЛАССИКА")[..]));
-    assert_eq!(fe.get(300), Some(&cp1251("Нормандия")[..]));
-    // the translation keeps the source's trailing blanks
-    assert_eq!(fe.get(2550), Some(&cp1251("КУПИТЬ ЗАПЧАСТИ ДЛЯ %s    ")[..]));
-    assert_eq!(fe.get(18161), Some(&cp1251("Испытатель")[..]));
+    let fe_strings = [
+        (539, "Class 3 / Modern", "Класс 3 / Модерн"),
+        (0, "Hello, World!", "Здравствуй, Мир!"),
+        (612, "n/a", "н/д"),
+        (521, "CLASSIC ERA", "КЛАССИКА"),
+        (300, "Normandie", "Нормандия"),
+        // the translation keeps the source's trailing blanks
+        (2550, "PARTS AVAILABLE FOR %s", "КУПИТЬ ЗАПЧАСТИ ДЛЯ %s    "),
+        (18161, "Test Driver", "Испытатель"),
+    ];
+    for (id, retail, repack) in fe_strings {
+        assert_eq!(fe.get(id), Some(&bytes(set.pick(nfs_devdata::per_set!(retail: retail, repack: repack)))[..]), "FEStrings {id}");
+    }
     assert_eq!(fe.get(3), None);
     let d = std::fs::read(r.join("FEData/Locale/FEStrings.loc")).unwrap();
     let tag = |o: u32| &d[o as usize..o as usize + 4];
     assert_eq!(tag(fe.block_offset(0).unwrap()), b"LOCL");
-    assert!((1..7).all(|l| tag(fe.block_offset(l).unwrap()) != b"LOCL"));
+    let other_locl = (1..7).filter(|&l| tag(fe.block_offset(l).unwrap()) == b"LOCL").count();
+    assert_eq!(other_locl, set.pick(nfs_devdata::per_set!(retail: 6, repack: 0)));
 
     let hud = LocTable::parse(std::fs::read(r.join("GameData/DashHud/hud.loc")).unwrap()).unwrap();
     assert_eq!(hud.index().len(), 252);
-    assert_eq!(hud.get(10), Some(&cp1251("передача")[..]));
-    assert_eq!(hud.get(12), Some(&cp1251("повреждения")[..]));
-    // the four ids both tables use: the HUD's own meaning
-    assert_eq!(hud.get(18161), Some(&cp1251("ПРИЗ  ")[..]));
-    assert_eq!(hud.get(18164), Some(&cp1251("Осмотреть предыдущую машину")[..]));
-    // the bytes of 0x80…0xBF block 0 holds: none in the front end's, `…` 0x85 twice in the HUD's
-    // ("настройки…", "выход…"); everything else is ASCII or a Cyrillic letter 0xC0…0xFF
-    let high = |t: &LocTable| -> Vec<u8> { t.ids().iter().filter_map(|&id| t.get(id.into())).flat_map(|s| s.iter().copied().filter(|b| (0x80..0xC0).contains(b))).collect() };
-    assert_eq!(high(&fe), Vec::<u8>::new());
-    assert_eq!(high(&hud), vec![0x85, 0x85]);
+    // the four ids both tables use (18161, 18164): the HUD's own meaning
+    let hud_strings = [
+        (10, "gear", "передача"),
+        (12, "damage", "повреждения"),
+        (18161, "WINNINGS", "ПРИЗ  "),
+        (18164, "Observe previous car", "Осмотреть предыдущую машину"),
+    ];
+    for (id, retail, repack) in hud_strings {
+        assert_eq!(hud.get(id), Some(&bytes(set.pick(nfs_devdata::per_set!(retail: retail, repack: repack)))[..]), "hud {id}");
+    }
+    // the bytes 0x80…0xBF block 0 holds, by count. Retail: the typographic quotes and dashes (0x91…0x94)
+    // and `…` 0x85. Repack: none in the front end's, `…` 0x85 twice in the HUD's ("настройки…",
+    // "выход…"); everything else is ASCII or a Cyrillic letter 0xC0…0xFF
+    let high = |t: &LocTable| -> std::collections::BTreeMap<u8, usize> {
+        let mut m = std::collections::BTreeMap::new();
+        for b in t.ids().iter().filter_map(|&id| t.get(id.into())).flat_map(|s| s.iter().copied().filter(|b| (0x80..0xC0).contains(b))) {
+            *m.entry(b).or_insert(0) += 1;
+        }
+        m
+    };
+    let map = |v: &[(u8, usize)]| v.iter().copied().collect::<std::collections::BTreeMap<u8, usize>>();
+    assert_eq!(high(&fe), map(set.pick(nfs_devdata::per_set!(retail: &[(0x85, 4), (0x91, 1), (0x92, 113), (0x93, 2), (0x94, 2)], repack: &[]))));
+    assert_eq!(high(&hud), map(set.pick(nfs_devdata::per_set!(retail: &[(0x85, 3), (0x92, 77)], repack: &[(0x85, 2)]))));
 }
 
 /// The `.mad` container walks to the last byte of every shipped movie, and every video chunk's
 /// bitstream is consumed to its payload length (`RE/notes/mad.md` §10).
 #[test]
 fn mad_frames_consume_their_payload() {
-    let root = need_game!();
+    let root = need_data_set!().0;
     let dir = root.join("FEData").join("Movies");
     let mut files = 0;
     for e in std::fs::read_dir(&dir).expect("Movies") {
@@ -837,7 +876,7 @@ fn mad_frames_consume_their_payload() {
 /// dwords differ.
 #[test]
 fn a_short_mad_frame_reads_its_last_macroblock_from_the_next_chunk() {
-    let root = need_game!();
+    let root = need_data_set!().0;
     let fnv = |s: &[u32]| s.iter().flat_map(|d| d.to_le_bytes()).fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
     for (name, n, digest) in [("ch6", 122usize, 0x5e7b_9bc3_800b_6e85u64), ("ch6", 148, 0x2da3_068a_9dc3_1b56), ("ch6", 999, 0x6156_c73a_2fd6_db02), ("ch4", 386, 0x4114_5de2_84e5_c7d0)] {
         let Ok(d) = std::fs::read(root.join("FEData").join("Movies").join(format!("{name}.mad"))) else { continue };
@@ -889,7 +928,7 @@ fn sky_bin_track_b_field_5() {
 /// `SCHl` stream — 2 channels at 22050 Hz, EA-XA — and decode to the header's 0x85 total.
 #[test]
 fn mad_audio_track_decodes() {
-    let root = need_game!();
+    let root = need_data_set!().0;
     let dir = root.join("FEData").join("Movies");
     for (name, frames) in [("EArts-av.mad", 0x01_031E), ("inPC-av.mad", 0x2E_F824)] {
         let Ok(d) = std::fs::read(dir.join(name)) else { continue };
@@ -898,6 +937,28 @@ fn mad_audio_track_decodes() {
         assert_eq!((pcm.channels, pcm.rate), (2, 22050), "{name}");
         assert_eq!(pcm.samples.len() / 2, frames, "{name}");
     }
+}
+
+/// The chapter movies' sound decodes to its whole length on every known set. The German 3.0 disc's `ch1`…`ch5`
+/// (`nfs_devdata::DE30_DIFFERS`) are the retail movies with another sound track: the same chunks and lengths, the
+/// video decoding to the same surfaces, only the `SC**` sound differs (2 × 22050 Hz EA-XA as the retail's); `ch6` has
+/// no sound on any set.
+#[test]
+fn chapter_movies_sound_decodes() {
+    let (root, set) = need_data_set!();
+    let dir = root.join("FEData").join("Movies");
+    let fnv = |s: &[i16]| s.iter().flat_map(|d| d.to_le_bytes()).fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
+    let mut got = Vec::new();
+    for (name, frames) in [("ch1", 3_305_259), ("ch2", 3_299_258), ("ch3", 3_219_488), ("ch4", 3_247_230), ("ch5", 3_307_500)] {
+        let d = std::fs::read(dir.join(format!("{name}.mad"))).expect("chapter movie");
+        let pcm = nfs_formats::schl::decode_all(&nfs_formats::mad::audio_track(&d)).expect("SCHl");
+        assert_eq!((pcm.channels, pcm.rate, pcm.samples.len() / 2), (2, 22050, frames), "{name}");
+        got.push(fnv(&pcm.samples));
+    }
+    // FNV-1a 64 of the decoded samples; the repack has the retail movies
+    const ENGLISH: [u64; 5] = [0x3da6_eed7_062b_1a67, 0xe098_8fbf_db0a_cf5d, 0x8653_8965_bd16_65c5, 0x87fa_8d90_9cb5_0d8d, 0x28df_a902_ccb6_17eb];
+    const GERMAN: [u64; 5] = [0x0408_d107_35bb_1964, 0x844e_6287_7068_a75b, 0x49e6_4540_7911_0c25, 0x37df_2968_3b47_be4a, 0xa667_5478_d060_fa64];
+    assert_eq!(got, set.pick(nfs_devdata::per_set!(retail: ENGLISH, repack: ENGLISH, de30: GERMAN)), "{got:#018x?}");
 }
 
 /// `Crp::bundle_of`'s order-sensitive partition (`RE/RENDERING.md` "Bundle order"), measured on
@@ -918,7 +979,7 @@ fn mad_audio_track_decodes() {
 /// `Base.flags & 0x6000` gate, `0x4836ac` for Static's unconditional catch-all).
 #[test]
 fn bundle_of_counts() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     let p = r.join("GameData").join("Track").join("alps.crp");
     let Ok(raw) = std::fs::read(&p) else {
         eprintln!("skipping: no alps.crp");
@@ -1039,7 +1100,7 @@ fn native_test_sav_round_trips_byte_for_byte() {
 /// builds out of `nfs5.exe`'s own records (`RE/notes/mad.md` §5).
 #[test]
 fn madtables_standard_match_the_image() {
-    let root = need_game!();
+    let root = need_data_set!().0;
     let Ok(exe) = std::fs::read(root.join("nfs5.exe")) else {
         eprintln!("skipping: nfs5.exe not found");
         return;
@@ -1054,3 +1115,4 @@ fn madtables_standard_match_the_image() {
     }
     assert_eq!(std.to_bytes(), image.to_bytes());
 }
+

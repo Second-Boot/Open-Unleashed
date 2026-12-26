@@ -1,10 +1,11 @@
 //! Audio decoder tests against the original game data (skipped with a message when the
-//! installation is absent). Decoded clips are written to /tmp/nfs-audio-check/ for listening.
+//! installation is absent, failing on data that is neither known set, `nfs_devdata::DataSet`).
+//! Decoded clips are written to /tmp/nfs-audio-check/ for listening.
 use nfs_formats::bigf::Bigf;
 use nfs_formats::bnk::{decode_ea_xa_frame, Bnk, Codec, EaXaState, PcmSample, PtHeader};
 use nfs_formats::schl::{Block, SchlStream};
 use std::path::{Path, PathBuf};
-use nfs_devdata::{dev_game_root as game_root, need_game};
+use nfs_devdata::{dev_game_root as game_root, need_data_set};
 
 const OUT_DIR: &str = "/tmp/nfs-audio-check";
 
@@ -119,7 +120,7 @@ fn pt_header_from_snd_coll_slot0() {
 
 #[test]
 fn snd_coll_bank() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     let d = std::fs::read(r.join("GameData/Sounds/SND_coll.bnk")).unwrap();
     let b = Bnk::parse(&d).unwrap();
     assert_eq!(b.slot_count(), 127);
@@ -142,14 +143,18 @@ fn snd_coll_bank() {
     assert!(matches!(b.decode_slot(&d, 200), Err(nfs_formats::FormatError::UnexpectedValue { .. })));
 }
 
+/// The speech bank: 161 entries on every known data set. The retail (and German 3.0) banks carry no codec-class tag and every one ends on a whole frame;
+/// the repack's banks (another encoding) are tagged class 7, two fewer, and 132 of them lack their trailing partial frame.
 #[test]
 fn speech_bank() {
-    let r = need_game!();
+    let (r, set) = need_data_set!();
     let v = std::fs::read(r.join("GameData/Speech/zzzxeng.viv")).unwrap();
     let big = Bigf::parse(&v).unwrap();
     assert_eq!(big.entries.len(), 161);
+    let mut classes = std::collections::BTreeSet::new();
     let mut padded_banks = 0;
     let mut banks = 0;
+    let mut samples = 0usize;
     let mut first: Option<(String, PcmSample)> = None;
     for e in &big.entries {
         if !e.name.ends_with(".bnk") || e.size < 20 {
@@ -160,12 +165,13 @@ fn speech_bank() {
         assert_eq!(b.slot_count(), 1, "{}", e.name);
         let h = b.header(0).unwrap();
         assert_eq!(h.codec().unwrap(), Codec::EaXa);
-        assert_eq!(h.codec_class, Some(7));
+        classes.insert(h.codec_class);
         assert_eq!(h.sample_rate, 11025);
         let pcm = b.decode_slot(d, 0).unwrap_or_else(|err| panic!("{}: {err}", e.name));
         assert_eq!(pcm.samples_per_channel(), h.sample_count.unwrap() as usize, "{}", e.name);
         assert!(pcm.padded_tail < 28, "{}", e.name);
         banks += 1;
+        samples += pcm.samples_per_channel();
         if pcm.padded_tail > 0 {
             padded_banks += 1;
         }
@@ -174,8 +180,12 @@ fn speech_bank() {
         }
     }
     let (name, pcm) = first.unwrap();
-    eprintln!("speech: {banks} banks decoded, {padded_banks} with a missing trailing partial frame (padded)");
-    assert_eq!(banks, 154);
+    eprintln!("speech: {banks} banks decoded, {samples} samples, {padded_banks} with a missing trailing partial frame (padded)");
+    // the German 3.0 bank (`nfs_devdata::DE30_DIFFERS`) is the retail one re-recorded: the same 161 names and the same
+    // `oneshots.txt` (so the same phrase ids), 156 untagged EA-XA banks at 11025 Hz, every one ending on a whole frame —
+    // 343.6 s of German speech for the retail's 256.9 s of English
+    assert_eq!((banks, padded_banks, samples), set.pick(nfs_devdata::per_set!(retail: (156, 0, 2_832_757), repack: (154, 132, 2_797_693), de30: (156, 0, 3_788_289))));
+    assert_eq!(classes.into_iter().collect::<Vec<_>>(), vec![set.pick(nfs_devdata::per_set!(retail: None, repack: Some(7), de30: None))], "the banks' codec classes");
     assert_eq!(pcm.rate, 11025);
     check_plausible(&pcm, &format!("speech {name}"));
     wav(&format!("speech_{}.wav", name.trim_end_matches(".bnk")), &pcm);
@@ -183,7 +193,7 @@ fn speech_bank() {
 
 #[test]
 fn engine_bank_sd6a() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     let v = std::fs::read(r.join("GameData/Sounds/sd6a.viv")).unwrap();
     let big = Bigf::parse(&v).unwrap();
     let d = big.get(&v, "sd6a.bnk").expect("sd6a.bnk entry");
@@ -219,7 +229,7 @@ fn engine_bank_sd6a() {
 
 #[test]
 fn engine_bank_sd6a16_pcm8() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     let v = std::fs::read(r.join("GameData/Sounds/sd6a16.viv")).unwrap();
     let big = Bigf::parse(&v).unwrap();
     let d = big.get(&v, "sd6a16.bnk").expect("sd6a16.bnk entry");
@@ -236,7 +246,7 @@ fn engine_bank_sd6a16_pcm8() {
 
 #[test]
 fn music_stream_first_two_seconds() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     let v = std::fs::read(r.join("GameData/Music/zzzymus.viv")).unwrap();
     let big = Bigf::parse(&v).unwrap();
     assert_eq!(big.entries.len(), 28);
@@ -291,7 +301,7 @@ fn music_stream_first_two_seconds() {
 
 #[test]
 fn music_stream_decode_all_short_track() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     let v = std::fs::read(r.join("GameData/Music/zzzymus.viv")).unwrap();
     let big = Bigf::parse(&v).unwrap();
     // the shortest stream (vic01, 258 blocks) keeps the full decode quick
@@ -306,7 +316,7 @@ fn music_stream_decode_all_short_track() {
 
 #[test]
 fn fesfx_planar_stereo() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     let d = std::fs::read(r.join("GameData/Sounds/fesfx.bnk")).unwrap();
     let b = Bnk::parse(&d).unwrap();
     assert_eq!(b.slot_count(), 54);
@@ -377,7 +387,7 @@ fn collision_bank_slots() {
 /// volume and root key, while the track ambience banks carry neither and take the parser's defaults.
 #[test]
 fn pt_patch_parameters() {
-    let r = need_game!();
+    let r = need_data_set!().0;
     let v = std::fs::read(r.join("GameData/Sounds/sd6a.viv")).unwrap();
     let big = Bigf::parse(&v).unwrap();
     let d = big.get(&v, "sd6a.bnk").expect("sd6a.bnk entry");

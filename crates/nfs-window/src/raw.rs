@@ -1,6 +1,8 @@
 //! The native handles of the window, from SDL's window properties, for wgpu's surface (raw-window-handle 0.6):
 //! macOS the NSWindow's content view (wgpu puts its own `CAMetalLayer` on it, raw-window-metal's sublayer), Windows the
-//! HWND, X11 the window and the Xlib display, Wayland the `wl_surface` and the `wl_display`.
+//! HWND, X11 the window and the Xlib display, Wayland the `wl_surface` and the `wl_display`, iOS SDL's Metal view, Android the
+//! `ANativeWindow` of SDL's surface view (a new one after the background: SDL's property follows it, so a surface made again
+//! from the window takes the new one).
 
 use crate::window::Window;
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle, WindowHandle};
@@ -47,7 +49,21 @@ impl Window {
             h.hinstance = std::num::NonZeroIsize::new(hinstance);
             return Ok(RawWindowHandle::Win32(h));
         }
-        #[cfg(all(unix, not(target_os = "macos")))]
+        #[cfg(target_os = "ios")]
+        {
+            // SDL's Metal view (its layer is a `CAMetalLayer`, which wgpu takes as it is)
+            let _ = props;
+            let view = NonNull::new(self.metal_view.cast()).ok_or(HandleError::Unavailable)?;
+            return Ok(RawWindowHandle::UiKit(raw_window_handle::UiKitWindowHandle::new(view)));
+        }
+        #[cfg(target_os = "android")]
+        {
+            // SAFETY: SDL's ANativeWindow for this window (NULL while the activity has no surface: in the background)
+            let w = unsafe { SDL_GetPointerProperty(props, SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, std::ptr::null_mut()) };
+            let w = NonNull::new(w).ok_or(HandleError::Unavailable)?;
+            return Ok(RawWindowHandle::AndroidNdk(raw_window_handle::AndroidNdkWindowHandle::new(w)));
+        }
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
         {
             if Self::video_driver() == "wayland" {
                 // SAFETY: SDL's wl_surface for this window
@@ -78,7 +94,15 @@ impl Window {
         {
             return Ok(RawDisplayHandle::Windows(raw_window_handle::WindowsDisplayHandle::new()));
         }
-        #[cfg(all(unix, not(target_os = "macos")))]
+        #[cfg(target_os = "ios")]
+        {
+            return Ok(RawDisplayHandle::UiKit(raw_window_handle::UiKitDisplayHandle::new()));
+        }
+        #[cfg(target_os = "android")]
+        {
+            return Ok(RawDisplayHandle::Android(raw_window_handle::AndroidDisplayHandle::new()));
+        }
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
         {
             let props = self.props();
             if Self::video_driver() == "wayland" {

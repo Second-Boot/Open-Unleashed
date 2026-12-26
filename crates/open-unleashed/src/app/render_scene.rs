@@ -478,6 +478,8 @@ impl App {
         self.photo_hint();
         // PORT-DEVIATION D63: the race panel and the A/B key's (`0`) message, after the hint (a photo-mode still cuts the sprites off there)
         self.panel_overlay();
+        // PLATFORM GLUE: the touch screen's pad
+        self.touch_overlay();
         // 0x425810: the race pointer, the frame's last HUD draw
         self.race_pointer_overlay();
         // `+0x100` for the next release, and sound 9 when the pointer crosses into a button

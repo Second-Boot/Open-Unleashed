@@ -81,7 +81,20 @@ pub fn auto_set(class: nfs_renderer::GpuClass) -> (Enhancements, nfs_renderer::G
         Some("strong") | Some("full") => nfs_renderer::GpuClass::Strong,
         _ => class,
     };
-    (if class == nfs_renderer::GpuClass::Weak { Enhancements::lite() } else { Enhancements::all() }, class)
+    let mut set = if class == nfs_renderer::GpuClass::Weak { Enhancements::lite() } else { Enhancements::all() };
+    // PLATFORM GLUE: a phone's screen has far more pixels than its GPU has time for: an iPhone 16 at 2556x1179 runs the full set at
+    // 37 fps, 46-50 with MetalFX's temporal scaler (67-50 %), 60 with its spatial one at 59 % (E34's level 6), the light set at 60
+    if cfg!(target_os = "ios") && class != nfs_renderer::GpuClass::Weak {
+        set.set_level(nfs_renderer::E38, nfs_renderer::UP_METALFX);
+        set.set_level(nfs_renderer::E34, 6);
+    }
+    // PLATFORM GLUE (Android): the realme 8 Pro's Adreno 618 (a weak GPU: the light set) draws a race at 2290x1080 in ~190 ms with the
+    // light set, ~125 ms with none (the main pass, fill-rate bound); at the 50 % render scale (E3's level 1) the light set takes ~67 ms
+    // (packaging/android/README.md, "Measured")
+    if cfg!(target_os = "android") {
+        set.set_level(nfs_renderer::E3, 1);
+    }
+    (set, class)
 }
 
 pub(crate) fn load_with(env: Option<&str>, file: Option<&str>) -> (Enhancements, Mode) {

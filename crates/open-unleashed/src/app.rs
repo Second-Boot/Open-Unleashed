@@ -73,7 +73,10 @@ mod init;
 mod photo;
 mod race_panel;
 mod race_shot;
+pub(crate) mod touch;
 mod fullscreen;
+mod gpu_owned;
+mod fe_car_cache;
 
 /// The enhancements' A/B key, the physical `0` (`App::enh_key`; PORT-DEVIATION D63).
 pub(crate) const ENH_KEY: nfs_window::keyboard::KeyCode = nfs_window::keyboard::KeyCode::Digit0;
@@ -256,6 +259,9 @@ pub(crate) struct App {
     pub(crate) opp_sort_keys: Vec<f32>,
     /// whether the audio has been put into its pause state (0x4AB150 / 0x4AB200)
     pub(crate) audio_paused: bool,
+    /// the current audio halt began as photo mode's own freeze of a playback (D46: port-only, the original has
+    /// neither the freeze nor its resume), so the music was left alone and is not re-picked at the resume
+    pub(crate) audio_halt_by_photo: bool,
     /// The results page whose billboard is open (not closing) this frame, set by `rebuild_scene`.
     pub(crate) results_billboard: Option<u32>,
     /// Which billboard is up: 0 none, 1 the pause menu, 2 its quit question, 10 + page a results
@@ -590,6 +596,8 @@ pub(crate) struct App {
     pub(crate) pace: Pacing,
     /// PORT-DEVIATION D63: the race panel and the A/B key's message (`app/race_panel.rs`); render-side, closed at every race start
     pub(crate) panel: race_panel::RacePanel,
+    /// PLATFORM GLUE: the touch screen (`touch.rs`)
+    pub(crate) touch: touch::TouchPad,
     /// the system pointer's visibility last handed to the window (`None` = never yet)
     pub(crate) pointer_hidden: Option<bool>,
     /// `--debug-menu`: the port's own text menu, which draws no `Pointer.fsh`, may be on show
@@ -632,6 +640,15 @@ pub(crate) struct Reflect {
 /// glare / lamp / weather / splat / streak draws, the pad icon atlas. Render-side only.
 #[derive(Default)]
 pub(crate) struct DrawHandles {
+    /// ISS36-VRAM-LEAK: while a race's resources are recorded (`gpu_owned.rs`), the renderer's capture depth under the race's capture
+    pub(crate) race_gpu: Option<usize>,
+    /// ISS36-VRAM-REUSE: what the race's track and sky uploads made, by their inputs (`nfs_renderer::UploadMemo`), with the track and
+    /// direction they were loaded for: kept from a race to its own next pass (the automatic replay, a restart), which loads under them
+    /// and gets every identical upload back instead of uploading again; given back with the race when it is left (`gpu_owned.rs`)
+    pub(crate) track_memo: Option<(String, bool, nfs_renderer::UploadMemo)>,
+    pub(crate) sky_memo: Option<(String, bool, nfs_renderer::UploadMemo)>,
+    /// ISS36-VRAM-LEAK: what the front end's own lamp sprites made (`fe_load_lamp_sprites`), given back when a race loads its own
+    pub(crate) fe_lamp_gpu: nfs_renderer::GpuSet,
     pub(crate) pad_atlas: Option<nfs_renderer::TextureId>,
     /// one dynamic mesh per drawn strip, `MAX_CAPACITY` vertices each
     pub(crate) skid_pool: Vec<nfs_renderer::MeshId>,
@@ -771,6 +788,11 @@ pub(crate) struct FrontEnd {
     pub(crate) dealer_row: Option<nfs_game::room::DealerRow>,
     /// the dealership's second car `[+0x2F8]` — the one being left while the row slides
     pub(crate) dealer_prev: Option<CarModel>,
+    /// ISS36-VRAM-REUSE: the last few car previews let go, kept uploaded (`fe_car_cache.rs`)
+    pub(crate) car_cache: crate::app::fe_car_cache::FeCarCache,
+    /// ISS36-VRAM-REUSE: every offscreen view made for a `NFS5.3DCAR` widget with a place of its own (`fe_room_items`); a screen
+    /// that needs one takes one no live screen shows instead of making another
+    pub(crate) car_view_pool: Vec<nfs_renderer::TextureId>,
     /// the room car's `car+0x3A8…+0x3B0`: half its LOD-5 model box, which `RCar::load` stores
     /// (0x445090) and the garage's shadow projector scales by (0x4E9D82 / 0x4E9D99)
     pub(crate) room_car_half: Option<Vec3>,
@@ -877,19 +899,13 @@ pub(crate) struct FrontEnd {
     pub(crate) pad_serial: u32,
     /// the combo whose list is open, by the flattened index `combo_sliders` uses
     pub(crate) layout_open_combo: Option<usize>,
-    /// a list whose scrollbar knob is being dragged: which list, where the grab was, and the
-    /// position it was on — `[this+0x104]` and `[this+0x108]` in the original (0x4D0973)
-    pub(crate) list_drag: Option<(usize, f32, usize)>,
-    /// the open combo's **own** scrollbar being dragged (§4.90's `FeListScrollBar`, not
-    /// `NFS5.VerticalSlider`) — same shape as `list_drag`: which combo, the grab's y
+    /// an open combo's or a list box's `FeListScrollBar` being dragged (§4.90): which widget, the grab's y
     /// (`combo_scroll_grab`), and the position it was on
     pub(crate) combo_drag: Option<(usize, f32, usize)>,
-    /// a held scrollbar arrow: which list, which way, and how long since the last step
-    pub(crate) list_repeat: Option<(usize, i32, u32)>,
     /// a held **combo drop-down's own** scrollbar arrow — `FeListScrollBar::onPress` 0x4DB040
-    /// (vtable 0x5B6A64, §4.101; a distinct class from `list_repeat`'s `NFS5.VerticalSlider`).
+    /// (vtable 0x5B6A64, §4.101; a list box's bar too).
     /// Arm 1/2 sets `[this+0xDC] = ∓1`, starts `0x529220(this, 0x96, 1)` — the same 150 ms
-    /// repeating timer `list_repeat`/`setting_repeat` use — stores the handle at `[+0xD8]` and
+    /// repeating timer `setting_repeat` uses — stores the handle at `[+0xD8]` and
     /// steps once immediately (slot 19, the direction). Every firing whose `[ev+8]` matches that
     /// handle and whose `[+0xEC] == [+0xF0]` (0x4DB1D0) steps again; the release 0x4DB180 kills
     /// the timer with 0x5292D0 and clears `[+0xD8]`/`[+0xDC]`. `(index, region, ms since last step)`.
@@ -942,10 +958,9 @@ pub(crate) struct FrontEnd {
     /// The dealership's `DealerCar.Car` / `.Colour` / `.IntColour` rows in a career — its own
     /// list (`fn dealer_cars`), not the quick race's catalogue index.
     pub(crate) dealer: DealerSel,
-    /// `[0x699FE0]` is `DealerCar.Car` — the showcase / compare screen was opened by
-    /// `SHOWCASE.DEALERCAR` (**0x50DB20**) rather than `CARCOMPARE.MERGEDCAR` (**0x50DCC0**) — see
-    /// `App::showcase_text`'s doc comment for the registration-table trail (corrected 2026-12-04)
-    pub(crate) compare_dealer: bool,
+    /// `[0x699FE0]`, the accessor the last `SHOWCASE.*` / `CARCOMPARE.*` callback handed to the
+    /// setter 0x50E6A0 (see [`CompareLeft`])
+    pub(crate) compare_left: CompareLeft,
     /// `Tournament.RemainingTracks`' row (its accessor's own index; `TOURNREMAININC` / `DEC`)
     pub(crate) remaining_sel: usize,
     /// Which row of `Parts.AllParts` the player has clicked — the accessor's own current index in
@@ -1194,6 +1209,55 @@ pub(crate) struct AfterRace {
 /// The front end's entry screen — main's 0x4D3420 call passes `"gamesetup"` (0x4B6C52).
 pub(crate) const FE_ENTRY: &str = "gamesetup";
 
+/// The accessor `[0x699FE0]` holds: what the last `SHOWCASE.*` / `CARCOMPARE.*` callback passed to the
+/// setter 0x50E6A0. The ten callbacks are registered by one run of blocks at 0x50C2AC...0x50C49B
+/// (each pushes its name, inserts it with 0x50E000 and stores the handler in the returned slot);
+/// each handler looks its accessor up by name (0x4B7AB0 / 0x5A134B) and calls 0x50E6A0 with it -
+/// the `SHOWCASE.*` ones first hand the accessor's car record (slot 36, `[vtable+0x90]`) to 0x508B70,
+/// which loads the car's showcase pack and `.loc`. `SHOWCASE.GENERICCAR` 0x50DA30 `GenericCar.Car`,
+/// `OWNEDCAR` 0x50DA80 `OwnedCars.Car`, `USEDCAR` 0x50DAD0 `UsedCar.Car`, `DEALERCAR` 0x50DB20
+/// `DealerCar.Car`, `MERGEDCAR` 0x50DB70 `zMergedList.Car`; `CARCOMPARE.GENERICCAR` 0x50DBC0,
+/// `OWNEDCAR` 0x50DC00, `USEDCAR` 0x50DC40, `DEALERCAR` 0x50DC80, `MERGEDCAR` 0x50DCC0 the same
+/// five accessors without the 0x508B70 call. The shipped layouts use only `SHOWCASE.DEALERCAR` and
+/// `CARCOMPARE.MERGEDCAR`; the layout of a mod (a garage with a showcase button) can use the others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CompareLeft {
+    #[default]
+    Merged,
+    Dealer,
+    Owned,
+    Used,
+    Generic,
+}
+
+impl CompareLeft {
+    /// The accessor a callback name sets, if it is one of the ten.
+    pub(crate) fn of_callback(name: &str) -> Option<Self> {
+        let (family, which) = name.split_once('.')?;
+        if !matches!(family, "SHOWCASE" | "CARCOMPARE") {
+            return None;
+        }
+        match which {
+            "MERGEDCAR" => Some(Self::Merged),
+            "DEALERCAR" => Some(Self::Dealer),
+            "OWNEDCAR" => Some(Self::Owned),
+            "USEDCAR" => Some(Self::Used),
+            "GENERICCAR" => Some(Self::Generic),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn accessor(self) -> &'static str {
+        match self {
+            Self::Merged => "zMergedList.Car",
+            Self::Dealer => "DealerCar.Car",
+            Self::Owned => "OwnedCars.Car",
+            Self::Used => "UsedCar.Car",
+            Self::Generic => "GenericCar.Car",
+        }
+    }
+}
+
 pub(crate) fn after_race_screens(a: &AfterRace) -> (Vec<&'static str>, &'static str, Option<&'static str>) {
     const E: &str = FE_ENTRY;
     if a.replay {
@@ -1245,7 +1309,7 @@ fn after_race_single(a: &AfterRace) -> (Vec<&'static str>, &'static str) {
 
 #[cfg(test)]
 mod after_race_tests {
-    use super::{AfterRace, after_race_screens};
+    use super::{AfterRace, CompareLeft, after_race_screens};
 
     /// the one-layer arms: history under the screen, no second layer
     fn run(a: AfterRace) -> (Vec<&'static str>, &'static str) {
@@ -1285,6 +1349,27 @@ mod after_race_tests {
         assert_eq!(net(4, false), (vec!["gamesetup"], "joingame"));
         // a pause-menu quit of a network race is caught first (0x4D3EF1)
         assert_eq!(run(AfterRace { game_type: 3, aborted: true, net: Some((1, true)), ..Default::default() }), (vec![], "gamesetup"));
+    }
+
+    /// The ten `SHOWCASE.*` / `CARCOMPARE.*` callbacks (registered 0x50C2AC...0x50C49B) each set
+    /// `[0x699FE0]` to their own accessor through 0x50E6A0; anything else sets nothing.
+    #[test]
+    fn showcase_callbacks_pick_their_accessor() {
+        for family in ["SHOWCASE", "CARCOMPARE"] {
+            for (which, acc) in [
+                ("MERGEDCAR", "zMergedList.Car"),
+                ("DEALERCAR", "DealerCar.Car"),
+                ("OWNEDCAR", "OwnedCars.Car"),
+                ("USEDCAR", "UsedCar.Car"),
+                ("GENERICCAR", "GenericCar.Car"),
+            ] {
+                let got = CompareLeft::of_callback(&format!("{family}.{which}")).expect("a registered callback");
+                assert_eq!(got.accessor(), acc);
+            }
+        }
+        assert_eq!(CompareLeft::of_callback("SHOWCASE.NOPE"), None);
+        assert_eq!(CompareLeft::of_callback("SELLCAR"), None);
+        assert_eq!(CompareLeft::default(), CompareLeft::Merged);
     }
 
     /// Test drives (0x4D4347…0x4D4736, 0x4D487E, 0x4D4A5A) and the career's three gates

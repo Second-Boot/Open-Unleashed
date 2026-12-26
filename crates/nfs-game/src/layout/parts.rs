@@ -289,15 +289,17 @@ impl LayoutScreen {
         if let Some(p) = e.pair("size") {
             return p;
         }
-        // **A `size` with one usable component overwrites only the width.** 0x4B5936 skips an
-        // empty token without emitting a value, so `size=150,` — the three identical
-        // `NFS5.Rectangle`s of `location.lay` §12, `locationMP.lay` §16 and `locationQK.lay` §16
-        // — parses to the single number 150, and the height stays whatever the template put
-        // there: `Rectangle.ctr`'s `size.value=50,50`. §4.116.
-        let given = e.parts_of("size");
-        if given.len() == 1 {
-            let h = self.box_template(e, depth).map(|(_, h)| h).unwrap_or(0.0);
-            return (given[0], h);
+        // **A point with one blank half is (n, 0) or (0, n)**, not "the template's other half":
+        // `size=150,` — the three identical `NFS5.Rectangle`s of `location.lay` §12,
+        // `locationMP.lay` §16 and `locationQK.lay` §16 — goes through `PointAttribute::slot4`
+        // 0x527B80, which cuts at the comma and evaluates both halves with 0x52DC40; the empty
+        // one answers 0 (0x530F41). The rectangle's `area` is `control.size.width,
+        // control.size.height` = 150 x 0, so nothing is drawn (the original's locationQK shows no
+        // black block under the info box, `RE/reference/2026-09-28/cmp_p10_locationQK.jpg`).
+        // The 0x4B58E9 tokeniser (skips an empty token) is the `fe.txt` option reader's, not this
+        // one's; the earlier reading (150 x 50) was wrong. `RE/notes/controls.md` §4.116.
+        if let Some(p) = e.pair_with_blank_half("size") {
+            return p;
         }
         // **A `size=` key present but carrying no token at all is (0, 0), not the template's
         // default.** The one shipped instance is `carcompare.lay` §14, a stray duplicate of
@@ -319,7 +321,7 @@ impl LayoutScreen {
         // comma pair (`size=150,`) is a different path and also 0: 0x52F84A…0x52F880 → the operand
         // reader 0x5309E0 → 0x530F0A → 0x530F2F, which only reports error 5 (0x531C30) and returns
         // `xor eax, eax` (0x530F41). CONFIRMED. `layouts.md` "carcompare, read 2026-09-29".
-        if given.is_empty() && e.get("size").is_some_and(|v| v.trim().is_empty()) {
+        if e.get("size").is_some_and(|v| v.trim().is_empty()) {
             return (0.0, 0.0);
         }
         if let Some(p) = self.box_template(e, depth) {

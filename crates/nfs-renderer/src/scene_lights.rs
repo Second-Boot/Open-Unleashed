@@ -182,6 +182,11 @@ pub struct Spots {
     pub n: u8,
     pub shadowed: u8,
     pub lamps: [SpotLamp; MAX_SPOTS],
+    /// ENHANCEMENT E15 (ISS32-ENH-OVERLAP): 0..1, how much of the camera's car's own light on the track the pair's spots take
+    /// over: the original's headlight projector (0x4526C0 / 0x452910) and its `HEAD` decal (0x453CA0) fade by it on the track
+    /// items, so the two lights do not stack (two pools, the original's hard near edge inside E15's beam); the cars keep the
+    /// original's light. 0 = the original's light whole (E15 off, no own spot, a view without the spots)
+    pub own_share: f32,
 }
 
 impl Spots {

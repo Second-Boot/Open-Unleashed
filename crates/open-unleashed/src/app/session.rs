@@ -40,8 +40,13 @@ impl App {
                     // made key): a recording, or the race panel's frames shown (a hidden window presents nothing: the surface is occluded)
                     .with_visible(!scripted || nfs_game::config::cfg().nfs_demo.is_set());
                 let window = Arc::new(event_loop.create_window(attrs).expect("window"));
+                // PLATFORM GLUE: the sound past the silent switch (the window is the screen there already: `nfs-window`)
+                #[cfg(target_os = "ios")]
+                super::touch::ios_setup();
                 self.fullscreen_start_pending = !scripted && super::fullscreen::start_fullscreen();
                 let mut renderer = Renderer::new(window.clone()).expect("renderer");
+                crate::perf_log::init();
+                super::fe_choices::set_low_end(nfs_game::enhanced::auto_set(renderer.gpu_class()).1);
                 // ENH-LITE: no stored choice and no `NFS_ENH` = the first run: a weak GPU (integrated, not
                 // Apple Silicon; or software) gets the light preset, any other the full defaults. Logged once;
                 // nothing is written (the file appears at the first change in the panel), so it is the same

@@ -14,11 +14,18 @@
 //!         [--career ID] [--mission] [--resim PACKAGE [--resim-out REPORT]]
 //!         [--net host[:PORT] | --net join:HOST[:PORT] [--net-name NAME]] [--net-browse SECS]
 //! open-unleashed --export-textures DIR
+//! open-unleashed --send | --send-to HOST[:PORT] --code NNNN | --receive DIR | --import FOLDER|ZIP|ISO DEST
+//! open-unleashed --setup | --setup-shot STATE --screenshot out.png
 //! ```
 
 /// The flags that take a value: the token after one of them is never a positional argument.
-const FLAGS_WITH_VALUE: [&str; 15] = [
+const FLAGS_WITH_VALUE: [&str; 20] = [
     "--export-textures",
+    "--setup-shot",
+    "--send-to",
+    "--code",
+    "--receive",
+    "--import",
     "--screenshot",
     "--perf-bench",
     "--autotest",
@@ -34,6 +41,9 @@ const FLAGS_WITH_VALUE: [&str; 15] = [
     "--resim",
     "--resim-out",
 ];
+
+/// PLATFORM GLUE: the flags that take two values (`--import <source> <destination>`).
+const FLAGS_WITH_TWO_VALUES: [&str; 1] = ["--import"];
 
 /// The flags that make a run scripted (no focus taken, see `NO_FOCUS`), by presence alone.
 const SCRIPTED_FLAGS: [&str; 5] = ["--autotest", "--screenshot", "--layout-sweep", "--record", "--resim"];
@@ -101,6 +111,21 @@ pub(crate) struct Cli {
     pub scripted: bool,
     /// ENHANCEMENT E41: `--export-textures <dir>`: write every texture of the install under its HD pack name into `<dir>` and quit
     pub export_textures: Option<String>,
+    /// PLATFORM GLUE (`transfer_cli.rs`): `--send`, the interactive console flow that sends the game data to a device on the Wi-Fi
+    pub send: bool,
+    /// PLATFORM GLUE: `--send-to <host[:port]>` (with `--code`): the same without questions
+    pub send_to: Option<String>,
+    /// PLATFORM GLUE: `--code <nnnn>`: the receiver's one-time code
+    pub code: Option<String>,
+    /// PLATFORM GLUE: `--receive <dir>`: a desktop receiver that installs into `<dir>`
+    pub receive: Option<String>,
+    /// PLATFORM GLUE: `--import <folder|zip|iso> <dest>`: extract the game data of a folder / ZIP / disc image into `<dest>`
+    pub import: Option<String>,
+    pub import_dest: Option<String>,
+    /// PLATFORM GLUE (`setup/`): `--setup`, show the first-start setup screen even when the game data is there
+    pub setup: bool,
+    /// PLATFORM GLUE: `--setup-shot <state>` (with `--screenshot <png>`): draw one state of the setup screen off screen and quit
+    pub setup_shot: Option<String>,
 }
 
 impl Cli {
@@ -112,6 +137,11 @@ impl Cli {
 
     /// The process's own arguments, the program name skipped.
     pub(crate) fn from_env() -> Self {
+        // PLATFORM GLUE (Android): no command line on a phone; `NFS_ARGS` (the activity's intent, `openunleashed.env`) is it
+        #[cfg(target_os = "android")]
+        if let Ok(a) = std::env::var("NFS_ARGS") {
+            return Self::parse(&a.split_whitespace().map(String::from).collect::<Vec<_>>());
+        }
         Self::parse(&std::env::args().skip(1).collect::<Vec<_>>())
     }
 
@@ -120,14 +150,14 @@ impl Cli {
         let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
         let mut positional = Vec::new();
         let mut options = Vec::new();
-        let mut skip = false;
+        let mut skip = 0u8;
         for a in args {
-            if skip {
-                skip = false;
+            if skip > 0 {
+                skip -= 1;
                 continue;
             }
             if a.starts_with("--") {
-                skip = FLAGS_WITH_VALUE.contains(&a.as_str());
+                skip = if FLAGS_WITH_TWO_VALUES.contains(&a.as_str()) { 2 } else { u8::from(FLAGS_WITH_VALUE.contains(&a.as_str())) };
                 continue;
             }
             // 0x4B60D0 reacts to '=', '[' and '@' in a token: those are registry options, not a track or a car
@@ -170,6 +200,14 @@ impl Cli {
             net_browse: value("--net-browse").and_then(|v| v.parse().ok()),
             scripted: SCRIPTED_FLAGS.iter().any(|f| has(f)),
             export_textures: value("--export-textures").cloned(),
+            send: has("--send"),
+            send_to: value("--send-to").cloned(),
+            code: value("--code").cloned(),
+            receive: value("--receive").cloned(),
+            import: value("--import").cloned(),
+            import_dest: args.iter().position(|a| a == "--import").and_then(|i| args.get(i + 2)).cloned(),
+            setup: has("--setup"),
+            setup_shot: value("--setup-shot").cloned(),
         }
     }
 }
@@ -215,6 +253,21 @@ mod tests {
         assert_eq!(c.laps, Some(3));
         assert_eq!(c.screenshot.as_deref(), Some("--record"));
         assert!(c.scripted);
+    }
+
+    #[test]
+    fn the_transfer_modes_read_their_values() {
+        let c = cli("--import disc.iso /data/game --code 1234 extra");
+        assert_eq!((c.import.as_deref(), c.import_dest.as_deref(), c.code.as_deref()), (Some("disc.iso"), Some("/data/game"), Some("1234")));
+        assert_eq!(c.positional, ["extra"], "both values of --import are consumed");
+        let c = cli("--send-to 192.168.1.5:9460 --code 0042");
+        assert_eq!((c.send_to.as_deref(), c.code.as_deref(), c.send), (Some("192.168.1.5:9460"), Some("0042"), false));
+        assert!(cli("--send").send);
+        let sh = cli("--setup-shot receive --screenshot a.png --setup");
+        assert_eq!((sh.setup, sh.setup_shot.as_deref(), sh.screenshot.as_deref()), (true, Some("receive"), Some("a.png")));
+        assert!(sh.positional.is_empty());
+        assert_eq!(cli("--receive /tmp/game").receive.as_deref(), Some("/tmp/game"));
+        assert!(c.positional.is_empty() && !c.scripted);
     }
 
     #[test]

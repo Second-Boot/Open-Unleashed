@@ -52,6 +52,10 @@ pub(crate) struct Flags {
     pub gpu_time: bool,
     /// TEST GLUE `NFS_TEST_GPU_ERROR`: one invalid texture at start-up (the uncaptured-error path)
     pub test_gpu_error: bool,
+    /// TEST GLUE `NFS_TEST_MESH_OOM=<n>[+]` (PORT-DEVIATION D73, ISS36-ARENA-OOM): the `n`-th mesh buffer pair the core makes (an arena
+    /// chunk or a dynamic mesh, counted from 1) is asked at a size the device refuses, so wgpu hands back invalid buffers as it does
+    /// when video memory is exhausted: on the first try only (the retry succeeds), or with `+` on every try from the `n`-th on
+    pub test_mesh_oom: Option<(u32, bool)>,
     /// ENHANCEMENT E37 `NFS_FSR_PASSTHROUGH` (Vulkan): FSR's own SPIR-V through wgpu's passthrough shaders
     pub fsr_passthrough: bool,
     /// ENHANCEMENT ENH-TEMPORAL diagnostic `NFS_TEMPORAL_DEBUG=<view>` (`temporal::Config::from_env`)
@@ -70,6 +74,13 @@ pub(crate) struct Flags {
     /// TEST GLUE `NFS_CPU_FRAME=1` (CPU-FRAME, with `--perf-bench`): the CPU time of the frame's stages and its command counts
     /// logged (`prof::cpu_span`), on from the start
     pub cpu_frame: bool,
+    /// TEST GLUE `NFS_E15_SHAPE=wide` (ENHANCEMENT E15, ISS32-ENH-OVERLAP variant B, for comparison stills): the round cone made wider
+    /// instead of the oval one; unset = the oval (variant A)
+    pub e15_wide: bool,
+    /// TEST GLUE `NFS_E15_GAIN=<x>` (ENHANCEMENT E15, ISS32-ENH-OVERLAP): the spots' strength in place of the shape's own, for tuning
+    pub e15_gain: Option<f32>,
+    /// TEST GLUE `NFS_E15_NEAR=<floor>,<metres>` (ENHANCEMENT E15, ISS32-ENH-OVERLAP): the foreground taper, for tuning
+    pub e15_near: Option<(f32, f32)>,
 }
 
 /// TEST GLUE `NFS_E50_PERF=<comma-separated parts>` (ENHANCEMENT E50, E50-PERF): each part puts one of E50-PERF's renderer changes
@@ -173,6 +184,11 @@ impl Flags {
             gpu_profile: std::env::var("NFS_GPU_PROFILE").ok(),
             gpu_time: std::env::var("NFS_GPU_TIME").is_ok(),
             test_gpu_error: std::env::var_os("NFS_TEST_GPU_ERROR").is_some(),
+            test_mesh_oom: std::env::var("NFS_TEST_MESH_OOM").ok().and_then(|v| {
+                let v = v.trim();
+                let (n, all) = v.strip_suffix('+').map_or((v, false), |n| (n, true));
+                Some((n.trim().parse().ok().filter(|&n| n > 0)?, all))
+            }),
             fsr_passthrough: std::env::var_os("NFS_FSR_PASSTHROUGH").is_some(),
             temporal_debug: std::env::var("NFS_TEMPORAL_DEBUG").ok(),
             near_debug: NearDebug::from_level(std::env::var("NFS_NEAR_DEBUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0)),
@@ -182,6 +198,12 @@ impl Flags {
             e9_recv: std::env::var("NFS_E9_RECV").map(|v| E9Recv::parse(&v)).unwrap_or_default(),
             e50_perf: std::env::var("NFS_E50_PERF").map(|v| E50Perf::parse(&v)).unwrap_or_default(),
             cpu_frame: std::env::var("NFS_CPU_FRAME").is_ok_and(|v| matches!(v.trim(), "1" | "2")),
+            e15_wide: std::env::var("NFS_E15_SHAPE").is_ok_and(|v| v.trim() == "wide"),
+            e15_gain: std::env::var("NFS_E15_GAIN").ok().and_then(|v| v.trim().parse().ok()),
+            e15_near: std::env::var("NFS_E15_NEAR").ok().and_then(|v| {
+                let (a, b) = v.split_once(',')?;
+                Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+            }),
         }
     }
 }

@@ -2,7 +2,6 @@ use crate::front::{Cmd, CmdList};
 use crate::{depth_bias_offset, Camera, FakeSortMode, LensProbe, LensRead, MaterialDesc, MeshData, Scene, Sprite, SpriteCompare, TextureData, Vertex};
 use anyhow::{Context, Result};
 use std::sync::Arc;
-use wgpu::util::DeviceExt;
 use nfs_window::Window;
 
 mod csm;
@@ -23,6 +22,7 @@ pub(crate) use blur_obj::blur_obj_source;
 mod fill;
 mod init;
 mod resources;
+pub(crate) use resources::UPLOAD_FAILURES;
 mod materials;
 mod refl;
 mod readback;
@@ -364,7 +364,8 @@ struct FreeMeshSlot {
 
 /// ENHANCEMENT ENH-LIVELEAK: what the GPU side holds, for the live-build log and the leak checks (`Renderer::resource_stats`).
 /// `*_live` leave out the released slots; `*_bytes` are the live textures' base + mip levels and the live meshes' vertex + index bytes;
-/// `arena_bytes` is every arena buffer ever made (the shared chunks the static meshes are carved from) plus the dynamic meshes' own.
+/// `arena_bytes` is every arena buffer held (the shared chunks the static meshes are carved from; ISS36-VRAM-LEAK: a chunk whose meshes
+/// are all released is dropped) plus the live dynamic meshes' own; `arena_chunks` the chunks held.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ResourceStats {
     pub textures: usize,
@@ -374,7 +375,9 @@ pub struct ResourceStats {
     pub meshes_live: usize,
     pub mesh_bytes: u64,
     pub arena_bytes: u64,
+    pub arena_chunks: usize,
     pub materials: usize,
+    pub materials_live: usize,
 }
 
 /// The arena the static meshes are carved from: a vertex and an index buffer, filled front to back.
@@ -469,6 +472,8 @@ struct GpuMaterial {
     sky_map: bool,
     /// the diffuse texture, kept so the bind group can be rebuilt (`set_trilinear`)
     texture: TextureId,
+    /// ISS36-VRAM-LEAK: released (its owner let it go): its bind groups sample the white image
+    released: bool,
     /// the specular map
     env: TextureId,
     /// ENHANCEMENT E8
@@ -526,6 +531,12 @@ fn make_scene_sampler(device: &wgpu::Device, clamp_u: bool, clamp_v: bool, mip: 
 }
 
 pub(crate) struct Core {
+    /// PLATFORM GLUE (Android): the instance and the window, for a new surface after the background (`recreate_surface`)
+    #[cfg(target_os = "android")]
+    android_surface: (wgpu::Instance, Arc<Window>),
+    /// PLATFORM GLUE (Android): the window's native surface went (the activity paused) under a frame: no frames until `recreate_surface`
+    #[cfg(target_os = "android")]
+    android_lost: bool,
     /// the meshes, textures, materials and the writes deferred to the encoder
     res: state::Resources,
     /// the mesh pipelines and the shader modules they are built from
@@ -700,7 +711,7 @@ struct Upscaling {
     /// ENHANCEMENT E34 (temporal levels): the same slot also holds MetalFX's temporal scaler (macOS): which backend `temporal` is, and E34's own
     /// state (unavailable / failed)
     temporal_kind: Option<crate::upscale::UpscalerKind>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     mfxt_state: BackendState,
     /// ENHANCEMENT E37: the frame being encoded goes through FSR
     temporal_active: bool,
@@ -712,7 +723,7 @@ struct Upscaling {
     temporal_last_frame: u64,
     /// ENHANCEMENT E34: the upscaler backend (built at first use) and its state (unavailable: logged once)
     upscaler: Option<Box<dyn crate::upscale::Upscaler>>,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
     upscale_state: BackendState,
     /// ENHANCEMENT E34: the frame being encoded goes through the upscaler (set by `encode_with_gamma_inner`)
     upscale_active: bool,

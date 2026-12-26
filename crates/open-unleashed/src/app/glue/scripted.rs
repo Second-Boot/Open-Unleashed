@@ -1281,7 +1281,18 @@ impl App {
         let Some(spec) = nfs_game::config::cfg().nfs_shot_ticks.as_str() else { return };
         let Some((path, ticks)) = spec.rsplit_once('@') else { return };
         let replaying = self.replay.stream.as_ref().is_some_and(|r| matches!(r.mode, nfs_game::replay::Mode::Playing | nfs_game::replay::Mode::Exhausted));
-        if self.glue.session_races > 1 || replaying || !ticks.split(',').any(|t| t.trim().parse::<u64>().ok() == Some(self.tick)) {
+        if !ticks.split(',').any(|t| t.trim().parse::<u64>().ok() == Some(self.tick)) {
+            return;
+        }
+        // **TEST GLUE** `NFS_SHOT_REPLAY=1`: the stills of the first race's automatic replay pass instead (`<prefix>.replay.t<tick>.png`),
+        // the pass that takes the track's uploads back from the race's own (ISS36-VRAM-REUSE; `NFS_RACE_REUSE=0` is the reference)
+        if nfs_game::config::cfg().nfs_shot_replay.is_on() {
+            if replaying {
+                self.write_race_still(&format!("{path}.replay.t{}.png", self.tick));
+            }
+            return;
+        }
+        if self.glue.session_races > 1 || replaying {
             return;
         }
         let out = format!("{path}.t{}.png", self.tick);

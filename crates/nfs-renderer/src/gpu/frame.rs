@@ -72,10 +72,21 @@ fn item_pipelines(mat: &GpuMaterial, item: &crate::DrawItem, mirror: bool, layer
 
 impl Core {
     pub fn render(&mut self, scene: &Scene, camera: &Camera) -> Result<()> {
+        // PLATFORM GLUE (Android): no surface until the resume makes a new one (`android_surface_gone`)
+        #[cfg(target_os = "android")]
+        if self.android_lost {
+            self.flush_writes();
+            return Ok(());
+        }
         self.presenter.before_acquire(&self.surface);
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+                #[cfg(target_os = "android")]
+                if self.android_surface_gone() {
+                    self.flush_writes();
+                    return Ok(());
+                }
                 self.configure_surface();
                 self.flush_writes();
                 return Ok(());

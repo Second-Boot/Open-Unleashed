@@ -549,11 +549,14 @@ pub struct Mission {
     pub police: bool,
     /// `+0x28 == 2`: track driven backwards.
     pub backwards: bool,
-    /// `+0x2A`: the value the mission puts into the player slot's `.CABRIODOWN` accessor (id 0x24C,
-    /// `0x4EEF48`, the only writer of that accessor in the game). Set on four coupé missions and clear
-    /// on every open-top one, so its effect on the car model is not explained by the data
-    /// (`RE/notes/skill-tests.md` §2).
-    pub cabrio_down: bool,
+    /// `+0x2A`: the player's **`.PASSENGER`** (id 0x24C, `carinfo+0x520`): 0x4EEDA0, for the player's car
+    /// (kind 1) in a mission (`Game.GameType` 9), pushes `movzx byte [0x51AE80()+0x2A]` with id 0x24C
+    /// (0x4EEF39…0x4EEF5A), the only writer of that id. The registry triple 0x5D3964 is
+    /// `{0x24C, 0x6585AC = carinfo+0x520, ".PASSENGER"}` — **not** `.CABRIODOWN` (0x24B, `carinfo+0x50C`,
+    /// triple 0x5D3958), which this field was called until 2026-12-14. Slot 19's race branch copies it to
+    /// style slot 59 (`car+0x658`, 0x43AEC4…0x43AECC), the `Passenger` article (type 0x3B, variant 1, in
+    /// `993`, `996`, `f996`, `gt2`, `gt3`). Set (1) on `1m11`, `2m04`, `3m02`, `3m10`: the passenger rides along.
+    pub passenger: u8,
     /// `0M01` … `3m11`.
     pub code: String,
     /// Traffic level 0..3 → `{0, 2, 4, 8}` cars.
@@ -644,7 +647,7 @@ pub fn parse_missions(data: &[u8]) -> Result<Vec<Mission>, FormatError> {
             scene: i16_le(r, 0x24, what)?,
             police: r[0x26] != 0,
             backwards: i16_le(r, 0x28, what)? == 2,
-            cabrio_down: r[0x2A] != 0,
+            passenger: r[0x2A],
             code: fixed_str(r, 0x3F, 8, what)?,
             traffic_level: i16_le(r, 0x54, what)?,
             skill: i16_le(r, 0x56, what)?,

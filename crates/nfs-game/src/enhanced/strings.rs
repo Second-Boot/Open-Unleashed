@@ -21,6 +21,9 @@ pub const STR_LITE: u32 = STRING_BASE + 9;
 pub const STR_AUTO: u32 = STRING_BASE + 10;
 pub const STR_AUTO_NOTICE: u32 = STRING_BASE + 11;
 pub const STR_AUTO_NET: u32 = STRING_BASE + 12;
+/// PORT-DEVIATION D72: the Quick Race police row's caption and its hint (present in every run, [`with_police`]).
+pub const STR_POLICE: u32 = STRING_BASE + 5000;
+pub const STR_POLICE_HELP: u32 = STRING_BASE + 5001;
 /// Row `i`'s caption is `STR_NAME + i`, its help `STR_HELP + i`.
 pub const STR_NAME: u32 = STRING_BASE + 100;
 pub const STR_HELP: u32 = STRING_BASE + 200;
@@ -50,6 +53,7 @@ const ID_RANGES: &[(&str, u32, u32)] = &[
     ("vrow", STR_VROW, STR_VROW + 200),
     ("group", STR_GROUP, STR_GROUP + GROUPS.len() as u32),
     ("reason", STR_REASON, STR_REASON + nfs_renderer::ENHANCEMENT_DEPENDS.len() as u32 * 3),
+    ("police", STR_POLICE, STR_POLICE_HELP + 1),
 ];
 
 /// No two of `r`'s ranges overlap, every range is non-empty and above the original's ids (below 20 000).
@@ -207,8 +211,26 @@ pub fn reason_text(dep: &nfs_renderer::EnhancementDependency, by: u8, russian: b
     }
 }
 
+/// PORT-DEVIATION D72: the original's strings plus the two of the Quick Race police row, in the install's language.
+pub fn with_police(mut s: Strings) -> Strings {
+    let ru = is_russian(&s);
+    for (id, en, rus) in [(STR_POLICE, "police", "полиция"), (STR_POLICE_HELP, "Chased by the police: the cops race", "Погоня полиции: гонка с копами")] {
+        let t = text_row(en, rus, ru);
+        s.fe_by_id.insert(id, t.clone());
+        s.by_id.insert(id, t);
+    }
+    s
+}
+
+/// The front end's strings as a run uses them: [`with_extras`] when the front-end additions exist in this run
+/// ([`super::enabled`]), else the original's with the police row's two ([`with_police`], every run).
+pub fn port_strings(s: Strings) -> Strings {
+    if super::enabled() { with_extras(s) } else { with_police(s) }
+}
+
 /// The original's strings plus the port's own ([`STRING_BASE`] and up), in the install's language.
-pub fn with_extras(mut s: Strings) -> Strings {
+pub fn with_extras(s: Strings) -> Strings {
+    let mut s = with_police(s);
     let ru = is_russian(&s);
     let mut put = |id: u32, en: &str, rus: &str| {
         let t = text_row(en, rus, ru);

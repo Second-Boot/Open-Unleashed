@@ -85,6 +85,8 @@ pub enum Button {
 
 /// The port's own `Gamepads` state (the SDL context lives in [`Devices`]).
 pub struct Gamepads {
+    /// PLATFORM GLUE: a pad on the touch screen (the application's), read as a standard pad
+    virtual_pad: Option<PadSnapshot>,
     devices: Option<Devices>,
     /// the left stick's X / Y, the right stick's Y past [`MENU_STICK`] and the left / right trigger past
     /// [`MENU_TRIGGER`] at the last motion event (the front end's keys)
@@ -130,6 +132,9 @@ struct Device {
     /// the force-feedback device of a non-pad joystick SDL can drive ([`crate::ff::HapticWheel`])
     haptic: Option<crate::ff::HapticWheel>,
     name: String,
+    /// PLATFORM GLUE (Android TV): a device with fewer than two axes and no hat (the TV's remote, its IR receiver, the virtual remote and
+    /// search devices, which Android lists as pads); kept behind every other device, see [`Devices::open`]
+    trailing: bool,
 }
 
 impl Drop for Device {
@@ -246,7 +251,13 @@ impl Devices {
                 wheel = ty == SDL_JOYSTICK_TYPE_WHEEL,
                 "joystick connected"
             );
-            self.list.push(Device { id, joy, pad, face, kind, haptic, name });
+            // PLATFORM GLUE (Android TV): the TV lists its remote and its system input devices as pads, ahead of a real one,
+            // and the race's bindings name a device by its place in this list (the first pad's at the defaults): such a
+            // device (fewer than two axes, no hat: the Xiaomi remote's consumer-control device reports one axis) goes behind the others, so a real pad plugged in later is still the first; the
+            // remote stays a device (its keys still move through the menus)
+            let trailing = cfg!(target_os = "android") && SDL_GetNumJoystickAxes(joy) < 2 && SDL_GetNumJoystickHats(joy) <= 0;
+            let at = self.list.iter().position(|d| d.trailing).filter(|_| !trailing).unwrap_or(self.list.len());
+            self.list.insert(at, Device { id, joy, pad, face, kind, haptic, name, trailing });
         }
     }
 
@@ -402,7 +413,7 @@ impl Gamepads {
 
     /// The pads' state over `devices` (`None`: no device layer), nothing latched, armed or queued yet.
     fn with_devices(devices: Option<Devices>) -> Self {
-        Self { devices, stick_latch: [false; 5], menu_hold: Default::default(), rumbler: Default::default(), rumble_test: None, trigger_rumble: false, records_buf: Vec::new(), haptic_armed: false, ff_hotplug: false, pad_hotplug: false, last_pad: None }
+        Self { devices, stick_latch: [false; 5], menu_hold: Default::default(), rumbler: Default::default(), rumble_test: None, trigger_rumble: false, records_buf: Vec::new(), haptic_armed: false, ff_hotplug: false, pad_hotplug: false, virtual_pad: None, last_pad: None }
     }
 
     /// TOOLING (the server's headless re-simulation): no device layer at all, as on a machine where SDL's joystick support is
@@ -453,7 +464,25 @@ impl Gamepads {
     /// buttons), `None` without one — for code that reads a pad directly rather than through the
     /// bindings.
     pub fn pad_snapshot(&self) -> Option<PadSnapshot> {
-        self.devices.as_ref()?.list.iter().find_map(Device::snapshot)
+        let real = self.devices.as_ref().and_then(|d| d.list.iter().find_map(Device::snapshot));
+        let Some(v) = self.virtual_pad else { return real };
+        // the touch screen's pad beside a real one: either's controls press, as in `records_into`
+        let mut p = real.unwrap_or_default();
+        for (a, b) in p.sticks.iter_mut().zip(v.sticks) {
+            if b != 0 {
+                *a = b;
+            }
+        }
+        for (a, b) in p.triggers.iter_mut().zip(v.triggers) {
+            *a = (*a).max(b);
+        }
+        for (a, b) in p.dpad.iter_mut().zip(v.dpad) {
+            *a |= b;
+        }
+        for (a, b) in p.buttons.iter_mut().zip(v.buttons) {
+            *a |= b;
+        }
+        Some(p)
     }
 
     /// Drain SDL's events, open / drop hot-plugged devices, queue the front end's pad keys
@@ -466,6 +495,12 @@ impl Gamepads {
     /// the left stick steering for a control no binding read) is gone; only the front end's
     /// navigation keys stay the port's own (PORT-DEVIATION D10).
     pub fn poll(&mut self, input: &mut InputState) {
+        if self.devices.is_none() && self.virtual_pad.is_some() {
+            let mut records = std::mem::take(&mut self.records_buf);
+            self.records_into(&mut records);
+            input.set_pads(&records);
+            self.records_buf = records;
+        }
         let Some(d) = self.devices.as_mut() else { return };
         // the application's loop pumps SDL and parks the pads' events (`feed`); a program without it (the tools, the
         // tests) pumps here
@@ -729,8 +764,12 @@ impl Gamepads {
     /// only game devices (pads, wheels, sticks, pedals), so here every device is a pad and the two
     /// lists come out the same.
     pub fn devices(&self) -> Vec<(String, bool)> {
-        let Some(d) = self.devices.as_ref() else { return Vec::new() };
-        d.list.iter().map(|x| (x.name.clone(), true)).collect()
+        let mut v: Vec<(String, bool)> = self.devices.as_ref().map_or_else(Vec::new, |d| d.list.iter().map(|x| (x.name.clone(), true)).collect());
+        // it folds into a real standard pad when there is one (`records_into`)
+        if self.virtual_pad.is_some() && !self.real_pad() {
+            v.push(("Touch screen".to_string(), true));
+        }
+        v
     }
 
     /// Every device's reading as the original's device record (`bindings::PadRecord`): see
@@ -748,8 +787,39 @@ impl Gamepads {
     /// buffer).
     pub fn records_into(&self, out: &mut Vec<PadRecord>) {
         out.clear();
-        let Some(d) = self.devices.as_ref() else { return };
-        out.extend(d.list.iter().map(Device::record));
+        if let Some(d) = self.devices.as_ref() {
+            out.extend(d.list.iter().map(Device::record));
+        }
+        let Some(v) = self.virtual_pad.as_ref() else { return };
+        let touch = pad_record(v);
+        // a real pad beside it: one pad to the bindings, either's controls press
+        match out.iter_mut().find(|r| r.standard) {
+            Some(r) => {
+                for (slot, on) in [(0, v.sticks[0] != 0), (1, v.sticks[1] != 0), (2, v.triggers[0] != 0), (3, v.sticks[2] != 0), (4, v.sticks[3] != 0), (5, v.triggers[1] != 0)] {
+                    if on {
+                        r.axes[slot] = touch.axes[slot];
+                    }
+                }
+                for (b, t) in r.buttons.iter_mut().zip(touch.buttons) {
+                    *b |= t;
+                }
+            }
+            None => out.push(touch),
+        }
+    }
+
+    /// PLATFORM GLUE: a real standard pad is connected, and the touch screen's has no need to show. Standard pads only: iOS can list
+    /// the phone's own accelerometer as a joystick.
+    pub fn real_pad(&self) -> bool {
+        self.devices.as_ref().is_some_and(|d| d.list.iter().any(|x| x.record().standard))
+    }
+
+    /// PLATFORM GLUE: what the pad on the touch screen presses now. Its first call connects it, as a pad's hot plug does.
+    pub fn set_virtual_pad(&mut self, pad: PadSnapshot) {
+        if self.virtual_pad.is_none() {
+            self.pad_hotplug = true;
+        }
+        self.virtual_pad = Some(pad);
     }
 
     /// The connected devices' axis sets, in connection order — what `NFS5.DEADZONE` draws from.

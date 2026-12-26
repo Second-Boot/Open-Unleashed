@@ -102,11 +102,12 @@ pub struct EngineInput {
     pub engine_level: u8,
     /// `(shift timer, specs[0x54] shift ticks)` while an upshift is in progress
     pub shift: Option<(u32, u32)>,
-    /// `[ebp+0x13]` of 0x4AA050: `0x443EE0()`'s answer, stored **only** on the jump table's
-    /// default arm (views 1, 5…14, > 15) when `byte[0x627F43] & 8` (viewId <= 1) — so view 1 alone
-    /// (0x4AA264, 0x4AA28E…0x4AA2B9; views 0 and 15 take the mode-1 arm 0x4AA279 and leave it 0).
-    /// It halves the engine gain (0x4AA884…0x4AA89C) and gates the wind (0x4AA4D8). MEDIUM only in
-    /// what `0x443EE0` means.
+    /// `[ebp+0x13]` of 0x4AA050: `0x443EE0()`'s answer — the **player's car is open**, its `.tpg`
+    /// `noroof` or its `.CABRIODOWN` (`nfs_game::camera::car_is_open`) — stored **only** on the jump
+    /// table's default arm (views 1, 5…14, > 15) when `byte[0x627F43] & 8` (viewId <= 1) — so view 1
+    /// alone (0x4AA264, 0x4AA28E…0x4AA2B9; views 0 and 15 take the mode-1 arm 0x4AA279 and leave it
+    /// 0). It halves the engine gain (0x4AA884…0x4AA89C) and gates the wind (0x4AA4D8). CONFIRMED
+    /// (`nfs_game::camera::audio_open_flag`); the name is the port's older reading of `0x443EE0`.
     pub attached_exterior: bool,
     /// view 0x0C **during a replay's playback** (`[0x5E99F4] >= 2`, 0x4AA072…0x4AA083): the
     /// distance gain is `2 · 20000/(d+15)` instead of `2048/(d+2)` (§4.1)

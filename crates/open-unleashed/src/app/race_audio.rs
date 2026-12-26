@@ -50,13 +50,16 @@ impl App {
         if let (Some(a), Some(amb)) = (&self.snd.audio, self.snd.ambience.as_mut()) {
             amb.thunder_update(a);
         }
+        // `0x443EE0`: the player's car is open (`noroof` or `.CABRIODOWN`), not a camera test
+        let open_car = self.player_car_open();
         // `Voice_play`'s strip filter (0x4A9FA8…0x4AA03B, `nfs_audio::mixer::voice_play_filter`):
         // 3000 Hz on every updated voice of the SFX / AI / ambience banks in the cockpit —
-        // `[0x627F43] & 8` (view ≤ 1), `0x443EE0` not exterior (this port's `interior`, the driver
-        // view, MEDIUM as in `nfs_game::camera::audio_mode`) and the view word not 0 / 0xF —
-        // open (0xFFFF) elsewhere, nothing at `AUDIOQUALITY` ≥ 2
+        // `[0x627F43] & 8` (view ≤ 1), `0x443EE0` answering 0 (the player's car closed) and the
+        // view word not 0 / 0xF — open (0xFFFF) elsewhere, nothing at `AUDIOQUALITY` ≥ 2.
+        // *(Until 2026-12-14 the port read `0x443EE0` as "not the driver view" and filtered the
+        // 550 Spyder's and a roof-down cabriolet's driver view too.)*
         {
-            let cockpit = view <= 1 && view == nfs_game::camera::VIEW_DRIVER as u16 && !matches!(view, 0 | 0xF);
+            let cockpit = nfs_game::camera::cockpit_filtered(view, view <= 1, open_car);
             let filter = nfs_audio::mixer::voice_play_filter(false, self.snd.audio_settings.audio_quality, cockpit);
             if let Some(s) = self.snd.sfx.as_mut() {
                 s.filter = filter;
@@ -413,13 +416,12 @@ impl App {
         if let (Some(a), Some(e)) = (&self.snd.audio, self.snd.engine_sound.as_mut()) {
             // view mode: the audio mode follows the view id the camera stands for
             // (`nfs_game::camera::audio_mode`, `engine-audio.md` §4.2) — 1 for the bumper view,
-            // 2 for the chase views, 0 (the `.cct`/`.clt` cockpit layers) for the driver view and
-            // 3 for the detached trackside camera.
+            // 2 for the chase views, on the driver view 0 (the `.cct`/`.clt` cockpit layers) for a
+            // closed car and 1 for an open one (`0x443EE0`), and 3 for the detached trackside camera.
             // `[0x627F43] & 8` is **`viewId <= 1`** (0x46596B…0x465986), not this port's earlier
             // "any view but 0x0C / 0x14": views 5…14 and above 15 are detached and take mode 3.
             let attached = view <= 1;
-            let interior = view == nfs_game::camera::VIEW_DRIVER as u16;
-            let mode = nfs_game::camera::audio_mode(view, attached, interior);
+            let mode = nfs_game::camera::audio_mode(view, attached, open_car);
             // the car's `+0x330` (0x4A7753…0x4A7790 → 0x4AA050's distance, 0x4A7862 its angle, 0x4A7918
             // its `cos`), not the draw origin `car_pos`, which sits the body lift below it. *(Until
             // 2026-10-24 the port measured from the draw origin: in the cockpit 1.11 m for the
@@ -440,9 +442,9 @@ impl App {
                 nfs_audio::engine::EngineInput {
                     // §4.3's last line: `[0x627F43] & 8` and `0x443EE0()` halve the engine gain
                     // `[ebp+0x13]`: stored only on the jump table's default arm (views 1, 5…14,
-                    // > 15) when attached — view 1 — never on views 0 / 15 (0x4AA279). The port
-                    // had it on view 0 until 2026-09-26.
-                    attached_exterior: !matches!(view, 0 | 2..=4 | 15) && attached && !interior,
+                    // > 15) when attached — view 1 — never on views 0 / 15 (0x4AA279), and only
+                    // for an open car. The port had it on view 0 until 2026-09-26.
+                    attached_exterior: nfs_game::camera::audio_open_flag(view, attached, open_car),
                     // `[0x5E99F4] >= 2`: a replay playing back (2) or run out (3)
                     view_0c_replay: view == 0x0C
                         && self.replay.stream.as_ref().is_some_and(|r| matches!(r.mode, nfs_game::replay::Mode::Playing | nfs_game::replay::Mode::Exhausted)),
@@ -538,9 +540,9 @@ impl App {
             // pan above (0 on view 0, negated under `MIRROR`) — the port had its own un-mirrored
             // pan here and "not 0x0C / 0x14" for the turbo's attached test until 2026-09-26
             let attached = view <= 1;
-            let interior = view == nfs_game::camera::VIEW_DRIVER as u16;
-            let mode = nfs_game::camera::audio_mode(view, attached, interior);
-            let exterior = !matches!(view, 0 | 2..=4 | 15) && attached && !interior;
+            let mode = nfs_game::camera::audio_mode(view, attached, open_car);
+            let exterior = nfs_game::camera::audio_open_flag(view, attached, open_car);
+            tracing::trace!(tick = nfs_audio::trace_tick(), view, open_car, mode, exterior, filter = ?s.filter, gain = self.snd.engine_sound.as_ref().map(|e| e.gain()), "0x443EE0 view arms");
             if let Some(e) = &self.snd.engine_sound {
                 // `A`, or `12800/(d+1)` on view 0x0C (0x4AA3B2…0x4AA3E1)
                 let road_a = if view == 0x0C { nfs_audio::fix_atten(0x64_0000, 0x1_0000, 7, dist) } else { e.road_gain() };

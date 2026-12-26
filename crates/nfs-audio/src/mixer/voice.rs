@@ -222,7 +222,8 @@ impl LowPass {
 /// The value `Voice_play`'s update hands 0x565F00 (0x4A9FA8…0x4AA03B): nothing (`None`) for the
 /// player's engine banks (`[0x6564A0]` / `[0x6564B0]`, kinds 0 and 1) or at `AUDIOQUALITY`
 /// `[0x657C98]` ≥ 2; else **0xBB8** (3000 Hz) when `[0x627F43] & 8` (view ≤ 1), `0x443EE0` says
-/// not exterior and the view word `[0x627F3C]` is neither 0 nor 0xF — the cockpit — and **0xFFFF**
+/// the player's car is closed (no `noroof`, roof not down) and the view word `[0x627F3C]` is
+/// neither 0 nor 0xF — a closed car's cockpit, `nfs_game::camera::cockpit_filtered` — and **0xFFFF**
 /// (no filter) otherwise. Only the update of a playing voice runs it: a start returns before
 /// (0x4A9DC9…0x4A9E03).
 pub fn voice_play_filter(player_engine_bank: bool, audio_quality: u8, cockpit: bool) -> Option<i32> {

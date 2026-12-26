@@ -134,7 +134,7 @@ impl Gamepads {
     pub fn haptic_arm(&mut self, total: i32) -> Option<bool> {
         self.haptic_armed = false;
         let (_, h) = self.devices.as_mut().and_then(Devices::haptic_device)?;
-        h.stop_all();
+        h.reset();
         h.set_gain(total);
         self.haptic_armed = true;
         Some(h.wheel)

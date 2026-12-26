@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- PLATFORM GLUE: the adaptive launcher icon's foreground (Android 8+, the TV launcher's round icon): packaging/brand/icon.svg's
+     dial and car without its red square (the background colour, values/ic_colors.xml), shrunk to 0.72 so the circle mask
+     keeps the whole ring -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp"
+    android:viewportWidth="1024" android:viewportHeight="1024">
+  <group android:pivotX="512" android:pivotY="512" android:scaleX="0.72" android:scaleY="0.72">
+    <group android:translateX="91.2" android:translateY="108.8" android:scaleX="3.2" android:scaleY="3.2">
+      <path android:pathData="M200.54 176.34A95 95 0 1 1 200.54 75.66" android:strokeColor="#FFEDE3CC" android:strokeWidth="18" />
+      <path android:pathData="M144.3 192.7L147.0 200.2M132.3 195.9L133.7 203.8M120.0 197.0L120.0 205.0M107.7 195.9L106.3 203.8M95.7 192.7L93.0 200.2M84.5 187.5L80.5 194.4M74.4 180.4L69.2 186.5M74.4 71.6L69.2 65.5M84.5 64.5L80.5 57.6M95.7 59.3L93.0 51.8M107.7 56.1L106.3 48.2M120.0 55.0L120.0 47.0M132.3 56.1L133.7 48.2M144.3 59.3L147.0 51.8" android:strokeColor="#FFEDE3CC" android:strokeWidth="4" />
+      <path android:pathData="M120.0 193.0L120.0 208.0M120.0 59.0L120.0 44.0" android:strokeColor="#FFEDE3CC" android:strokeWidth="5" />
+      <path android:pathData="M164.4 178.9L171.4 187.3M154.5 185.8L160.0 195.3M154.5 66.2L160.0 56.7M164.4 73.1L171.4 64.7" android:strokeColor="#FF141009" android:strokeWidth="5" />
+      <path android:pathData="M63 100L38 100L42 107L63 107ZM52 115L38 115L42 122L52 122ZM46 129L36 129L40 136L46 136ZM237 121L247 121L245 127L237 127ZM237 133L244 133L242 139L237 139Z" android:fillColor="#FF141009" />
+      <path android:pathData="M232 129C230 121 223 117 214 115C194 110 172 103 152 94C138 87 121 84 106 88C83 94 63 106 54 118L49 121C48 128 50 134 55 140C58 146 62 149 67 150L69 152A23 23 0 0 1 115 152L158 152A23 23 0 0 1 204 152L215 151C220 149 231 146 232 141ZM146 98C134 92 122 90 113 94C104 98 97 104 93 109C91.5 111.5 93 113 96 112.5C109 110 128 105 140 101C145 99.4 148 99 146 98Z" android:fillColor="#FF141009" android:fillType="evenOdd" />
+      <path android:pathData="M75,152 a17,17 0 1,0 34,0 a17,17 0 1,0 -34,0 Z" android:fillColor="#FF141009" />
+      <path android:pathData="M84,152 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0 Z" android:fillColor="#FFEDE3CC" />
+      <path android:pathData="M89.4,152 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0 Z" android:fillColor="#FF141009" />
+      <path android:pathData="M164,152 a17,17 0 1,0 34,0 a17,17 0 1,0 -34,0 Z" android:fillColor="#FF141009" />
+      <path android:pathData="M173,152 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0 Z" android:fillColor="#FFEDE3CC" />
+      <path android:pathData="M178.4,152 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0 Z" android:fillColor="#FF141009" />
+    </group>
+  </group>
+</vector>

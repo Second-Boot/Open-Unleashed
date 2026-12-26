@@ -120,6 +120,7 @@ impl LayoutScreen {
     /// so the keyboard reaches it with no click. Until 2026-10-01 the port only *drew* such a box
     /// focused, and `createplayer`'s name field took no keys at all.
     pub fn focused_input(&self) -> Option<usize> {
+        // (a box the layout starts focused answers here whatever `focused` holds: see `input_clicked`)
         let is_input = |i: usize| {
             self.layout.elements.get(i).is_some_and(|e| {
                 matches!(e.class.as_str(), "NFS5.INPUTBOX" | "NFS5.CHATINPUTBOX" | "NFS5.CHARVECTACCESSORINPUTBOX")
@@ -198,6 +199,16 @@ impl LayoutScreen {
         let text = self.edits.get(&index)?.clone();
         self.focused.remove(&index);
         Some((name, text))
+    }
+
+    /// PLATFORM GLUE (a phone's on-screen keyboard): the box has the focus because it was clicked, not because the layout starts it so.
+    pub fn input_clicked(&self, index: usize) -> bool {
+        self.focused.contains(&index)
+    }
+
+    /// PLATFORM GLUE: the click's focus gone, the text kept: the on-screen keyboard was put away.
+    pub fn blur_input(&mut self, index: usize) {
+        self.focused.remove(&index);
     }
 
     /// `NFS5.CHATINPUTBOX`'s Return — its slot 4, **0x4C3310**, which the chat box has in place of
@@ -291,8 +302,8 @@ impl LayoutScreen {
     /// it: arm 1 steps the list back one row (`[this+0xDC] = -1` at 0x4DB080), arm 2 forward one
     /// (`+1` at 0x4DB096), both after the click 0x4AADB0(8). Arms 3 and 4 (the knob and the track)
     /// start a drag instead — `combo_scroll_grab` / `combo_scroll_track` / `set_combo_scroll_pos`,
-    /// called from `App::fe_left_button` the way `list_drag` already does for the list box's own
-    /// scrollbar. `index` is the combo's flattened index (`combo_scroll_at`'s own), routed into an
+    /// called from `App::fe_left_button`; a list box's bar is the same object and comes the same
+    /// way. `index` is the combo's flattened index (`combo_scroll_at`'s own), routed into an
     /// embedded screen the same way every other combo method is — (history: `game-history.md` §32.1).
     pub fn combo_scroll_press(&mut self, index: usize, region: u32) -> bool {
         if let Some((k, j)) = self.route(index) {

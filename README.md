@@ -10,7 +10,7 @@
 <p align="center"><b>English</b> | <a href="README.ru.md">Русский</a></p>
 
 An unofficial, open-source reimplementation of the engine of **Need for Speed: Porsche Unleashed** (PC, 2000).
-It runs natively on macOS (Apple Silicon and Intel), Windows and Linux — no Wine, no emulation, no original
+It runs natively on macOS (Apple Silicon and Intel), Windows, Linux, Android and iPhone / iPad — no Wine, no emulation, no original
 executable — and plays like the original: physics, opponents and traffic, the Evolution career, Factory Driver,
 the original menus, and network races, including races against the original game.
 
@@ -43,6 +43,11 @@ protocol are unchanged. Details: [docs/en/enhanced.md](docs/en/enhanced.md).
 2. Copy the `GameData` and `FEData` folders of your installed game into the `game` folder of the archive.
 3. Start `OpenUnleashed` (on macOS, `OpenUnleashed.app`).
 
+**Phone, tablet or TV box:** install the `.apk` (Android) or the `.ipa` (iPhone / iPad, with your own Apple ID), start the app and
+install the data of your copy on its setup screen: from a ZIP, an ISO image or a folder on the device, or over the network from a
+computer. Step by step: [phones, tablets and TV boxes](docs/en/install.md#phones-tablets-and-tv-boxes); the on-screen buttons:
+[touch screen](docs/en/controls.md#touch-screen).
+
 Details and troubleshooting: [installation](docs/en/install.md).
 
 ## Licence
@@ -62,6 +67,7 @@ they change the game's behaviour.
 Enhancements: AMD FidelityFX Super Resolution 3 through [wgpu-ffx](https://github.com/cwfitzgerald/wgpu-ffx)
 (MIT, vendored in `third_party/`); the DirectX Shader Compiler (Windows builds, its licences in `licenses/dxc`);
 the [Roboto](https://github.com/googlefonts/roboto-classic) font of the «new font and alignment» enhancement (SIL OFL 1.1, in `enhanced/fonts`);
+[Archivo](https://github.com/Omnibus-Type/Archivo), [Montserrat](https://github.com/JulietaUla/Montserrat) and [IBM Plex Mono](https://github.com/IBM/plex) (SIL OFL 1.1; Latin + Cyrillic subsets are embedded for the first-start setup screen);
 upscaling models used by `tools/hd-textures`: 4x-PBRify (CC0) and 4xTextures_GTAV_rgt-s by **Philip Hofmann** (CC-BY-4.0).
 
 *OpenUnleashed is a working name.*

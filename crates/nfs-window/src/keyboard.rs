@@ -83,6 +83,8 @@ pub enum KeyCode {
     Delete,
     End,
     Help,
+    /// SDL's SELECT (Android's DPAD_CENTER, the centre key of a TV remote's ring)
+    Select,
     Home,
     Insert,
     PageDown,
@@ -249,6 +251,7 @@ const TABLE: &[(SDL_Scancode, KeyCode)] = {
         (SDL_SCANCODE_KP_MULTIPLY, NumpadMultiply),
         (SDL_SCANCODE_KP_MINUS, NumpadSubtract),
         (SDL_SCANCODE_ESCAPE, Escape),
+        (SDL_SCANCODE_SELECT, Select),
         (SDL_SCANCODE_PRINTSCREEN, PrintScreen),
         (SDL_SCANCODE_SCROLLLOCK, ScrollLock),
         (SDL_SCANCODE_PAUSE, Pause),

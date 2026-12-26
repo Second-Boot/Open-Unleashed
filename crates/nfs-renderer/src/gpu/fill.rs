@@ -17,6 +17,18 @@ pub(super) struct FrameEnv<'a> {
     pub p_fx: bool,
     /// ENHANCEMENT E11: the float scene and the switch
     pub hdr_boost: bool,
+    /// the scene is drawn mirrored ([`Scene::mirror`]): with an item's own [`DrawItem::mirrored`] it says which winding faces
+    /// the viewer, for the reflection passes' cull ([`EnvSlot::layer_cull`])
+    pub mirror: bool,
+    /// the original's `HEAD` decal on an item: the part ENHANCEMENT E24 keeps, and the share of it ENHANCEMENT E15's own spots take
+    /// over on the track (`headlight_on.z` as `1 - z`, `headlight_on.w`; [`head_gain`])
+    pub head: (f32, f32),
+}
+
+/// How much of the original's `HEAD` decal counts on an item (`shader.wgsl` `head_gain`, per item here: the fragments only read it).
+fn head_gain(env: &FrameEnv, track: bool) -> f32 {
+    let g = 1.0 - env.head.0;
+    if track { g * (1.0 - env.head.1) } else { g }
 }
 
 impl<'a> FrameEnv<'a> {
@@ -27,6 +39,8 @@ impl<'a> FrameEnv<'a> {
             rain: scene.rain.as_ref().filter(|_| enh.is_on(crate::E26)),
             p_fx: hdr.is_some() && enh.is_on(crate::E18),
             hdr_boost: hdr.is_some() && enh.is_on(crate::E11),
+            mirror: scene.mirror,
+            head: (head_off(scene), own_share(scene, enh)),
         }
     }
 }
@@ -62,6 +76,18 @@ fn keeps_overbright(hdr: Option<u32>, enh: &Enhancements, p_fx: bool) -> bool {
     hdr == Some(1) || (hdr.is_some() && (enh.is_on(crate::E10) || enh.is_on(crate::E11) || p_fx))
 }
 
+/// ENHANCEMENT E15 (ISS32-ENH-OVERLAP): the share of the original's headlight projector and `HEAD` decal on the track the camera
+/// car's own spots take over (`Spots::own_share`, `headlight_on.w`, read by `shader.wgsl` `head_gain`); 0 (the original's light
+/// whole) with E15 off, in the rear-view mirror (it draws no spots) and in a view without spots.
+fn own_share(scene: &Scene, enh: &Enhancements) -> f32 {
+    if enh.is_on(crate::E15) && !scene.mirror && scene.spots.n > 0 { scene.spots.own_share.clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// ENHANCEMENT E24: the part of the original's headlight a tunnel mouth's ramp takes away (`headlight_on.z`), 0 = the original's, whole.
+fn head_off(scene: &Scene) -> f32 {
+    1.0 - scene.headlight_gain.clamp(0.0, 1.0)
+}
+
 /// The frame's [`GlobalsUniform`].
 pub(super) fn globals_uniform(f: &GlobalsFrame) -> GlobalsUniform {
     let GlobalsFrame { scene, camera, vp_j, enh, hdr, no_reflections, refl_faces_done, probe_strength, soft_split, env, temporal, near } = *f;
@@ -81,7 +107,7 @@ pub(super) fn globals_uniform(f: &GlobalsFrame) -> GlobalsUniform {
         ambient: [scene.ambient, camera.near, no_reflections as u32 as f32, keeps_overbright(hdr, enh, p_fx) as u32 as f32],
         cam_pos: camera.position.extend(1.0).to_array(),
         headlight: scene.headlight.unwrap_or(glam::Mat4::IDENTITY).to_cols_array_2d(),
-        headlight_on: [scene.headlight.is_some() as u32 as f32, (scene.headlight.is_some() && scene.headlight_decal) as u32 as f32, 1.0 - scene.headlight_gain.clamp(0.0, 1.0), 0.0],
+        headlight_on: [scene.headlight.is_some() as u32 as f32, (scene.headlight.is_some() && scene.headlight_decal) as u32 as f32, head_off(scene), own_share(scene, enh)],
         beacon: scene.beacon.unwrap_or(glam::Mat4::IDENTITY).to_cols_array_2d(),
         beacon_on: [scene.beacon.is_some() as u32 as f32, 0.0, 0.0, 0.0],
         fog: scene.fog.map_or([0.0; 4], |f| [f.colour[0], f.colour[1], f.colour[2], f.density]),
@@ -162,11 +188,13 @@ pub(super) struct MatFill {
     pub depth_bias: i32,
     pub blend_pair: u8,
     pub reflect: crate::Reflect,
+    /// the material has the specular / sky-map passes ([`EnvSlot::layer_cull`])
+    pub layer_cull: bool,
 }
 
 impl GpuMaterial {
     pub(super) fn fill(&self) -> MatFill {
-        MatFill { env_mix: self.env_mix, lod_bias: self.lod_bias, device_states: self.device_states, depth_bias: self.depth_bias, blend_pair: self.blend_pair, reflect: self.reflect }
+        MatFill { env_mix: self.env_mix, lod_bias: self.lod_bias, device_states: self.device_states, depth_bias: self.depth_bias, blend_pair: self.blend_pair, reflect: self.reflect, layer_cull: self.sky_map || self.env_mix > 0.0 }
     }
 }
 
@@ -244,17 +272,35 @@ pub(super) struct Receivers<'a> {
     pub contact: &'a dyn Fn(&DrawItem, f32) -> bool,
 }
 
-/// `ObjectUniform::env_mix`: `.x` the environment-map mix, `.y` the headlight projector lights the item, `.zw` a uv offset (the sky
+/// [`EnvSlot::pack`]: even, and far enough over the headlit 1 for the shader's one compare (`shader.wgsl` `face`: > 4).
+const LAYER_CULL: f32 = 8.0;
+
+/// `ObjectUniform::env_mix`: `.x` the environment-map mix, `.y` the item's flags ([`EnvSlot::pack`]), `.zw` a uv offset (the sky
 /// layers scroll with it).
 struct EnvSlot {
     mix: f32,
     headlit: bool,
+    /// the material has the specular / sky-map passes (`CarExtEnv`, `CarExtEnvNS`, `CarWindow`): their `Rs` block
+    /// `{1, 2, 0, 1, 0, −1}` (keys 0x52730004 / 0x52730006, `rmthpasses`) sets cull 1, the view's own, whatever the
+    /// material's first pass culls, and the projector pass after them keeps it (`RE/notes/lighting.md` §3.1) — so on a
+    /// two-sided material's back faces only the first pass draws
+    layer_cull: bool,
+    /// the item's triangles face the viewer with the other winding (a mirrored scene or a mirrored item, not both)
+    flipped: bool,
     uv_offset: [f32; 2],
 }
 
 impl EnvSlot {
+    /// `.y` 1 for `headlit` (the vertex stage's, read as odd), plus [`LAYER_CULL`] with the sign of the face whose reflection
+    /// passes are culled: + the front one (a flipped winding), - the back one; so one product and one compare with the
+    /// rasteriser's facing (±1) answers it in the fragment stage (`shader.wgsl` `layer_back`)
     fn pack(self) -> [f32; 4] {
-        [self.mix, self.headlit as u32 as f32, self.uv_offset[0], self.uv_offset[1]]
+        let cull = match (self.layer_cull, self.flipped) {
+            (false, _) => 0.0,
+            (true, true) => LAYER_CULL,
+            (true, false) => -LAYER_CULL,
+        };
+        [self.mix, cull + self.headlit as u32 as f32, self.uv_offset[0], self.uv_offset[1]]
     }
 }
 
@@ -271,18 +317,20 @@ impl LightSlot {
 }
 
 /// `ObjectUniform::shadow_on`: `.x` the item takes the projector's texture, `.y` `Headlights::LayerUVLight` lays the `HEAD` decal
-/// over it, `.z` the LOD bias, `.w` the alpha test (a material with `device_states`, or the draw's own): its reference + ½ in
+/// over it: how much of it counts ([`head_gain`], 1 = the original's, 0 = no decal),
+/// negative where it lies over the whole piece (`DrawItem::uv_piece`) and not only where the per-vertex weight is positive,
+/// `.z` the LOD bias, `.w` the alpha test (a material with `device_states`, or the draw's own): its reference + ½ in
 /// bytes, 0 for none.
 struct ShadowOn {
     projector: bool,
-    uv_lit: bool,
+    decal: f32,
     lod_bias: f32,
     alpha_ref: f32,
 }
 
 impl ShadowOn {
     fn pack(self) -> [f32; 4] {
-        [self.projector as u32 as f32, self.uv_lit as u32 as f32, self.lod_bias, self.alpha_ref]
+        [self.projector as u32 as f32, self.decal, self.lod_bias, self.alpha_ref]
     }
 }
 
@@ -373,11 +421,12 @@ pub(super) fn object_uniform(f: &ObjectFrame, i: usize, item: &DrawItem, mat: Op
     // E9's receiver role, asked once for its two fields (`lit_d.w`, E15 / E23's `soft.z`)
     let role = std::cell::OnceCell::new();
     let receives = || *role.get_or_init(|| (rx.csm)(item));
+    let decal = if item.uv_lit { head_gain(&env, spots && receives() > classes::RECV_CAR) * if item.uv_piece { -1.0 } else { 1.0 } } else { 0.0 };
     ObjectUniform {
         model: item.transform.to_cols_array_2d(),
         // .x is the environment-map mix, .zw a uv offset (the sky layers scroll with it)
-        // .y flags an item the headlight projector lights
-        env_mix: EnvSlot { mix: env_mix, headlit: item.headlit, uv_offset: item.uv_offset }.pack(),
+        // .y the flags: headlit, the decal's whole piece, the face the reflection passes cull
+        env_mix: EnvSlot { mix: env_mix, headlit: item.headlit, layer_cull: mat.is_some_and(|m| m.layer_cull), flipped: env.mirror != item.mirrored, uv_offset: item.uv_offset }.pack(),
         // ENHANCEMENT E9: the car's `SHAD` patch gives way to the sun's shadow of the car (cover gate; SHADOW-REAL: by the car's own cover)
         light: LightSlot {
             rgb: item.light,
@@ -394,10 +443,10 @@ pub(super) fn object_uniform(f: &ObjectFrame, i: usize, item: &DrawItem, mat: Op
         lit_dir: item.layer_light.map_or([0.0, 0.0, 0.0, pull], |l| [l.direction[0], l.direction[1], l.direction[2], pull]),
         shadow_u: item.shadow.map_or([0.0; 4], |s| s.0),
         shadow_v: item.shadow.map_or([0.0; 4], |s| s.1),
-        // .y flags the item `Headlights::LayerUVLight` lays the `HEAD` decal over
+        // .y how much of the `HEAD` decal `Headlights::LayerUVLight` lays over the item counts
         // .w the alpha test (a material with `device_states`, or the draw's own): its
         // reference + ½ in bytes, 0 for none
-        shadow_on: ShadowOn { projector: item.shadow.is_some(), uv_lit: item.uv_lit, lod_bias, alpha_ref }.pack(),
+        shadow_on: ShadowOn { projector: item.shadow.is_some(), decal, lod_bias, alpha_ref }.pack(),
         sky_u: item.sky.map_or([0.0; 4], |s| s.u),
         sky_v: item.sky.map_or([0.0; 4], |s| s.v),
         // .y the item is drawn in the sky pass (its fog is the sky's)
@@ -532,7 +581,7 @@ mod tests {
             item.layer_light.map_or([0.0, 0.0, 0.0, pull], |l| [l.direction[0], l.direction[1], l.direction[2], pull]),
             item.shadow.map_or([0.0; 4], |s| s.0),
             item.shadow.map_or([0.0; 4], |s| s.1),
-            [item.shadow.is_some() as u32 as f32, item.uv_lit as u32 as f32, lod_bias, alpha_ref],
+            [item.shadow.is_some() as u32 as f32, if item.uv_lit { if item.uv_piece { -1.0 } else { 1.0 } } else { 0.0 }, lod_bias, alpha_ref],
             item.sky.map_or([0.0; 4], |s| s.u),
             item.sky.map_or([0.0; 4], |s| s.v),
             [sky_tex as u32 as f32, item.sky_pass as u32 as f32, item.fog_w, 0.0],
@@ -577,6 +626,45 @@ mod tests {
         assert!(g.refl[0] > 0.0 && g.water[0] == 1.0 && g.rain[0] > 0.0 && g.fogsun[3] > 0.0 && g.temporal[2] == 640.0 && g.ambient[3] == 1.0);
     }
 
+    /// ENHANCEMENT E15 (ISS32-ENH-OVERLAP): the camera's car's own spots take the original's projector and `HEAD` decal over
+    /// (`headlight_on.w`, E24's `.z` untouched), not in the rear-view mirror, not with E15 off, not in a view without spots.
+    #[test]
+    fn own_spots_take_over_the_original_headlight() {
+        let cam = camera();
+        let vp = cam.view_projection_mirrored(16.0 / 10.0, false);
+        let mut scene = busy_scene();
+        scene.spots.push(crate::SpotLamp { pos: Vec3::ZERO, dir: Vec3::Z, intensity: 0.75 });
+        scene.spots.shadowed = 1;
+        scene.spots.own_share = 0.75;
+        let z = |scene: &Scene, enh: &Enhancements| {
+            let env = FrameEnv::new(scene, enh, None);
+            globals_uniform(&GlobalsFrame { scene, camera: &cam, vp_j: vp, enh, hdr: None, no_reflections: false, refl_faces_done: false, probe_strength: 0.6, soft_split: false, env, temporal: None, near: None }).headlight_on
+        };
+        let all = Enhancements::all();
+        let on = z(&scene, &all);
+        assert!((on[3] - 0.75).abs() < 1e-6 && on[2] == 0.0, "E15 on: the spots' share of the original's light is taken, E24's untouched: {on:?}");
+        assert_eq!(z(&scene, &Enhancements::ORIGINAL)[3], 0.0, "E15 off: the original's light whole");
+        let mut mirror = scene.clone();
+        mirror.mirror = true;
+        assert_eq!(z(&mirror, &all)[3], 0.0, "the mirror draws no spots: the original's light whole");
+        let mut faces = scene.clone();
+        faces.spots = crate::Spots::default();
+        assert_eq!(z(&faces, &all)[3], 0.0, "a view without the spots: the original's light whole");
+    }
+
+    /// The shader's reading of `env_mix.y`: the facing test is true on the culled face only, the headlit flag comes back for every mix.
+    #[test]
+    fn the_cull_flag_reads_back() {
+        for k in 0..8u32 {
+            let b = |i: u32| k >> i & 1 != 0;
+            let y = EnvSlot { mix: 0.0, headlit: b(0), layer_cull: b(1), flipped: b(2), uv_offset: [0.0; 2] }.pack()[1];
+            assert_eq!((y * 0.5 - (y * 0.5).floor()) > 0.25, b(0));
+            for front in [false, true] {
+                assert_eq!(y * if front { 1.0 } else { -1.0 } > 4.0, b(1) && front == b(2), "{k} {front}");
+            }
+        }
+    }
+
     /// Items that between them take every branch of the fill (flags, light layers, projector, sky map, particles, ...).
     fn test_items() -> Vec<DrawItem> {
         let mut items = Vec::new();
@@ -618,8 +706,8 @@ mod tests {
         let rx = Receivers { csm: &csm, contact: &contact };
         let mats = [
             None,
-            Some(MatFill { env_mix: 0.3, lod_bias: -0.5, device_states: true, depth_bias: -4, blend_pair: 3, reflect: crate::Reflect { class: 1, strength: 0.6, interior: false } }),
-            Some(MatFill { env_mix: 0.0, lod_bias: 0.0, device_states: false, depth_bias: 2, blend_pair: 0, reflect: crate::Reflect { class: 2, strength: 1.0, interior: true } }),
+            Some(MatFill { env_mix: 0.3, lod_bias: -0.5, device_states: true, depth_bias: -4, blend_pair: 3, reflect: crate::Reflect { class: 1, strength: 0.6, interior: false }, layer_cull: false }),
+            Some(MatFill { env_mix: 0.0, lod_bias: 0.0, device_states: false, depth_bias: 2, blend_pair: 0, reflect: crate::Reflect { class: 2, strength: 1.0, interior: true }, layer_cull: false }),
         ];
         let items = test_items();
         for depth_far in [700.0, 65000.0] {
@@ -651,8 +739,8 @@ mod tests {
         let items = test_items();
         let mats = [
             None,
-            Some(MatFill { env_mix: 0.3, lod_bias: -0.5, device_states: true, depth_bias: -4, blend_pair: 3, reflect: crate::Reflect { class: 1, strength: 0.6, interior: false } }),
-            Some(MatFill { env_mix: 0.0, lod_bias: 0.0, device_states: false, depth_bias: 2, blend_pair: 0, reflect: crate::Reflect { class: 2, strength: 1.0, interior: true } }),
+            Some(MatFill { env_mix: 0.3, lod_bias: -0.5, device_states: true, depth_bias: -4, blend_pair: 3, reflect: crate::Reflect { class: 1, strength: 0.6, interior: false }, layer_cull: false }),
+            Some(MatFill { env_mix: 0.0, lod_bias: 0.0, device_states: false, depth_bias: 2, blend_pair: 0, reflect: crate::Reflect { class: 2, strength: 1.0, interior: true }, layer_cull: false }),
         ];
         let roles = [classes::ROLE_OPAQUE, classes::ROLE_EFFECT, classes::ROLE_SKY, classes::ROLE_EFFECT];
         let motion = [0u32, 5, 9, 2];
@@ -686,9 +774,11 @@ mod tests {
     /// Every slot's components land where the shader reads them.
     #[test]
     fn the_slots_pack_in_the_shaders_order() {
-        assert_eq!(EnvSlot { mix: 1.0, headlit: true, uv_offset: [3.0, 4.0] }.pack(), [1.0, 1.0, 3.0, 4.0]);
+        assert_eq!(EnvSlot { mix: 1.0, headlit: true, layer_cull: false, flipped: true, uv_offset: [3.0, 4.0] }.pack(), [1.0, 1.0, 3.0, 4.0]);
+        assert_eq!(EnvSlot { mix: 1.0, headlit: true, layer_cull: true, flipped: false, uv_offset: [3.0, 4.0] }.pack(), [1.0, -7.0, 3.0, 4.0]);
+        assert_eq!(EnvSlot { mix: 1.0, headlit: false, layer_cull: true, flipped: true, uv_offset: [3.0, 4.0] }.pack(), [1.0, 8.0, 3.0, 4.0]);
         assert_eq!(LightSlot { rgb: [1.0, 2.0, 3.0], alpha: 4.0 }.pack(), [1.0, 2.0, 3.0, 4.0]);
-        assert_eq!(ShadowOn { projector: true, uv_lit: false, lod_bias: 3.0, alpha_ref: 4.0 }.pack(), [1.0, 0.0, 3.0, 4.0]);
+        assert_eq!(ShadowOn { projector: true, decal: 0.5, lod_bias: 3.0, alpha_ref: 4.0 }.pack(), [1.0, 0.5, 3.0, 4.0]);
         assert_eq!(SkyOn { sky_tex: false, sky_pass: true, fog_w: 3.0, contact: true }.pack(), [0.0, 1.0, 3.0, 1.0]);
         assert_eq!(SoftSlot { fade: 1.0, mode: 2.0, spot_role: 3.0, role: 4.0 }.pack(), [1.0, 2.0, 3.0, 4.0]);
         assert_eq!(HdrSlot { boost: 1.0, spark: 2.0, particle: 3.0, motion: 4.0 }.pack(), [1.0, 2.0, 3.0, 4.0]);

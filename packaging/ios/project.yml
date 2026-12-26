@@ -1,0 +1,17 @@
+# The stub the provisioning profile comes from (build_ios.sh): Xcode's automatic signing registers the App ID and
+# this device with the developer's team and downloads the profile; the app itself is bundled and signed by the script.
+name: Stub
+options: { bundleIdPrefix: dev.openunleashed }
+targets:
+  Stub:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources: [stub.swift]
+    info:
+      path: Stub-Info.plist
+      properties: { UILaunchScreen: {} }
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(NFS_BUNDLE_ID)
+        CODE_SIGN_STYLE: Automatic

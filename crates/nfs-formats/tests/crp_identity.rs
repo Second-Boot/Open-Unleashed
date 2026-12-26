@@ -6,7 +6,7 @@
 //!
 //! `NFS_CRP_HASH_PRINT=1 cargo test -p nfs-formats --test crp_identity -- --nocapture` prints the
 //! table instead of checking it.
-use nfs_devdata::need_game;
+use nfs_devdata::{need_data_set, DataSet};
 use nfs_formats::{crp::Crp, refpack};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -56,8 +56,13 @@ fn hash_file(data: &[u8]) -> String {
     format!("{:016x}", h.0)
 }
 
-/// `(path under the game root, hash)` taken with the parser before the header walk.
+/// The repack's bonus cars: the four `.crp` the retail data does not ship (its catalogue names them all the same).
+const REPACK_ONLY: [&str; 4] = ["GameData/CarModel/928.crp", "GameData/CarModel/959.crp", "GameData/CarModel/gt2.crp", "GameData/CarModel/gt3.crp"];
+
+/// `(path under the game root, hash)` taken with the parser before the header walk, on the repack; the retail data has the
+/// same files with the same hashes but [`REPACK_ONLY`].
 const EXPECTED: &[(&str, &str)] = &[
+    // not a model (unread by the game, `RE/notes/career.md` §8); the German 3.0 copy differs in its tail and is no model either
     ("FEData/Data/NFS5.CRP", "ERR"),
     ("FEData/Models/dealer2a.crp", "4323484842058e96"),
     ("FEData/Models/dealer2b.crp", "641bc29a13e18e3f"),
@@ -130,7 +135,7 @@ const EXPECTED: &[(&str, &str)] = &[
 
 #[test]
 fn every_stock_crp_parses_as_before() {
-    let root = need_game!();
+    let (root, set) = need_data_set!();
     let mut files = Vec::new();
     crp_files(&root.join("GameData"), &mut files);
     crp_files(&root.join("FEData"), &mut files);
@@ -151,8 +156,9 @@ fn every_stock_crp_parses_as_before() {
         }
         return;
     }
-    assert_eq!(got.len(), EXPECTED.len(), "number of .crp files");
-    for ((p, h), (ep, eh)) in got.iter().zip(EXPECTED) {
+    let expected: Vec<&(&str, &str)> = EXPECTED.iter().filter(|(p, _)| set == DataSet::Repack || !REPACK_ONLY.contains(p)).collect();
+    assert_eq!(got.len(), expected.len(), "number of .crp files");
+    for ((p, h), (ep, eh)) in got.iter().zip(expected) {
         assert_eq!(p, ep);
         assert_eq!(h, eh, "{p}");
     }

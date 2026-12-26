@@ -5,10 +5,8 @@ use nfs_assets::GamePaths;
 /// axes are the body frame's: +x right, +y up, +z forward (`DriverCam::from_tpg`).
 #[test]
 fn driver_camera_keys_read_from_the_tpg() {
-    let Ok(paths) = GamePaths::locate() else {
-        eprintln!("skipping: no game data");
-        return;
-    };
+    let (root, set) = nfs_devdata::need_data_set!();
+    let paths = GamePaths { root };
     let dir = paths.car_model_dir();
     let load = |name: &str| -> Option<nfs_assets::car::DriverCam> {
         let t = std::fs::read(dir.join(format!("{name}.tpg"))).ok()?;
@@ -24,9 +22,14 @@ fn driver_camera_keys_read_from_the_tpg() {
     assert!((c.position.z - -0.1550).abs() < 1e-3, "behind the body origin: {}", c.position.z);
     assert!((c.rotation.x - 3.65).abs() < 1e-2, "a few degrees of downward pitch");
 
-    // the front-engined 928's driver sits further back still, the GT1's — a race car with the
-    // cockpit pushed forward — ahead of the origin: +z is forward
-    assert!(load("928").expect("928.tpg").position.z < -0.5);
+    // the front-engined 928's driver sits further back still (only the repack ships the 928's model:
+    // the retail data has no `928.tpg`), the GT1's — a race car with the cockpit pushed forward —
+    // ahead of the origin: +z is forward
+    match set {
+        nfs_devdata::DataSet::Repack => assert!(load("928").expect("928.tpg").position.z < -0.5),
+        // the German 3.0 data has the retail car models
+        nfs_devdata::DataSet::Retail | nfs_devdata::DataSet::De30 => assert!(load("928").is_none(), "the retail data has a 928.tpg"),
+    }
     assert!(load("gt1").expect("gt1.tpg").position.z > 0.2);
 
     // the right-hand-drive GT1 sits on the other side, lower, and looks further down

@@ -360,7 +360,7 @@ pub const REGISTRY: &[Entry] = &[
             ["simple performance (50 %)", "простой: производительность (50 %)"],
         ],
         default_level: 0,
-        platforms: Platforms::MacOnly,
+        platforms: Platforms::Apple,
     },
     // ENHANCEMENT E33 - registered on every platform (indices must not depend on the platform); off macOS the
     // renderer reports no EDR, the row says «недоступно» and nothing happens

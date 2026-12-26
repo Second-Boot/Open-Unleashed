@@ -1,0 +1,31 @@
+--- a/src/vulkan/command.rs	2026-11-12 03:43:00.358721906 +0400
++++ b/src/vulkan/command.rs	2026-11-12 03:43:00.364772872 +0400
+@@ -38,6 +38,9 @@
+     }
+ }
+ 
++/// OpenUnleashed Android patch: framebuffers a command encoder keeps across resets before it drops them all.
++const FRAMEBUFFER_CACHE_MAX: usize = 256;
++
+ impl super::CommandEncoder {
+     fn write_pass_end_timestamp_if_requested(&mut self) {
+         if let Some((query_set, index)) = self.end_of_pass_timer_query.take() {
+@@ -181,9 +184,15 @@
+         self.free
+             .extend(cmd_bufs.into_iter().map(|cmd_buf| cmd_buf.raw));
+         self.free.append(&mut self.discarded);
+-        // Delete framebuffers from the framebuffer cache
+-        for (_, framebuffer) in self.framebuffers.drain() {
+-            unsafe { self.device.raw.destroy_framebuffer(framebuffer, None) };
++        // OpenUnleashed Android patch (packaging/android/README.md): keep the framebuffer cache across resets. Upstream empties it
++        // here, so every render pass of every frame creates its `VkFramebuffer` again (the encoder is reset once its command
++        // buffers retire); on the Adreno 618 that cost ~1 ms of CPU per pass and slowed the passes on the GPU too. The keys
++        // carry the view identities, so an entry of a destroyed view is never hit again; the cache is emptied only when it
++        // outgrows `FRAMEBUFFER_CACHE_MAX`.
++        if self.framebuffers.len() > FRAMEBUFFER_CACHE_MAX {
++            for (_, framebuffer) in self.framebuffers.drain() {
++                unsafe { self.device.raw.destroy_framebuffer(framebuffer, None) };
++            }
+         }
+         let _ = unsafe {
+             self.device

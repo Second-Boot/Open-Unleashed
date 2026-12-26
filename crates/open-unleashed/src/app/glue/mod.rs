@@ -3,6 +3,7 @@
 pub(crate) mod scripted;
 pub(crate) mod pa_trace;
 pub(crate) mod fe_seq;
+pub(crate) mod res_probe;
 
 /// **TEST GLUE** (not in the original): the scripted runs' state - the headless flag, the autotest drive, the screenshot target, the layout sweep, the scripted session.
 pub(crate) struct Glue {

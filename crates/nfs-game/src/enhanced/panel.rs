@@ -165,7 +165,7 @@ pub fn group_items(state: &Enhancements) -> Vec<Vec<Item>> {
                 if i == nfs_renderer::E38.0 as usize {
                     match state.level(nfs_renderer::E38) {
                         // UPSCALE-SOFT: the sharpness row is MetalFX's too (the port's RCAS pass after its scalers)
-                        nfs_renderer::UP_METALFX if cfg!(target_os = "macos") => v.extend([Item::Virtual(VRow::MfxMode), Item::Virtual(VRow::MfxScale), Item::Entry(nfs_renderer::E39.0 as usize)]),
+                        nfs_renderer::UP_METALFX if cfg!(any(target_os = "macos", target_os = "ios")) => v.extend([Item::Virtual(VRow::MfxMode), Item::Virtual(VRow::MfxScale), Item::Entry(nfs_renderer::E39.0 as usize)]),
                         nfs_renderer::UP_FSR => v.extend([Item::Virtual(VRow::FsrScale), Item::Entry(nfs_renderer::E39.0 as usize)]),
                         _ => {}
                     }
@@ -384,6 +384,11 @@ fn is_named(name: &str, want: &str) -> bool {
 /// Whether a layout name is `GraphicsTabs.lay` (the graphics tab's sub-tab strip, which gets the third button).
 pub fn is_graphics_tabs(name: &str) -> bool {
     is_named(name, "graphicstabs")
+}
+
+/// PORT-DEVIATION D72: whether a layout name is `location.lay` (the Quick Race track screen, which gets the police row).
+pub fn is_location(name: &str) -> bool {
+    is_named(name, "location")
 }
 
 /// Whether a layout name is `graphics.lay` (the graphics tab, which gets the panel).

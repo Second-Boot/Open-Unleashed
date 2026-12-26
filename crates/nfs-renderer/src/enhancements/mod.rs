@@ -48,6 +48,8 @@ pub enum Platforms {
     All,
     /// macOS only (E33 EDR, E34 MetalFX)
     MacOnly,
+    /// macOS and iOS (MetalFX)
+    Apple,
 }
 
 impl Entry {
@@ -57,6 +59,7 @@ impl Entry {
         match self.platforms {
             Platforms::All => true,
             Platforms::MacOnly => cfg!(target_os = "macos"),
+            Platforms::Apple => cfg!(any(target_os = "macos", target_os = "ios")),
         }
     }
 }
@@ -401,7 +404,7 @@ impl Enhancements {
     pub fn effective(&self) -> Self {
         let mut e = *self;
         let up = match e.level(E38) {
-            UP_METALFX if !cfg!(target_os = "macos") => UP_OFF,
+            UP_METALFX if !cfg!(any(target_os = "macos", target_os = "ios")) => UP_OFF,
             u => u,
         };
         if up == UP_METALFX {
@@ -424,7 +427,7 @@ impl Enhancements {
     /// The old files / `NFS_ENH` lists have no E38: a set with E34 > 0 (macOS) means MetalFX, else with E37 > 0 means FSR 3.1 (both: the
     /// platform's own, MetalFX on macOS). The sharpness (E39), new, then takes its default (E37 always had 0.3; UPSCALE-SOFT: MetalFX's too) unless `e39_named`.
     pub fn infer_upscaler(&mut self, e39_named: bool) {
-        let up = if self.level(E34) > 0 && cfg!(target_os = "macos") {
+        let up = if self.level(E34) > 0 && cfg!(any(target_os = "macos", target_os = "ios")) {
             UP_METALFX
         } else if self.level(E37) > 0 {
             UP_FSR

@@ -119,8 +119,8 @@ impl PlayArgs {
     /// **`Bank_playOneShot` 0x4A98E0's filter word**: the request's `+0x12` (0xFFFF from 0x561960)
     /// becomes **0xBB8** at 0x4A9B2B when the bank is not the player's engine bank (`[0x6564A0]` /
     /// `[0x6564B0]`, 0x4A9AE0…0x4A9AEA), `AUDIOQUALITY` is below 2 (0x4A9AEC) and the view is the
-    /// cockpit (`[0x627F43] & 8`, the view word neither 0 nor 0xF, 0x443EE0 not exterior,
-    /// 0x4A9AF5…0x4A9B29) — the same gate as `Voice_play`'s update ([`voice_play_filter`]). The start
+    /// cockpit of a closed car (`[0x627F43] & 8`, the view word neither 0 nor 0xF, 0x443EE0 — the
+    /// player's car open — answering 0, 0x4A9AF5…0x4A9B29) — the same gate as `Voice_play`'s update ([`voice_play_filter`]). The start
     /// hands it on (0x561508 → 0x5897C0 → 0x589FE0, which calls the strip hook `+0xE0` with it,
     /// 0x596AC0), so such a voice is low-passed at 3000 Hz **from its first sample**, a one-shot
     /// included. `value` is [`voice_play_filter`]'s (0xFFFF or nothing: no filter). Measured on the
@@ -204,6 +204,17 @@ impl AudioOutput {
             }
         }
         Err(last.expect("an attempt was made").into())
+    }
+
+    /// PLATFORM GLUE (a phone's background): the device stream stopped / started again. The mix waits meanwhile: nothing queued is
+    /// lost, the stream's callback just is not called (cpal's `pause` / `play`). Nothing for the offline mixer.
+    pub fn set_device_paused(&self, paused: bool) {
+        use cpal::traits::StreamTrait;
+        let Some(s) = &self._stream else { return };
+        let r = if paused { s.pause() } else { s.play() };
+        if let Err(e) = r {
+            tracing::warn!(error = %e, paused, "audio stream pause / play");
+        }
     }
 
     /// Whether a sound device plays this mix. `false` for the offline mixer of a muted run (`NFS_MUTE`, a scripted

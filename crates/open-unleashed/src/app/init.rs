@@ -164,7 +164,7 @@ impl App {
                 usedcars_showparts: false,
                 usedcar_sel: 0,
                 dealer: DealerSel::default(),
-                compare_dealer: false,
+                compare_left: CompareLeft::Merged,
                 remaining_sel: 0,
                 parts_sel: None,
                 setting_repeat: None,
@@ -223,6 +223,8 @@ impl App {
                 ms: nfs_game::config::cfg().nfs_fe_clock.as_str().and_then(|v| v.parse().ok()).unwrap_or(0),
                 dealer_row: None,
                 dealer_prev: None,
+                car_cache: Default::default(),
+                car_view_pool: Vec::new(),
                 room_car_half: None,
                 garage_shadow_prev: None,
                 enh_room: Vec::new(),
@@ -260,9 +262,7 @@ impl App {
                 pad_centre: (0.0, 0.0),
                 pad_serial: 0,
                 layout_open_combo: None,
-                list_drag: None,
                 combo_drag: None,
-                list_repeat: None,
                 combo_arrow_repeat: None,
                 nav: nfs_game::layout::nav::Nav::new(),
                 layout_under: Vec::new(),
@@ -310,6 +310,7 @@ impl App {
             race_order: Default::default(),
             opp_sort_keys: Vec::new(),
             audio_paused: false,
+            audio_halt_by_photo: false,
             results_billboard: None,
             billboard_key: 0,
             paused: false,
@@ -554,6 +555,7 @@ impl App {
             resets: 0,
             hud: None,
             panel: Default::default(),
+            touch: Default::default(),
             // **A launch with no front end (`fe = 0`) never runs 0x4EB710** (called from 0x4ECF00, the front
             // end's launch): the ten dial options (`SPEEDOSTYLEKMH` … `SPEEDOTOTALUNITS`, 0x657DF4…0x657E1C)
             // keep their cleared values, so HSpeedometer 0x42E710 / HTach 0x42F3A0 build style 0 faces

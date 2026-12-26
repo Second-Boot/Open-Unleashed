@@ -22,12 +22,18 @@ impl App {
         // garage half (`car_garage`, 0x4F4DF0) the column is the garage object and its own record
         // (0x529FD0) — a mod car's name, ratings, `.loc` (`+0x4D`), showcase (`+0xE3`) and logo
         // (`+0x147` / `+0x1F6`), which 0x508B70 and `NFS5.CarLogo` read from it
-        let left = if self.fe.compare_dealer {
-            self.dealer_car().or(m.cars.get(m.car_idx))?
-        } else if m.car_garage && self.career.is_some() {
-            self.garage_car()?.0
-        } else {
-            m.cars.get(m.car_idx)?
+        // the other callbacks hand their own accessor (0x50DA30...0x50DC80), each answering from its
+        // own list: the garage's selected car, the used-car lot's, the catalogue index
+        let left = match self.fe.compare_left {
+            CompareLeft::Dealer => self.dealer_car().or(m.cars.get(m.car_idx))?,
+            CompareLeft::Owned => self.garage_car()?.0,
+            CompareLeft::Used => {
+                let c = self.career.as_ref()?;
+                self.used_car()?.record(&c.tables)?
+            }
+            CompareLeft::Generic => m.cars.get(m.car_idx)?,
+            CompareLeft::Merged if m.car_garage && self.career.is_some() => self.garage_car()?.0,
+            CompareLeft::Merged => m.cars.get(m.car_idx)?,
         };
         Some((left, m.car2()?))
     }

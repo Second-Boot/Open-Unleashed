@@ -22,6 +22,10 @@
 //! Nothing here runs while the panel is closed (the Metal subclass's `nextDrawable` then costs one atomic load), nothing allocates a frame,
 //! nothing waits for the GPU or the display; the simulation and the original's draw never read any of it.
 
+// iOS (the private phone build): no backend reports the frames shown there (the panel has no key on a phone), so the ring and its
+// reporters stay unused
+#![cfg_attr(target_os = "ios", allow(dead_code))]
+
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::time::{Duration, Instant};

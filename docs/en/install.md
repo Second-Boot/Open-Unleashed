@@ -9,8 +9,10 @@
 - One of:
   - **macOS** 13 or newer, Apple Silicon or Intel (one universal app);
   - **Windows** 10 or newer, 64-bit, a GPU driver with DirectX 12 or Vulkan;
-  - **Linux** x86_64 with glibc 2.36 or newer (Debian 12, Ubuntu 23.04 and later), a Vulkan driver (or, without
-    one, OpenGL 3.3), X11 or Wayland.
+  - **Linux** x86_64 or aarch64 (ARM) with glibc 2.36 or newer (Debian 12, Ubuntu 23.04 and later), a Vulkan driver (or, without
+    one, OpenGL 3.3), X11 or Wayland;
+  - **Android** 8 or newer with Vulkan: a phone, a tablet or a TV box (64-bit and 32-bit ARM, one APK);
+  - **iPhone / iPad** with iOS 15 or newer (installed with your own Apple ID, see below).
 
 ## Steps
 
@@ -27,6 +29,75 @@
 On Linux the runtime needs (Debian / Ubuntu package names) `libasound2` or `libasound2t64` (sound), `libudev1`
 (gamepads), `libvulkan1` and a Vulkan driver (`mesa-vulkan-drivers` or your vendor's); without Vulkan the game
 falls back to OpenGL 3.3 through EGL (`libegl1` and `libgl1-mesa-dri` or your vendor's driver).
+
+### The setup screen
+
+Instead of step 2 you can start the game with an empty `game` folder: when it finds no data it opens its **setup screen**. Choose a
+ZIP, an ISO image or the game's folder (or drop one on the window), or receive the data from another computer
+[over the network](#over-the-network). On Linux the file dialog comes from the desktop (xdg-desktop-portal, or zenity); without either,
+drop the folder on the window. The data is copied into the folder the screen names: `game` beside the program on Windows and Linux, `game`
+in the [saves folder](#saves-settings-and-the-log) on macOS.
+
+## Phones, tablets and TV boxes
+
+The data is the same `GameData` and `FEData` from your PC copy; the device installs it once into the app's own storage,
+and an update of the app keeps it. On the first start the app shows its setup screen:
+
+- **From a file on the device:** press «Choose file (ZIP or ISO)» or «Choose game folder» and pick a ZIP of the game folder, the game's
+  ISO image or an unpacked game folder (copied there by cable, from a cloud drive, a USB stick...). TV boxes usually have no file
+  picker: use the network.
+- **[Over the network](#over-the-network)** from a computer.
+
+The data takes about half a gigabyte.
+
+### Over the network
+
+1. On the computer, unpack the OpenUnleashed archive for its system (0.4.0 or newer) and put the game data into its `game` folder, as in
+   the steps above.
+2. On the device, press «Receive over the network». It shows a 4-digit code and its address.
+3. On the computer, run `send_to_device` from the archive (`.command` on macOS, `.bat` on Windows, `.sh` on Linux), pick the device in
+   the list and type the code.
+
+Both have to be on the same network: Wi-Fi, a cable or a VPN all work. If the device is not in the list (usual over a VPN), type the address
+it shows. An interrupted transfer continues where it stopped: send again. The receiver can also be another computer with the setup
+screen open. The transfer uses TCP port 9460 on the receiving device.
+
+### Android
+
+1. Download `OpenUnleashed-android-*.apk` on the device (or copy it there) and open it. Android asks once to allow
+   installing apps from that source (the browser or the file manager).
+2. Start **OpenUnleashed** and install the data as above.
+
+To update, open the new APK over the installed app: the data and the saves stay. Uninstalling the app deletes both.
+
+On a weak GPU (most phones and TV boxes) the race is drawn at half the screen's height with lower graphics settings, so that it stays
+playable. Options → graphics changes both: the «screen size» row and the detail rows.
+
+**TV boxes:** the remote works the setup screen and the menus; to drive you need a gamepad (Bluetooth or USB).
+
+### iPhone and iPad
+
+The `.ipa` is not signed: Apple lets an app outside the App Store be installed only signed with the user's own Apple ID.
+A free Apple ID works; such an install has to be refreshed every 7 days (the tools below do it), a paid developer account
+lasts a year.
+
+- **AltStore** ([altstore.io](https://altstore.io)): install AltServer on a Mac or a Windows PC, connect the iPhone by
+  cable, choose «Install AltStore» in AltServer's menu and sign in with your Apple ID. On the iPhone: Settings → General →
+  VPN & Device Management → trust your Apple ID; on iOS 16 and newer also turn on Settings → Privacy & Security →
+  Developer Mode. Copy `OpenUnleashed-ios-*.ipa` to the iPhone (AirDrop, Files), open AltStore → My Apps → **+** and pick it.
+- **Sideloadly** ([sideloadly.io](https://sideloadly.io)), on a Mac or a Windows PC: connect the iPhone, drop the `.ipa`
+  on its window, type your Apple ID, Start; then trust it on the iPhone as above.
+
+Then start **OpenUnleashed** and install the data as above (iOS asks once to allow the local network: allow it for the
+network transfer and for network races).
+
+To update, install the new `.ipa` the same way with the same Apple ID, without deleting the app: the data and the saves stay.
+
+### Playing
+
+The touch screen is a pad in a race and the mouse in the menus; a gamepad works too. The buttons are described in
+[controls](controls.md#touch-screen). The graphics start as the original's; Options → graphics → enhancements turns the
+[enhancements](enhanced.md) on, but most phones and TV boxes are too weak for them.
 
 ## Network games
 
@@ -58,6 +129,8 @@ that does not allow an unprivileged ping, every listed server shows the time of 
 | macOS | `~/Library/Application Support/PorscheUnleashed` |
 | Windows | `%APPDATA%\PorscheUnleashed` |
 | Linux | `$XDG_DATA_HOME/PorscheUnleashed`, else `~/.local/share/PorscheUnleashed` |
+| Android | the app's private storage (saves); the log is in `Android/data/com.fussraider.openunleashed/files` |
+| iPhone / iPad | the app's own storage (the Files app shows the photo-mode stills) |
 
 Career saves are written as the original writes them (`SaveData/…sav`). `open-unleashed.log` in the same folder records
 each start — attach it when you report a problem. `enhancements.json` there holds the choices of Options > graphics > enhancements (delete it to get the defaults back; in a safe-mode start those choices are ignored once). `NFS5_SAVE_DIR=<folder>` points the saves elsewhere.

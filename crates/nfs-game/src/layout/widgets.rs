@@ -2230,7 +2230,7 @@ impl LayoutScreen {
             // arrangement, which is why `combo_scrollbar` serves both.
             let count = rows.len().saturating_sub(fit) + 1;
             if count > 1 {
-                self.combo_scrollbar(out, aspect, x + w - LIST_SCROLLBAR_W, y, h, count, first, &tint);
+                self.combo_scrollbar(out, aspect, i, x + w - LIST_SCROLLBAR_W, y, h, count, first, &tint);
             }
         }
         // The three input boxes share one class — `NFS5.INPUTBOX`,
@@ -2463,29 +2463,14 @@ impl LayoutScreen {
         super::fe_depth::set_alpha_test(Some(1));
         let inside_from = out.len();
         let inside = nfs_renderer::SpriteDepth { alpha_test: Some(1), ..mask.inside };
-        // The scrollbar the list grows when it clamps is a `NFS5.VerticalSlider`, and
-        // `VerticalSlider.ctr` says what it is: a `track` the full height in
-        // **0xffffbb00**, `weeicons.fsh` entry **13** at `0,7` for the up arrow, entry
-        // **14** at the bottom for the down arrow, and a `knob` of
-        // `decrement_button.size.width × 15` in **0x80ffffff** starting at
-        // `decrement_button.size.height`. The knob then moves by the scrollbar helper's
-        // own rule, the vertical branch of 0x4D0BBE:
-        // `dy = index · (trackHeight − knobHeight) / (count − 1)`.
-        //
-        // It lives in the sixteen pixels the panel gave up: 0x4C5421 takes exactly
-        // 0x4DB030's **16** off the selection box's width and leaves its x alone, so
-        // the strip freed is the one to its right. The bar is drawn at the strip's
-        // left edge — **settled 2026-09-28** (was approximation), below. The constructor
-        // that plants the four boxes, 0x4DAF10 (§4.75), is a clean 3-arg `(x, y, h)`
-        // `ret 0xC` — `trough.x = x` unmodified, `trough.y = y`, no width argument at all
-        // (0x10 is a constant).
-        //
-        // `x = parent.+0x38 + self0.+0x38 + rect.x`, `y = self0.+0x3c + rect.y` (refreshRows' tail
-        // 0x4C5796…0x4C57C9), `rect` 0x4C8670's answer: the widget's own box `[this+0x34]`
-        // translated by its owner's position (`dynamic_cast<FERT::Control*>([this+0xD0])`,
-        // 0x525310) — for every shipped case the port's `px, py` (a panel's offset is applied by
-        // `embedded()`). The knob's index is the port's own scroll position (§4.45). The full
-        // trace (settled 2026-09-28): `RE/notes/game-history.md` §33.4.
+        // The scrollbar the list grows when it clamps is `FeComboBox`'s own `FeListScrollBar` `[this+0x1B8]` (0x4C516A
+        // builds it with 0x4DADB0), painted by 0x4DB530 at 0x4C693D — the combo drop-down's and the chat box's bar
+        // (`combo_scrollbar`): a trough of 0x80FEDD81 with §4.21's bevel, the `WeeIcons.fsh` arrows by tag and the
+        // pale blue-over-cream knob. *(Until ISS26-SCROLL-TRACK, 2026-12-16, this read `VerticalSlider.ctr`'s amber
+        // `0xffffbb00` track and 15-pixel white knob; no shipped layout names that class, and the original's list
+        // shows the pale trough.)* It lives in the sixteen pixels the panel gave up: 0x4C5421 takes exactly 0x4DB030's
+        // **16** off the selection box's width and leaves its x alone, so the strip freed is the one to its right
+        // (`list_scroll_geom`; position trace `RE/notes/game-history.md` §33.4).
         // The draw order is the original's: the row loop (0x4C670B...0x4C6917, its foot test at
         // 0x4C6915), then the scrollbar `0x4DB530` at 0x4C693D - it covers the rows in its strip.
         // `textcolor` is black and the two highlights amber and dark red, all three
@@ -2528,18 +2513,23 @@ impl LayoutScreen {
         // 0x51569B takes `0x4D87E0(fade)` — black — and 0x5156AC pushes 14.0 and
         // 1.0 into 0x4D9280. It is the column the price is written against. §4.124.
         let price_x = parts_glass.then(|| self.anchor_x("ID_PRICEPOS")).flatten();
-        // and the row's own bar: `section < 2` — the headings and the car's own parts,
-        // which is the **second** of the two lists this port builds (§4.114) — takes a
-        // 13-tall bar in `0x4D87B0`, the dark red 0xBC0000, when the caller hands it
-        // no colour (0x5156DE, 0x5156FE). The shop's rows take a one-pixel rule
-        // instead (0x51574E).
-        let mut headers = 0usize;
+        // Only kind 0 rows, the two **section** headers, take the 13 px dark red bar
+        // (0x515620). A part is a plain row with a tree line at its left and a bar only when
+        // hovered or selected, and a category heading is `drawPartsHeading`'s centred name
+        // between two rules (below). Which header is a section header comes from 0x5152E0's walk
+        // over the whole list (row 0 and the second section's row), never from the rows on
+        // screen: the port used to count the headers it had drawn, so the bars came and went as
+        // the list scrolled.
+        let split = self.list_splits.get(&i).copied();
         for (n, row) in rows.iter().enumerate().skip(first) {
             if acc > panel_h {
                 break;
             }
             acc += row.height();
-            let (bar, fg) = match (hover_row == Some(n), *current == Some(n)) {
+            // a spare already in the basket comes greyed (its cells at `BASKETED_FADE`,
+            // `grey_basketed`), and 0x515ABE then skips its bar even under the pointer (0x515B6A)
+            let greyed = parts_glass && matches!(row, ListRow::Columns(cells) if cells.iter().any(|c| c.fade == super::BASKETED_FADE));
+            let (bar, fg) = match (hover_row == Some(n) && !greyed, *current == Some(n)) {
                 (true, _) if hov_c.is_some() => (hov_c, [1.0, 1.0, 1.0, 1.0]),
                 (_, true) => (Some(sel_c), [1.0, 1.0, 1.0, 1.0]),
                 _ => (None, tint(text_c)),
@@ -2561,17 +2551,38 @@ impl LayoutScreen {
                 // colour it is handed to its alpha alone (0x4FB328) and places each
                 // column at another widget's x, at the row's own y (no +2)
                 ListRow::Columns(cells) | ListRow::Racer(cells, _) => {
-                    if let Some(c) = bar {
+                    if parts_glass {
+                        // a part's tree line, in the row's fade (0x515A72...0x515AB0), 7 in from the
+                        // row's x: 0x515620 keeps `x + 7.0` (0x51567F...0x515697, the 7.0 at
+                        // 0x5B3090; `ebp` at 0x515A6E) for a 1 x 14 line (0x515A85) and an 8 x 1
+                        // tick at y + 7 (0x515AB0)
+                        let black = [0.0, 0.0, 0.0, 1.0];
+                        let tx = px + PARTS_TREE_X;
+                        out.push(self.quad(aspect, tx, ry, 1.0, 14.0, black));
+                        out.push(self.quad(aspect, tx, ry + 7.0, 8.0, 1.0, black));
+                        // and its bar only in the colour the caller hands it, hovered or
+                        // selected (0x515AE2, `[esp+0xcc]` from 0x4C672E...0x4C67A6), 13 tall
+                        if let Some(c) = bar {
+                            out.push(self.quad(aspect, px, ry, panel_w, 13.0, tint(c)));
+                        }
+                    } else if let Some(c) = bar {
                         out.push(self.quad(aspect, px, ry, panel_w, row.height(), tint(c)));
-                    } else if parts_glass && headers >= 2 {
-                        out.push(self.quad(aspect, px, ry, panel_w, 13.0, tint([0xBC, 0, 0, 0xFF])));
-                        self.glass(out, aspect, FeRect::new(px, ry, panel_w, 13.0), &tint);
                     }
                     for cell in cells {
-                        // a cell with no anchor of its own sits at the panel's left edge
-                        let ax = if cell.anchor.is_empty() { px } else { self.anchor_x(&cell.anchor).unwrap_or(px) };
+                        // a cell with no anchor of its own sits at the panel's left edge; a
+                        // `Parts.AllParts` part's name sits past its tree line: 0x515AFA...0x515B15
+                        // writes it at x + the list's inset (the 3.0 0x4C688F hands every row draw,
+                        // the cell's `dx`) + 15.0 (0x5B243C)
+                        let ax = if cell.anchor.is_empty() {
+                            px + if parts_glass { PARTS_TEXT_X } else { 0.0 }
+                        } else {
+                            self.anchor_x(&cell.anchor).unwrap_or(px)
+                        };
                         let align = cell.align.map_or(if cell.dx.is_sign_negative() { 2 } else { 0 }, i64::from);
-                        let mut c = text_c;
+                        // a hovered or selected part's text is the colour the list hands the row
+                        // draw with its bar (`[esp+0xc8]`, white: 0x4C676A, 0x4C6772), which
+                        // 0x515AE7 takes for both its strings
+                        let mut c = if parts_glass && bar.is_some() { [0xFF, 0xFF, 0xFF, text_c[3]] } else { text_c };
                         if cell.fade != 0xFF {
                             c[3] = ((c[3] as u32 * cell.fade as u32) / 255) as u8;
                         }
@@ -2616,8 +2627,7 @@ impl LayoutScreen {
                 // is exactly this flag: `pls1`/`min4` (closed/open) when neither holds, `pls2`/
                 // `pls3` when either does.
                 ListRow::Header(t, open) => {
-                    headers += 1;
-                    if parts_glass {
+                    if parts_glass && parts_section_header(n, split) {
                         out.push(self.quad(aspect, px, ry, panel_w, PART_HEADER_H, tint([0xBC, 0, 0, 0xFF])));
                         self.glass(out, aspect, FeRect::new(px, ry, panel_w, PART_HEADER_H), &tint);
                         let mut tx = px;
@@ -2632,11 +2642,24 @@ impl LayoutScreen {
                         self.text_in(out, aspect, f, t, tx, ry + 2.0, (ry, PART_HEADER_H), panel_w, 0, tint([0xFF, 0xFF, 0xFF, 0xFF]));
                     } else {
                         let black = [0.0, 0.0, 0.0, 1.0];
-                        out.push(self.quad(aspect, px, ry, panel_w, 1.0, black));
-                        out.push(self.quad(aspect, px, ry + PART_HEADER_H, panel_w, 1.0, black));
+                        // `Parts.AllParts` has no heading rows of its own: a part row whose
+                        // category differs from the previous row's (0x5159E4...0x515A03, the
+                        // category is 0x518D60) draws the heading first, at the top of its own
+                        // row. That is the tree line's 1 x 14 (0x515A1C), then 0x518DE0 across
+                        // `w - 7` (0x515A2B...0x515A42), both at the kept `x + 7.0` (`ebp`, see the
+                        // part row above); the part follows 13 lower (0x518EA0). The port lists the
+                        // heading as a row of its own.
+                        let (hx, hw) = if parts_glass {
+                            out.push(self.quad(aspect, px + PARTS_TREE_X, ry, 1.0, 14.0, black));
+                            (px + PARTS_TREE_X, panel_w - PARTS_TREE_X)
+                        } else {
+                            (px, panel_w)
+                        };
+                        out.push(self.quad(aspect, hx, ry, hw, 1.0, black));
+                        out.push(self.quad(aspect, hx, ry + PART_HEADER_H, hw, 1.0, black));
                         // and over it 0x521400's bevel, `(x, y, w, 13.0, fade, 2)` (0x518E7F…); E53 centres the name inside it
-                        let bevel = FeRect::new(px, ry, panel_w, PART_HEADER_H);
-                        self.text_in(out, aspect, f, t, px, ry + 2.0, Self::bevel_cell(bevel, 2.0), panel_w, 1, tint(text_c));
+                        let bevel = FeRect::new(hx, ry, hw, PART_HEADER_H);
+                        self.text_in(out, aspect, f, t, hx, ry + 2.0, Self::bevel_cell(bevel, 2.0), hw, 1, tint(text_c));
                         self.bevel_heading(out, aspect, bevel, 2.0);
                     }
                 }
@@ -2674,32 +2697,10 @@ impl LayoutScreen {
             }
             ry += row.height();
         }
-        if scrolls {
-            self.list_scrollbar_sprites(out, aspect, i, px + panel_w, py, panel_h);
+        if scrolls && let Some((sx, sy, sh, positions, first)) = self.list_scroll_geom(i) {
+            self.combo_scrollbar(out, aspect, i, sx, sy, sh, positions, first, &tint);
         }
         super::fe_depth::apply(&mut out[inside_from..], inside);
-    }
-
-    /// The list box's `NFS5.VerticalSlider` (see [`Self::draw_list_box`]): the track, the two
-    /// `weeicons.fsh` arrows (entries 13 / 14) and the knob, at the strip `sx` the panel gave up.
-    fn list_scrollbar_sprites(&self, out: &mut Vec<Sprite>, aspect: f32, i: usize, sx: f32, py: f32, panel_h: f32) {
-        let art = |n: usize| self.shapes.get(&("weeicons.fsh".to_string(), n)).copied();
-        let (up, down) = (art(13), art(14));
-        let track_w = down.map(|(_, w, _)| w).or(up.map(|(_, w, _)| w)).unwrap_or(LIST_SCROLLBAR_W);
-        out.push(self.quad(aspect, sx, py, track_w, panel_h, tint([0xff, 0xbb, 0x00, 0xff])));
-        if let Some((tex, aw, ah)) = up {
-            let (pos, size) = self.place(aspect, sx, py + 7.0, aw, ah);
-            out.push(Sprite { texture: tex, pos, size, uv_min: [0.0, 0.0], uv_max: [1.0, 1.0], color: [1.0, 1.0, 1.0, 1.0], rotation: 0.0, pivot: [0.5, 0.5], tri: None, corner_colors: None, depth: None });
-        }
-        if let Some((tex, aw, ah)) = down {
-            let (pos, size) = self.place(aspect, sx, py + panel_h - ah, aw, ah);
-            out.push(Sprite { texture: tex, pos, size, uv_min: [0.0, 0.0], uv_max: [1.0, 1.0], color: [1.0, 1.0, 1.0, 1.0], rotation: 0.0, pivot: [0.5, 0.5], tri: None, corner_colors: None, depth: None });
-        }
-        // the knob's own travel, straight out of `list_scrollbar` so that where
-        // it is drawn and where a drag puts it are the same arithmetic
-        let knob_w = up.map(|(_, w, _)| w).unwrap_or(track_w);
-        let ky = self.list_scrollbar(i).map(|b| b.knob.1).unwrap_or(py);
-        out.push(self.quad(aspect, sx, ky, knob_w, LIST_KNOB_H, tint([0xff, 0xff, 0xff, 0x80])));
     }
 
     /// The hovered row of list `i` (`FeListBox`'s slot 8, 0x4C6F60; see [`Self::draw_list_box`]):
@@ -3058,5 +3059,42 @@ mod track_cycle_tests {
         assert_eq!(track_cycle(0x10, 3).1, 0x80);
         assert_eq!(track_cycle(0x80, 3).1, 0xF8);
         assert_eq!(track_cycle(0xE8, 3).1, 0x7FF - 0xE8 * 8);
+    }
+}
+
+/// How far in from the row's x `Parts.AllParts`' row draw 0x515620 puts the tree line, the tick and a
+/// category heading: it keeps `x + 7.0` (0x51567F...0x515697, the 7.0 at 0x5B3090) and hands that to
+/// 0x515A85, 0x515AB0, 0x515A1C and 0x518DE0 (`ebp`, 0x515A6E). The bars stay at x (0x515AE2).
+const PARTS_TREE_X: f32 = 7.0;
+
+/// How far past the list's own inset a `Parts.AllParts` part's name is written: 0x515AFA...0x515B15 adds
+/// 15.0 (0x5B243C) to `x + inset`, past the tree line and its tick (`PARTS_TREE_X` + 8).
+const PARTS_TEXT_X: f32 = 15.0;
+
+/// Whether row `n` of `Parts.AllParts` is one of its two section headers, the only rows the
+/// original fills with the red bar: row 0, and the row the second section starts on (0x5152E0).
+/// Every other header is a category heading.
+pub(crate) fn parts_section_header(n: usize, split: Option<usize>) -> bool {
+    n == 0 || split == Some(n)
+}
+
+#[cfg(test)]
+mod parts_bar_tests {
+    use super::parts_section_header;
+
+    #[test]
+    fn only_the_two_section_headers_are_red() {
+        // header at 0, ENGINE heading at 1, parts, the inventory header at 10
+        assert!(parts_section_header(0, Some(10)));
+        assert!(parts_section_header(10, Some(10)));
+        for n in [1, 2, 5, 9, 11, 15] {
+            assert!(!parts_section_header(n, Some(10)));
+        }
+    }
+
+    #[test]
+    fn a_closed_first_section_puts_the_second_header_on_row_one() {
+        assert!(parts_section_header(1, Some(1)));
+        assert!(!parts_section_header(2, Some(1)));
     }
 }

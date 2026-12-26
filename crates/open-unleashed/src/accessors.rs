@@ -655,6 +655,11 @@ impl App {
                 let id = BOOL_OPTIONS[usize::from(menu?.damage)];
                 self.fe.strings.get(id).unwrap_or_default().to_string()
             }
+            // PORT-DEVIATION D72: the Quick Race police row, `Game.Damage`'s own two row texts
+            "Game.Police" => {
+                let id = BOOL_OPTIONS[usize::from(menu?.police)];
+                self.fe.strings.get(id).unwrap_or_default().to_string()
+            }
             "Game.NumOpponents" => menu?.opponents.to_string(),
             "Game.NumKOOpponents" => menu?.ko_opponents.to_string(),
             "Game.Difficutly" => {

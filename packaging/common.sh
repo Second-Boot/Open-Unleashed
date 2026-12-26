@@ -1,4 +1,4 @@
-# Shared by build_macos.sh / build_windows.sh / build_linux.sh (sourced from the repository root).
+# Shared by build_macos.sh / build_windows.sh / build_linux.sh / build_ios.sh / android/build.sh (sourced from the repository root).
 #   parse_pack_args "$@"   sets WITH_DATA (0 = the public build: code only; 1 = --with-data: the player's
 #                          game data inside, for your own machines only) and SUFFIX for the archive name
 #   stage_legal <dir> <target triple> [<unpacked DXC dir>]
@@ -13,9 +13,12 @@
 . packaging/brand.sh
 parse_pack_args() {
   WITH_DATA=0
+  LINUX_ARCH=x86_64
   for a in "$@"; do
     case "$a" in
       --with-data) WITH_DATA=1 ;;
+      --arch=x86_64|--arch=amd64) LINUX_ARCH=x86_64 ;;
+      --arch=arm64|--arch=aarch64) LINUX_ARCH=aarch64 ;;
       *) echo "unknown option $a" >&2; exit 2 ;;
     esac
   done
@@ -37,6 +40,12 @@ stage_game_dir() {
 # the double-click script of the game's --export-textures (the originals under their HD pack names, for a player's upscaler):
 # stage_export_textures <stage dir> <export_textures.bat | export_textures.sh | export_textures.command>
 stage_export_textures() {
+  sed "s/@APP@/$APP_ID/g" "packaging/$2" > "$1/$2"
+  chmod +x "$1/$2"
+}
+# the double-click script of the game's --send (the game data to a phone / TV / computer on the network, `transfer_cli.rs`):
+# stage_send_to_device <stage dir> <send_to_device.bat | send_to_device.sh | send_to_device.command>
+stage_send_to_device() {
   sed "s/@APP@/$APP_ID/g" "packaging/$2" > "$1/$2"
   chmod +x "$1/$2"
 }

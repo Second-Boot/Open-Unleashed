@@ -1617,10 +1617,10 @@ impl Police {
     /// more off the road surface (`car+0x464 == 0`, the car tracker's nibble); an upright, alive
     /// car stops it, otherwise at zero the car is reset to its slice (`0x40F540(car, 0, 0)`,
     /// [`Police::reset_at`]), and it restarts when the car's up is under 0.1 along the slice's or the
-    /// car is off the surface (0x40FB6D…0x40FBA2). The same port decision as for the racers: mode
-    /// 0's "the car is fine" exit (0x40F5BF…0x40F632) is **not** carried (`race-logic.md` §7 —
-    /// carrying it parked two thirds of a field; it needs the original running), so a knocked-over
-    /// cop that is dead comes back after its countdown where the original may leave it. MEDIUM.
+    /// car is off the surface (0x40FB6D…0x40FBA2). Mode 0's "the car is fine" exit (0x40F5BF…0x40F632)
+    /// is dead code (`race-logic.md` §7, settled 2026-09-26: `car+0x464` and `car+0x12` never hold
+    /// together), so the original resets every cop that asks, as here. Neither the countdown nor the
+    /// reset looks at the camera: a cop knocked over in the player's view is moved there and then.
     /// `occupied` as in [`CopWorld`].
     pub fn post_impact(&mut self, table: &SliceTable, grid: &TriangleGrid, occupied: &[usize]) {
         for i in 0..self.cars.len() {

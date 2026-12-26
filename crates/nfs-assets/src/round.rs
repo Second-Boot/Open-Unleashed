@@ -27,8 +27,10 @@ use std::collections::HashMap;
 pub enum Kind {
     /// a wheel / tyre: resample the circle ([`refine_wheel`])
     Wheel,
-    /// a mirror, lamp lens, exhaust tip, steering wheel: curved PN triangles ([`refine_pn`])
+    /// a mirror, exhaust tip, steering wheel: curved PN triangles ([`refine_pn`])
     Smooth,
+    /// a lamp: PN triangles like [`Kind::Smooth`], unless the part is a strip ([`refine_lamp`])
+    Lamp,
 }
 
 /// The crease threshold of the PN triangles: neighbours whose normals have a cosine below it keep their crease.
@@ -65,11 +67,44 @@ pub fn part_kind(name: &str, is_wheel: bool) -> Option<Kind> {
         return Some(Kind::Wheel);
     }
     let base = family(name);
+    if LAMP_PARTS.contains(&base) {
+        return Some(Kind::Lamp);
+    }
     ROUND_PARTS.iter().any(|p| *p == base).then_some(Kind::Smooth)
 }
 
-/// The articles refined with PN (after [`family`]): the side mirrors, the lamp lenses, the exhaust tips, the steering wheel, the roof siren.
-pub const ROUND_PARTS: &[&str] = &["SideMirror", "GtMirror", "Light", "HeadLight", "Exhaust", "Steer", "Siren"];
+/// The articles refined with PN (after [`family`]): the side mirrors, the exhaust tips, the steering wheel, the roof siren.
+pub const ROUND_PARTS: &[&str] = &["SideMirror", "GtMirror", "Exhaust", "Steer", "Siren"];
+
+/// The lamp articles (after [`family`]): refined like [`ROUND_PARTS`] unless they are a strip ([`refine_lamp`]).
+pub const LAMP_PARTS: &[&str] = &["Light", "HeadLight"];
+
+/// A lamp article whose `longest extent² / surface area` is over this is a strip, not a lens. Over the shipped cars the strips are
+/// 5.0-6.0 (993 / 964 / cop993 `Light2`, the full-width tail panel with the PORSCHE lettering, flush with the body; 901 `Light2a`;
+/// 930 `Light2`) and the lenses at most 3.8 (Boxster `Light3`); the traffic cars' long side markers are over 6.
+pub const LAMP_STRIP_ASPECT: f32 = 4.5;
+
+/// PN triangles for a lamp, or `None` for a strip ([`LAMP_STRIP_ASPECT`]). PN reads the authored normals, which fan across a strip's
+/// long, thin triangles for its shading, as curvature: the 993's tail panel bulged 1 cm off the body it is flush with, and its
+/// lettering sank in and out of the paint (GitHub #34). A lens is small and round and keeps its rounding.
+pub fn refine_lamp(mesh: &MeshData, n: usize, crease_cos: f32) -> Option<(MeshData, Resample)> {
+    if lamp_aspect(mesh) > LAMP_STRIP_ASPECT {
+        return None;
+    }
+    refine_pn(mesh, n, crease_cos)
+}
+
+/// `longest extent² / surface area` of a mesh (the extent along the frame's axes).
+pub fn lamp_aspect(mesh: &MeshData) -> f32 {
+    let ps: Vec<Vec3> = mesh.vertices.iter().map(|v| Vec3::from(v.position)).collect();
+    if ps.is_empty() {
+        return 0.0;
+    }
+    let (lo, hi) = ps.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(l, h), p| (l.min(*p), h.max(*p)));
+    let ext = (hi - lo).max_element();
+    let area: f32 = mesh.indices.chunks_exact(3).map(|t| (ps[t[1] as usize] - ps[t[0] as usize]).cross(ps[t[2] as usize] - ps[t[0] as usize]).length() * 0.5).sum();
+    if area <= 1e-9 { f32::INFINITY } else { ext * ext / area }
+}
 
 /// An article name without the trailing variant marks: `Light2a` -> `Light`, `Exhaust1` -> `Exhaust`, `SideMirrorLeft` -> `SideMirror`.
 pub fn family(name: &str) -> &str {
@@ -160,6 +195,9 @@ fn mix_vertex(v: [&Vertex; 3], w: [f32; 3]) -> Vertex {
     Vertex { position: [0.0; 3], normal: [0.0; 3], uv, color }
 }
 
+/// The share of the wheel's outer radius within which a vertex counts as on the axle (see `refine_wheel`).
+const AXIS_FRAC: f32 = 0.05;
+
 /// Resample a wheel mesh (surface of revolution about local X) so its circle has at least `min_segments` segments. `None` when the
 /// mesh is not such a surface or already round enough (then the caller keeps the original). `max_n` caps the cut.
 pub fn refine_wheel(mesh: &MeshData, min_segments: u32, max_n: usize) -> Option<(MeshData, Resample)> {
@@ -174,25 +212,33 @@ pub fn refine_wheel(mesh: &MeshData, min_segments: u32, max_n: usize) -> Option<
         let t = std::f32::consts::TAU;
         a - t * (a / t).round()
     };
+    // The axle's own neighbourhood: a vertex this close to the axis has no angle worth reading and keeps its own position (the
+    // hub-cap centre of the 901 / 914 / Boxster wheels sits 1-2 mm off the axle, the 356 A / B one 8 mm; read as an angle it made
+    // its fan's triangles span the whole circle, skipped among bent neighbours: GitHub #25).
+    let eps_r = {
+        let mut all: Vec<f32> = mesh.indices.iter().map(|&i| cyl(&mesh.vertices[i as usize]).1).collect();
+        all.sort_by(|a, b| a.total_cmp(b));
+        EPS_R.max(AXIS_FRAC * all[all.len() * 98 / 100])
+    };
     // each triangle's corners (x, r, theta unwrapped) or None when it does not belong to the surface of revolution
     let mut tris: Vec<Option<[(f32, f32, f32); 3]>> = Vec::with_capacity(ntri);
     for t in 0..ntri {
         let c: [(f32, f32, f32); 3] = [0, 1, 2].map(|k| cyl(&mesh.vertices[mesh.indices[3 * t + k] as usize]));
-        let Some(r0) = c.iter().position(|q| q.1 > EPS_R) else {
+        let Some(r0) = c.iter().position(|q| q.1 > eps_r) else {
             tris.push(None);
             continue;
         };
         let t0 = c[r0].2;
         let mut u = c;
         for q in u.iter_mut() {
-            if q.1 > EPS_R {
+            if q.1 > eps_r {
                 q.2 = t0 + wrap(q.2 - t0);
             } else {
                 q.2 = t0;
             }
         }
         // the spread of the angles among the corners that have one
-        let (lo, hi) = u.iter().filter(|q| q.1 > EPS_R).fold((f32::MAX, f32::MIN), |(l, h), q| (l.min(q.2), h.max(q.2)));
+        let (lo, hi) = u.iter().filter(|q| q.1 > eps_r).fold((f32::MAX, f32::MIN), |(l, h), q| (l.min(q.2), h.max(q.2)));
         let span = hi - lo;
         if span <= MAX_SPAN {
             tris.push(Some(u));
@@ -212,13 +258,58 @@ pub fn refine_wheel(mesh: &MeshData, min_segments: u32, max_n: usize) -> Option<
             *t = None;
         }
     }
+    // Watertight: a skipped triangle stays flat, so an edge it shares with a bent one must be straight under the bending too, i.e.
+    // radial (one angle) or touching the axis. Any other shared edge would open a crack (the black shards on the hub, GitHub #25):
+    // its bent neighbour is skipped as well, until no such edge is left. When that reaches the silhouette ring, the wheel stays
+    // as the original draws it.
+    {
+        let mut edges: HashMap<(PosKey, PosKey), (Vec<usize>, [[f32; 3]; 2])> = HashMap::new();
+        for t in 0..ntri {
+            for e in 0..3 {
+                let pa = mesh.vertices[mesh.indices[3 * t + e] as usize].position;
+                let pb = mesh.vertices[mesh.indices[3 * t + (e + 1) % 3] as usize].position;
+                let (ka, kb) = (key(pa), key(pb));
+                if ka == kb {
+                    continue;
+                }
+                let k = if ka < kb { (ka, kb) } else { (kb, ka) };
+                edges.entry(k).or_insert_with(|| (Vec::new(), [pa, pb])).0.push(t);
+            }
+        }
+        let straight = |[pa, pb]: [[f32; 3]; 2]| -> bool {
+            let (a, b) = (pa[1].hypot(pa[2]), pb[1].hypot(pb[2]));
+            a <= eps_r || b <= eps_r || wrap(pa[2].atan2(pa[1]) - pb[2].atan2(pb[1])).abs() < 1e-3
+        };
+        loop {
+            let mut changed = false;
+            for (ts, ends) in edges.values() {
+                if ts.iter().any(|&t| tris[t].is_none()) && ts.iter().any(|&t| tris[t].is_some()) && !straight(*ends) {
+                    for &t in ts {
+                        if tris[t].take().is_some() {
+                            changed = true;
+                            let reach = (0..3).any(|k| {
+                                let p = mesh.vertices[mesh.indices[3 * t + k] as usize].position;
+                                p[1].hypot(p[2]) > rmax * 0.9
+                            });
+                            if reach {
+                                return None;
+                            }
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
     // the silhouette ring decides: the angular step of the triangles that reach the outer radius (the tread and the outer annulus)
     let span = tris
         .iter()
         .flatten()
         .filter(|c| c.iter().any(|q| q.1 > rmax * 0.9))
         .map(|c| {
-            let ang: Vec<f32> = c.iter().filter(|q| q.1 > EPS_R).map(|q| q.2).collect();
+            let ang: Vec<f32> = c.iter().filter(|q| q.1 > eps_r).map(|q| q.2).collect();
             ang.iter().cloned().fold(f32::MIN, f32::max) - ang.iter().cloned().fold(f32::MAX, f32::min)
         })
         .fold(0.0f32, f32::max);
@@ -259,21 +350,30 @@ pub fn refine_wheel(mesh: &MeshData, min_segments: u32, max_n: usize) -> Option<
                 let base = out.vertices.len() as u32;
                 for w in &pts {
                     let x = w[0] * c[0].0 + w[1] * c[1].0 + w[2] * c[2].0;
-                    let r = w[0] * c[0].1 + w[1] * c[1].1 + w[2] * c[2].1;
+                    // the radius from the corners off the axis; a corner on it (within `eps_r`) adds its own position
+                    let (mut r, mut axis) = (0.0f32, [0.0f32; 2]);
+                    for k in 0..3 {
+                        if c[k].1 > eps_r {
+                            r += w[k] * c[k].1;
+                        } else {
+                            axis[0] += w[k] * v[k].position[1];
+                            axis[1] += w[k] * v[k].position[2];
+                        }
+                    }
                     let (mut wt, mut ws) = (0.0f32, 0.0f32);
                     for k in 0..3 {
-                        if c[k].1 > EPS_R {
+                        if c[k].1 > eps_r {
                             wt += w[k] * c[k].2;
                             ws += w[k];
                         }
                     }
-                    let th = if ws > 1e-6 { wt / ws } else { c.iter().find(|q| q.1 > EPS_R).map_or(0.0, |q| q.2) };
+                    let th = if ws > 1e-6 { wt / ws } else { c.iter().find(|q| q.1 > eps_r).map_or(0.0, |q| q.2) };
                     let (st, ct) = th.sin_cos();
                     let nf = blend(*w, nfr);
                     let normal = Vec3::new(nf[0], nf[1] * ct - nf[2] * st, nf[1] * st + nf[2] * ct);
                     let normal = if normal.length_squared() > 1e-12 { normal.normalize() } else { Vec3::from(v[0].normal) };
                     let mut mv = mix_vertex(v, *w);
-                    mv.position = [x, r * ct, r * st];
+                    mv.position = [x, r * ct + axis[0], r * st + axis[1]];
                     mv.normal = normal.to_array();
                     out.vertices.push(mv);
                     rs.src.push((s, *w));
@@ -450,7 +550,9 @@ mod tests {
         assert_eq!(part_kind("SteerLogo", false), None);
         assert_eq!(part_kind("Body", false), None);
         assert_eq!(part_kind("DecalHood", false), None);
-        assert_eq!(part_kind("HeadLight", false), Some(Kind::Smooth));
+        assert_eq!(part_kind("HeadLight", false), Some(Kind::Lamp));
+        assert_eq!(part_kind("Light2a", false), Some(Kind::Lamp));
+        assert_eq!(part_kind("Exhaust1", false), Some(Kind::Smooth));
         assert_eq!(part_kind("WheelFront1", true), Some(Kind::Wheel));
     }
 
@@ -599,5 +701,142 @@ mod tests {
         let b = rs.blend3(&v);
         assert_eq!(b[0], [1.0, 2.0, 0.0]);
         assert_eq!(rs.nearest(&[10u8, 20, 30]), vec![10, 30]);
+    }
+
+    /// The edges used by one triangle only, by position: a mesh's open ends and its cracks.
+    fn open_edges(m: &MeshData) -> Vec<[[f32; 3]; 2]> {
+        let mut cnt: HashMap<(PosKey, PosKey), (u32, [[f32; 3]; 2])> = HashMap::new();
+        for t in m.indices.chunks(3) {
+            for e in 0..3 {
+                let (a, b) = (m.vertices[t[e] as usize].position, m.vertices[t[(e + 1) % 3] as usize].position);
+                let (ka, kb) = (key(a), key(b));
+                if ka != kb {
+                    cnt.entry(if ka < kb { (ka, kb) } else { (kb, ka) }).or_insert((0, [a, b])).0 += 1;
+                }
+            }
+        }
+        cnt.into_values().filter(|(c, _)| *c == 1).map(|(_, e)| e).collect()
+    }
+
+    /// GitHub #25: a hub cap whose centre sits off the axle (3 mm here), and a hub of three wide triangles (an unmappable 120 deg each)
+    /// next to the mapped ring: the refined wheel stays closed, its only open edges are the drum's open end at x = -0.1.
+    #[test]
+    fn a_refined_wheel_has_no_cracks() {
+        let mut m = drum(8);
+        for v in m.vertices.iter_mut() {
+            if v.position[0] > 0.0999 && v.position[1].hypot(v.position[2]) < 1e-6 {
+                v.position[1] = 0.003;
+            }
+        }
+        // a second, inner disc at x = 0.12: a ring from r 0.3 to 0.15 (mapped) around a triangle of three corners at r 0.15 (120 deg)
+        let ring = |i: usize, r: f32| -> [f32; 3] {
+            let a = std::f32::consts::TAU * i as f32 / 3.0;
+            [0.12, r * a.cos(), r * a.sin()]
+        };
+        let f = [1.0, 0.0, 0.0];
+        let mut push = |p: [f32; 3]| {
+            m.indices.push(m.vertices.len() as u32);
+            m.vertices.push(vtx(p, f, [0.0, 0.0]));
+        };
+        for i in 0..3 {
+            push(ring(i, 0.15));
+        }
+        for i in 0..3 {
+            // the ring between the inner triangle's edge and the outer circle, split at the edge's ends (60 deg sectors)
+            for k in 0..2 {
+                let a0 = std::f32::consts::TAU * (i as f32 + k as f32 * 0.5) / 3.0;
+                let a1 = std::f32::consts::TAU * (i as f32 + (k + 1) as f32 * 0.5) / 3.0;
+                let o = |a: f32| [0.12, 0.3 * a.cos(), 0.3 * a.sin()];
+                let inner = if k == 0 { ring(i, 0.15) } else { ring(i + 1, 0.15) };
+                push(inner);
+                push(o(a0));
+                push(o(a1));
+            }
+        }
+        let (out, _) = refine_wheel(&m, 32, 8).expect("refined");
+        let bad: Vec<_> = open_edges(&out).into_iter().filter(|[a, b]| (a[0] + 0.1).abs() > 1e-4 || (b[0] + 0.1).abs() > 1e-4).collect();
+        // the inner disc's own outline is open in the source too (it is not stitched to the drum): only count the drum's cap
+        let bad: Vec<_> = bad.into_iter().filter(|[a, b]| (a[0] - 0.1).abs() < 1e-4 && (b[0] - 0.1).abs() < 1e-4).collect();
+        assert!(bad.is_empty(), "cracks in the cap: {bad:?}");
+    }
+
+    /// GitHub #25 over the shipped cars: every open edge of a refined wheel lies on an open edge of the original (its open ends,
+    /// bent onto their circle): a crack would open an edge where the original's triangles met.
+    #[test]
+    fn no_shipped_wheel_cracks() {
+        let root = nfs_devdata::need_game!();
+        let paths = crate::GamePaths { root };
+        let mut checked = 0;
+        for e in std::fs::read_dir(paths.car_model_dir()).unwrap().flatten() {
+            let Some(car) = e.file_name().to_str().and_then(|n| n.strip_suffix(".crp")).map(str::to_string) else { continue };
+            let Ok(c) = crate::car::CarAssets::load(&paths, &car) else { continue };
+            for a in c.crp.articles(&c.crp_data).unwrap() {
+                let Ok(g) = c.crp.article_geometry(&c.crp_data, &a) else { continue };
+                if !matches!(g.base.as_ref().map(|b| b.tag[0]), Some(0x0D | 0x0E)) {
+                    continue;
+                }
+                for l in 1..=4u8 {
+                    let mut sk = 0;
+                    for mm in crate::mesh::article_meshes(&g, l, &mut sk) {
+                        let p = params(2);
+                        if let Some((out, _)) = refine_wheel(&mm.mesh, p.wheel_min_segments, p.wheel_max_n) {
+                            // (x, r, arc length r * theta) of a point: the bending maps an edge to a straight line in it
+                            let cyl = |p: [f32; 3]| (p[0], p[1].hypot(p[2]), p[2].atan2(p[1]));
+                            let src = open_edges(&mm.mesh);
+                            let on_rim = |p: [f32; 3]| {
+                                let (x, r, th) = cyl(p);
+                                src.iter().any(|[ea, eb]| {
+                                    let ((xa, ra, ta), (xb, rb, tb)) = (cyl(*ea), cyl(*eb));
+                                    let wrap = |d: f32| (d + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                                    let rm = 0.5 * (ra + rb);
+                                    let d = Vec3::new(xb - xa, rb - ra, wrap(tb - ta) * rm);
+                                    let q = Vec3::new(x - xa, r - ra, wrap(th - ta) * rm);
+                                    let t = if d.length_squared() > 1e-12 { (q.dot(d) / d.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+                                    (q - d * t).length() < 1e-3
+                                })
+                            };
+                            let open = open_edges(&out);
+                            // two copies of one edge whose ends differ by float rounding (each triangle sums its corners in its own
+                            // order) land on different keys: a pair 0.1 mm apart is one closed edge
+                            let near = |p: [f32; 3], q: [f32; 3]| (Vec3::from(p) - Vec3::from(q)).length() < 1e-4;
+                            for (i, &[a, b]) in open.iter().enumerate() {
+                                if open.iter().enumerate().any(|(j, &[c, d])| j != i && ((near(a, c) && near(b, d)) || (near(a, d) && near(b, c)))) {
+                                    continue;
+                                }
+                                // the source's own open edges that are not on one x (a slanted lip) are kept as they are
+                                let kept = open_edges(&mm.mesh).iter().any(|e| key(e[0]) == key(a) || key(e[1]) == key(a));
+                                assert!(kept || (on_rim(a) && on_rim(b)), "{car} {} LOD {l}: crack at {a:?} - {b:?}", g.name.trim());
+                            }
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 100, "{checked}");
+    }
+
+    /// GitHub #34: the 993's full-width tail panel `Light2` is a strip and keeps its shape; its lamp lens `Light1` is rounded.
+    #[test]
+    fn a_lamp_strip_is_not_rounded() {
+        let root = nfs_devdata::need_game!();
+        let paths = crate::GamePaths { root };
+        let c = crate::car::CarAssets::load(&paths, "993").unwrap();
+        let mut seen = 0;
+        for a in c.crp.articles(&c.crp_data).unwrap() {
+            let Ok(g) = c.crp.article_geometry(&c.crp_data, &a) else { continue };
+            let name = g.name.trim().to_string();
+            if name != "Light1" && name != "Light2" {
+                continue;
+            }
+            let mut sk = 0;
+            for mm in crate::mesh::article_meshes(&g, 1, &mut sk) {
+                let p = params(1);
+                let r = refine_lamp(&mm.mesh, p.pn_n, p.crease_cos);
+                assert_eq!(r.is_some(), name == "Light1", "{name}: aspect {}", lamp_aspect(&mm.mesh));
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 4);
     }
 }

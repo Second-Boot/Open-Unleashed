@@ -6,10 +6,18 @@ license.workspace = true
 description = "The window, its event loop and the keyboard / mouse / text input on SDL3 (video subsystem), with the raw window handles wgpu draws through"
 
 [dependencies]
-sdl3-sys.workspace = true
 raw-window-handle = "0.6"
 tracing.workspace = true
 
 # the NSWindow's content view for the wgpu surface, the scripted run's activation policy (the version wgpu-hal 30 / the renderer use)
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", features = ["exception"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+sdl3-sys.workspace = true
+
+# PLATFORM GLUE (Android): SDL's Java activity (`packaging/android/`) loads SDL as its own library, `libSDL3.so` (whose
+# `JNI_OnLoad` registers the activity's native methods: a static SDL inside the game's library could not export it), so
+# there SDL is built shared from the same source, with the workspace's subsystems
+[target.'cfg(target_os = "android")'.dependencies]
+sdl3-sys = { version = "0.7", features = ["build-from-source", "debug-impls", "sdl-video", "no-sdl-audio", "no-sdl-gpu", "no-sdl-render", "no-sdl-camera", "no-sdl-dialog", "no-sdl-tray"] }
