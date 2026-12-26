@@ -59,6 +59,22 @@ pub fn car_article_meshes(art: &ArticleGeometry, lod: u8, skipped: &mut usize) -
     meshes_by(art, lod, skipped, |p| (p.material, p.flags & 1))
 }
 
+/// The `$n` planes laid out as [`car_article_meshes`]' meshes are: for each mesh, one `{n, d}` per vertex (a triangle's three hold the
+/// same). All zero where the original tests none: the back-face test 0x449390 / 0x448F80 has an arm for the triangle list
+/// (and the quads) only, and a `pr` record may have no `$n` window.
+pub fn car_article_planes(art: &ArticleGeometry, lod: u8) -> Vec<Vec<[f32; 4]>> {
+    let mut by_key: BTreeMap<(u16, u16), Vec<[f32; 4]>> = BTreeMap::new();
+    for p in art.primitives.iter().filter(|p| p.lod == lod) {
+        let Some(corners) = primitive_corners(p, &mut 0) else { continue };
+        let out = by_key.entry((p.material, p.flags & 1)).or_default();
+        for tri in 0..corners.len() / 3 {
+            let plane = if p.prim_type == prim_type::LIST { p.planes.get(tri).copied().unwrap_or_default() } else { [0.0; 4] };
+            out.extend([plane; 3]);
+        }
+    }
+    by_key.into_values().collect()
+}
+
 /// The primitives of LOD `lod` merged into one mesh per `key` (the first primitive of a key gives the mesh its material, flags,
 /// key and centre), in the key's order: [`article_meshes`], [`car_article_meshes`].
 fn meshes_by<K: Ord>(art: &ArticleGeometry, lod: u8, skipped: &mut usize, key: impl Fn(&Primitive) -> K) -> Vec<MaterialMesh> {

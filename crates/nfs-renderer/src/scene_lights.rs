@@ -187,6 +187,9 @@ pub struct Spots {
     /// items, so the two lights do not stack (two pools, the original's hard near edge inside E15's beam); the cars keep the
     /// original's light. 0 = the original's light whole (E15 off, no own spot, a view without the spots)
     pub own_share: f32,
+    /// ENHANCEMENT E15 (GitHub #42): a day track: its baked road, tunnels included, is far lighter than a night track's, so the
+    /// spots light it with less strength (`gpu/spot.rs` `GAIN_OVAL_DAY`)
+    pub day: bool,
 }
 
 impl Spots {

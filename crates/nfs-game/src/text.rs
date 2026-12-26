@@ -182,11 +182,19 @@ impl BitmapFont {
     /// old texture back), so a screen already showing takes the change at once. Returns whether it did; the caller drops any
     /// glyph runs it kept ([`Self::place`]'s UVs are the old atlas's).
     pub fn refresh(&mut self, r: &mut Renderer) -> bool {
+        self.refresh_px(r, None)
+    }
+
+    /// [`Self::refresh`] for a font drawn at `px` window pixels per texel now (ENHANCEMENT E57, the HUD's size): the open font is
+    /// rasterised again when that changed too.
+    pub fn refresh_px(&mut self, r: &mut Renderer, px: Option<f32>) -> bool {
         let e53 = e53_on(r);
-        let Some((name, px)) = self.named.clone() else { return false };
-        if e53 == self.built_e53 {
+        let Some((name, built)) = self.named.clone() else { return false };
+        let px = px.or(built);
+        if e53 == self.built_e53 && (!e53 || px == built) {
             return false;
         }
+        self.named = Some((name.clone(), px));
         let mut open = open_face(r, &self.font, &name, px, e53);
         let (atlas, texture) = upload_atlas(r, &self.font, &mut open);
         r.release_texture(self.texture);

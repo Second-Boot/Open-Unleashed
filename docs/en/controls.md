@@ -30,7 +30,17 @@ the end of a list instead of wrapping round or leaving the list (press again to 
 | Y | the bottom bar's options |
 | Start | the bottom bar's race button, where the screen can start a race |
 | View / Back | exit (asks first) |
-| LB / RB | the previous / next tab (a press during a tab change finishes it at once, so quick presses move a tab each); in the colour editor, darker / brighter; in an open drop-down, and in a list on a screen without tabs, a page up / down like LT / RT |
+| LB / RB | the previous / next tab (a press during a tab change finishes it at once, so quick presses move a tab each); in the colour editor, darker / brighter; in an open drop-down, and in a list on a screen without tabs, a page up / down like LT / RT; in the lists of car parts they press the part's buttons, see below |
+
+In the lists of car parts LB and RB act on the part under the cursor, so there is no need to go down to the buttons; the cursor stays on its row:
+
+| List | LB | RB |
+|---|---|---|
+| car set-up, the car's parts | the part's description | install / uninstall |
+| parts shop, the parts on offer | the part's description (a part to buy) | buy / sell: into the shopping list |
+| parts shop, the shopping list | — | remove from the list |
+| advanced repair, the damaged parts | repair | replace |
+| advanced repair, the repair list | — | remove from the list |
 
 In the colour editor the d-pad moves the picked point over the wheel (Left / Right the hue, Up / Down the saturation).
 

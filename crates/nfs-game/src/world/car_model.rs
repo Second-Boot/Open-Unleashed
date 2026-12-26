@@ -5,6 +5,7 @@ use super::*;
 mod live;
 pub use live::*;
 
+mod aerial;
 mod morph;
 use morph::*;
 
@@ -79,6 +80,9 @@ pub struct CarModel {
     /// 0/1) and the coarsest (LODs 5+) do not have it. The port draws the nearest LOD's aerial at those too.
     aerial_lods: u8,
     body_aerial: Vec<bool>,
+    /// PORT-DEVIATION D74: per `body` entry, whether it is the moving wing (article type 6, `SpoilerW*`); empty = the race draws
+    /// the garage model's (LOD 1) own wing (a front-end room, or a car without the wing at both LODs).
+    body_wing: Vec<bool>,
     /// `R3DCarLOD+0x10` of each LOD 1…7 — how many parts 0x43C1B0 listed for it (the admitted
     /// articles with a `Base` LOD record for that LOD); the LOD pick 0x43A0DC…0x43A117 stops at
     /// the first empty one
@@ -140,6 +144,8 @@ pub struct CarModel {
     /// `R3DCar+0x6A8`: the ten zone values ([`zone_damage`]) the car was last brought up to date
     /// with — 0x438230 compares them exactly every frame (0x438240…0x438259)
     damage_shown: [f32; 10],
+    /// the model was loaded for the front end (`[0x65B928]`), not for a race
+    fe_car: bool,
     /// the meshes 0x43E390 crushes: every part of an article with `Base+78 & 8` and a `dz` part
     deform: Vec<DeformPart>,
     /// ENHANCEMENT ENH-LIVETEX: the E41 HD pages and the E42 refined meshes kept NEXT TO the originals above (the model's own ids are always
@@ -164,6 +170,62 @@ struct DeformPart {
     indices: Vec<u32>,
     delta: Vec<[f32; 3]>,
     zone: Vec<u8>,
+    /// The `$n` plane of each vertex's triangle (`{n, d}`, the undamaged surface), empty when the material builds no `$n` op
+    /// (`mt+0xC` bit 0x20): what the back-face test 0x449390 reads while the part is crushed ([`plane_vertex_color`])
+    planes: Vec<[f32; 4]>,
+    /// `part+0x50`: a zone's crush went above half (0x43E584); never cleared
+    past_half: bool,
+}
+
+impl DeformPart {
+    /// The part's vertices for the crush `f` of each zone (0x43E5D4…0x43E617). `tests_planes`: the `$n` stream is bound, so
+    /// the triangles are culled by their undamaged planes.
+    fn crushed(&self, f: &[f32; 10], tests_planes: bool) -> Vec<Vertex> {
+        let mut v = self.base.clone();
+        let mut moved = false;
+        for (k, out) in v.iter_mut().enumerate() {
+            let Some(&k_f) = f.get(self.zone[k] as usize) else { continue };
+            let d = self.delta[k];
+            moved |= k_f > 0.0;
+            out.position = [out.position[0] + k_f * d[0], out.position[1] + k_f * d[1], out.position[2] + k_f * d[2]];
+        }
+        // an undamaged part's planes are its triangles' own, which the winding cull tests already
+        if moved && tests_planes {
+            for (out, p) in v.iter_mut().zip(&self.planes) {
+                if let Some(c) = plane_vertex_color(*p, out.color[3]) {
+                    out.color = c;
+                }
+            }
+        }
+        v
+    }
+}
+
+/// The colour of a crushed vertex that carries its triangle's `$n` plane to the shader (`vs_main`, `plane_culled`): a car's `pr`
+/// records have no `df`, so the colour is white and its `rgb` is free. `r` = 8 + the unit normal's octahedral x (a colour never
+/// passes 1), `g` its y, `b` the plane's `d`; `a` stays. `None` for a plane of zeroes (nothing to test).
+fn plane_vertex_color(p: [f32; 4], alpha: f32) -> Option<[f32; 4]> {
+    let n = Vec3::new(p[0], p[1], p[2]).try_normalize()?;
+    let s = n.x.abs() + n.y.abs() + n.z.abs();
+    let (x, y) = (n.x / s, n.y / s);
+    let sign = |v: f32| if v < 0.0 { -1.0 } else { 1.0 };
+    let (x, y) = if n.z < 0.0 { ((1.0 - y.abs()) * sign(x), (1.0 - x.abs()) * sign(y)) } else { (x, y) };
+    Some([8.0 + x, y, p[3], alpha])
+}
+
+/// The planes of a mesh's own triangles, one per vertex, as `$n` holds them (`n` out of the front face, `n · p = d`) - for the refined
+/// siblings (ENHANCEMENT E42), which have no stream of their own.
+fn own_planes(m: &MeshData) -> Vec<[f32; 4]> {
+    let mut out = vec![[0.0; 4]; m.vertices.len()];
+    for t in m.indices.chunks_exact(3) {
+        let p = |k: usize| Vec3::from(m.vertices[t[k] as usize].position);
+        // the emitted triangle is counter-clockwise from its front
+        let n = (p(1) - p(0)).cross(p(2) - p(0)).normalize_or_zero();
+        for &i in t {
+            out[i as usize] = [n.x, n.y, n.z, n.dot(p(0))];
+        }
+    }
+    out
 }
 
 /// `0x5B35AC` / `0x5B35D4`: the caps 0x4382E0 puts on each zone's damage, × 100 — every zone 1 on
@@ -944,11 +1006,24 @@ struct CarParts {
     body_art: Vec<usize>,
     /// each `body` entry: an aerial part (article type 0x3A), PORT-DEVIATION D71
     body_aerial: Vec<bool>,
+    /// each `body` entry: the moving wing (article type 6), PORT-DEVIATION D74
+    body_wing: Vec<bool>,
     wheels: Vec<CarWheelModel>,
     wheel_art: Vec<usize>,
 }
 
 impl CarParts {
+    /// The body parts of `other` after this list's own.
+    fn append_body(&mut self, other: CarParts) {
+        self.body.extend(other.body);
+        self.body_channel.extend(other.body_channel);
+        self.body_info.extend(other.body_info);
+        self.body_half.extend(other.body_half);
+        self.body_art.extend(other.body_art);
+        self.body_aerial.extend(other.body_aerial);
+        self.body_wing.extend(other.body_wing);
+    }
+
     /// The parts' draw order from 0x43C1B0's sorted lists, the unlisted parts dropped: returns the
     /// body's order and how many were dropped.
     fn order(&mut self, lod_list: &mut [Vec<(usize, i8)>; 7]) -> (Vec<u32>, usize) {
@@ -984,6 +1059,7 @@ impl CarParts {
         keep_only(&mut self.body_half, &keep_body);
         keep_only(&mut self.body_art, &keep_body);
         keep_only(&mut self.body_aerial, &keep_body);
+        keep_only(&mut self.body_wing, &keep_body);
         keep_only(&mut self.wheels, &keep_wheel);
         keep_only(&mut self.wheel_art, &keep_wheel);
         let order = |lod: u8, ai: usize| order_of.get(&(lod, ai)).copied().unwrap_or(u32::MAX);
@@ -1484,6 +1560,8 @@ impl CarAccum {
         // the geometry with each vertex's position replaced by its zone (the `dz` lists
         // index the whole `vt#lod`, a primitive's window starting at `vt_first`)
         let crush = damage_geometry.as_ref().and_then(|dg| crush_meshes(car, a, &g, dg, l));
+        // the `$n` planes the back-face test takes while the part is crushed (0x449390)
+        let planes = if crush.is_some() { nfs_assets::mesh::car_article_planes(g, l) } else { Vec::new() };
         let mut parts = Vec::new();
         let mut part_channels: Vec<u8> = Vec::new();
         let mut part_half: Vec<f32> = Vec::new();
@@ -1545,6 +1623,9 @@ impl CarAccum {
                 }
             }
             let material = mats.get(r, mm.material);
+            // the render methods build the `$n` op (class 0x8008, key 0x246E0001) for a material with bit 0x20 of `mt+0xC`: every
+            // shipped car material with the view's cull, no two-sided one (`plane_cull` example)
+            let tests_planes = mats.materials.get(mm.material as usize).is_some_and(|m| m.op_mask & 0x20 != 0);
             // ENHANCEMENT ENH-LIVELEAK: a twins-only build names the original by a placeholder (the model it is for pairs by position)
             let id = if twins_only {
                 *placeholder_n += 1;
@@ -1560,7 +1641,8 @@ impl CarAccum {
                 }
                 round_static.push((id, rid));
                 if let Some((delta, zone)) = rc {
-                    round_part = Some(DeformPart { mesh: rid, base: rm.vertices, indices: rm.indices, delta, zone });
+                    let planes = if tests_planes { own_planes(&rm) } else { Vec::new() };
+                    round_part = Some(DeformPart { mesh: rid, base: rm.vertices, indices: rm.indices, delta, zone, planes, past_half: false });
                 }
             }
             if !roof_frames.is_empty() {
@@ -1574,7 +1656,8 @@ impl CarAccum {
                 morph[anim].push(MorphPart { mesh: id, scratch: mesh.vertices.clone(), seen: 0, frames: positions });
             }
             if let Some((delta, zone)) = crush_streams {
-                deform.push(DeformPart { mesh: id, base: mesh.vertices.clone(), indices: mesh.indices.clone(), delta, zone });
+                let planes = if tests_planes { planes.get(k).filter(|p| p.len() == mesh.vertices.len()).cloned().unwrap_or_default() } else { Vec::new() };
+                deform.push(DeformPart { mesh: id, base: mesh.vertices.clone(), indices: mesh.indices.clone(), delta, zone, planes, past_half: false });
                 round_deform.push(round_part);
             }
             parts.push((id, material, local));
@@ -1596,6 +1679,7 @@ impl CarAccum {
         } else {
             lists.body_art.extend(std::iter::repeat_n(ai, parts.len()));
             lists.body_aerial.extend(std::iter::repeat_n(ty == 0x3A, parts.len()));
+            lists.body_wing.extend(std::iter::repeat_n(ty == 0x06, parts.len()));
             lists.body_info.extend(part_info);
             lists.body.extend(parts);
             lists.body_channel.extend(part_channels);
@@ -1696,6 +1780,7 @@ impl CarModel {
     fn upload_inner(r: &mut Renderer, car: &CarAssets, paths: &nfs_assets::GamePaths, lod: u8, paint: nfs_assets::car::Paint, opts: CarUpload, want: LiveWant) -> anyhow::Result<Self> {
         let CarUpload { env, night, race_roof, skidpad } = opts;
         let style = Self::model_style(car, night, race_roof, skidpad);
+        let lamps_up = if race_roof.is_none() || night { 1.0 } else { 0.0 };
         // `R3DCar+0xAA`, the exterior's HSV value `max(r, g, b)` (0x443CA0 from 0x443E18), which
         // picks the damage pack below (0x441FFD, 0x442080)
         let light_paint = paint.exterior.iter().copied().max().unwrap_or(0) > 0x50;
@@ -1759,9 +1844,29 @@ impl CarModel {
         }
         let CarAccum { mut lists, skipped, min, max, lights, morph, anim_length, wheel_radius, half_track, deform, mut lod_lists, e42, round_static, round_deform, round_stats, .. } = acc;
         let MaterialCache { light: material_light, shadowed, .. } = mats;
-        let (body_order, unlisted) = lists.order(&mut lod_lists.list);
+        let (mut body_order, unlisted) = lists.order(&mut lod_lists.list);
+        let (mut morph, mut anim_length) = (morph, anim_length);
+        // PORT-DEVIATION D75: a Gulliver car without an aerial of its own wears a related car's, last in the pass (a twins-only
+        // build pairs its parts with the model's by position and has no twin for it)
+        if car.tiny && race_roof.is_some() && !twins_only && !lists.body_aerial.contains(&true) {
+            match aerial::wear(r, car, &style, paths, lod, paint, env) {
+                Ok(Some(worn)) => {
+                    body_order.resize(lists.body.len() + worn.parts.body.len(), u32::MAX);
+                    lists.append_body(worn.parts);
+                    morph[7].extend(worn.morph);
+                    anim_length[7] = anim_length[7].max(worn.length);
+                }
+                Ok(None) => {}
+                Err(e) => tracing::warn!(model = %car.model, error = %e, "no aerial to borrow (PORT-DEVIATION D75)"),
+            }
+        }
         let seam_stretch = if car.front_end_room && car.model.eq_ignore_ascii_case("trackwall") { wall_seam_stretch(&lists.body, &lists.body_channel, &lists.body_half) } else { Vec::new() };
-        let CarParts { body, body_channel, body_info, body_aerial, wheels, .. } = lists;
+        let CarParts { body, body_channel, body_info, body_aerial, mut body_wing, wheels, .. } = lists;
+        // PORT-DEVIATION D74: only a race model with the wing at both LODs borrows it
+        let wing_at = |lod: u8| body_info.iter().zip(&body_wing).any(|(info, w)| *w && info.lod == lod);
+        if car.front_end_room || !(wing_at(1) && wing_at(2)) {
+            body_wing.clear();
+        }
         let aerial_lods = body_info.iter().zip(&body_aerial).filter(|(_, a)| **a).fold(0u8, |m, (info, _)| m | 1 << (info.lod - 1));
         if e42 > 0 {
             tracing::info!(level = e42, tris_before = round_stats.0, tris_after = round_stats.1, ms = round_stats.2.as_secs_f32() * 1000.0, "round parts refined (ENHANCEMENT E42)");
@@ -1781,6 +1886,7 @@ impl CarModel {
             body_info,
             aerial_lods,
             body_aerial,
+            body_wing,
             lod_parts: lod_lists.parts,
             lod_moves: lod_lists.moves,
             material_light,
@@ -1791,14 +1897,16 @@ impl CarModel {
             roof_state: 0,
             driver: DriverAnim::default(),
             blended: [None; ANIMS],
-            channel_turns: [0.0; 32],
+            channel_turns: std::array::from_fn(|n| if n == 17 { lamps_up * tpg_f32(&car.tpg, "headlightextent") } else { 0.0 }),
             channel_yz: [[0.0; 2]; 32],
             dash: [0.0; 4],
             clock_ms: 0,
             move_spoiler_extent: tpg_f32(&car.tpg, "movespoilerextent"),
             headlight_extent: tpg_f32(&car.tpg, "headlightextent"),
             spoiler: ChannelEase::default(),
-            headlight: ChannelEase::default(),
+            // the car's set-up 0x43AE6B puts the pop-up lamps' easer (`+0x110`) at its end at once, duration 0: up in the front end
+            // (0x43B00F…0x43B075), in a race up on a night track, else down (0x43AF71…0x43AFEE, `[0x628A28]`)
+            headlight: ChannelEase { from: lamps_up, to: lamps_up, ..Default::default() },
             door_axis: car
                 .tpg
                 .section("header")
@@ -1825,6 +1933,7 @@ impl CarModel {
             damage_patches,
             page_textures,
             damage_shown: [0.0; 10],
+            fe_car: race_roof.is_none(),
             deform,
             live: LiveTwins {
                 hd_tried: nfs_assets::hdpack::scale_of_level(want.e41).unwrap_or(0),
@@ -2013,7 +2122,8 @@ impl CarModel {
     /// value changed (0x438390): `f = value · 0.02`, 1 above 1 (0x43E54D…0x43E571), and each of the
     /// zone's vertices `vt + f · vt#(0x8000|lod)` (0x53C5D0, 0x43E5D4…0x43E617). (history: `game-history.md` §10.9)
     /// The byte `part+0x50` it sets
-    /// above `f = 0.5` (0x43E584) is not read here — its reader is not found.
+    /// above `f = 0.5` (0x43E584) is [`DeformPart::past_half`], read by the part draw 0x43C830 (0x43CBC9): whether the
+    /// back-face test takes the undamaged planes ([`plane_vertex_color`]).
     pub fn update_damage(&mut self, r: &mut Renderer, damage: &[f32; 10], own_car: bool, detail: u8) {
         let now = zone_damage(damage, own_car);
         if now == self.damage_shown {
@@ -2026,29 +2136,17 @@ impl CarModel {
                 let f = now[z] * 0.02;
                 if f <= 1.0 { f } else { 1.0 }
             });
-            for p in &self.deform {
-                if !p.zone.iter().any(|&z| changed.get(z as usize).copied().unwrap_or(false)) {
-                    continue;
-                }
-                let mut v = p.base.clone();
-                for (k, out) in v.iter_mut().enumerate() {
-                    let Some(&k_f) = f.get(p.zone[k] as usize) else { continue };
-                    let d = p.delta[k];
-                    out.position = [out.position[0] + k_f * d[0], out.position[1] + k_f * d[1], out.position[2] + k_f * d[2]];
-                }
-                r.update_mesh_vertices(p.mesh, &v);
-            }
+            // the `$n` stream stays bound in a race whatever the damage (0x43CBD1…0x43CBD8); the front end drops it (`{0x246E0001, 0,
+            // 0}`, 0x43CBF3…0x43CC04) for a part once crushed past half, and a `.TINYCAR` has none (0x43CBDA…0x43CBF1)
+            let (front_end, tiny) = (self.fe_car, self.scale != 1.0);
             // ENHANCEMENT ENH-LIVETEX: the refined siblings crush the same way (their own vertices, the blended crush vectors)
-            for p in self.live.round_deform.iter().flatten() {
-                if !p.zone.iter().any(|&z| changed.get(z as usize).copied().unwrap_or(false)) {
+            for p in self.deform.iter_mut().chain(self.live.round_deform.iter_mut().flatten()) {
+                let touched = |z: &u8| changed.get(*z as usize).copied().unwrap_or(false);
+                if !p.zone.iter().any(touched) {
                     continue;
                 }
-                let mut v = p.base.clone();
-                for (k, out) in v.iter_mut().enumerate() {
-                    let Some(&k_f) = f.get(p.zone[k] as usize) else { continue };
-                    let d = p.delta[k];
-                    out.position = [out.position[0] + k_f * d[0], out.position[1] + k_f * d[1], out.position[2] + k_f * d[2]];
-                }
+                p.past_half |= p.zone.iter().any(|z| touched(z) && f[*z as usize] > 0.5);
+                let v = p.crushed(&f, !tiny && !(front_end && p.past_half));
                 r.update_mesh_vertices(p.mesh, &v);
             }
         }
@@ -2479,7 +2577,15 @@ impl CarModel {
             let aerial_from = self.aerial_from(pass.lod);
             for (i, (mesh, material, local)) in self.body.iter().enumerate() {
                 let borrowed = aerial_from.is_some() && self.body_aerial.get(i).copied().unwrap_or(false);
-                let pass_lod = if borrowed { CarPass { lod: aerial_from.unwrap_or(pass.lod), ..*pass } } else { *pass };
+                // PORT-DEVIATION D74: the garage model (LOD 1) in a race takes the moving wing of LOD 2, made with its skirt
+                let wing = pass.lod == 1 && self.body_wing.get(i).copied().unwrap_or(false);
+                let pass_lod = if wing {
+                    CarPass { lod: 2, ..*pass }
+                } else if borrowed {
+                    CarPass { lod: aerial_from.unwrap_or(pass.lod), ..*pass }
+                } else {
+                    *pass
+                };
                 let Some(info) = self.body_info.get(i).filter(|info| info.in_pass(&pass_lod)) else { continue };
                 // A part bound to a rotation channel turns about **its own origin**: 0x43CA19…
                 // 0x43CA38 compose Rx·Ry·Rz and 0x43CA43 multiplies that into the part's transform,
@@ -2562,7 +2668,10 @@ impl CarModel {
             order.clear();
             order.extend(items.iter().enumerate().map(|(i, (k, _))| (*k, i as u32)));
             order.sort_unstable();
-            out.extend(order.iter().map(|&(_, i)| items[i as usize].1));
+            // a mirrored race: the x turned back above flips the parts' winding once more, and the car draw flips the view's cull
+            // around them (0x443385 → 0x467F90 `3 − cull`, back at 0x44347F), so the body culls its back faces as in a plain race
+            // (ISS48-MIRROR-CULL, GitHub #48: the port drew both faces, the cabin showed the body's inside and the windows went dark)
+            out.extend(order.iter().map(|&(_, i)| DrawItem { mirrored: self.mirror, ..items[i as usize].1 }));
         }
     }
 
@@ -2846,6 +2955,82 @@ mod lamp_normal_tests {
 #[cfg(test)]
 mod driver_tests {
     use super::*;
+
+    /// `plane_culled` of `shader.wgsl`, for the round trip of [`plane_vertex_color`]
+    fn plane_of_color(c: [f32; 4]) -> [f32; 4] {
+        let (x, y) = (c[0] - 8.0, c[1]);
+        let z = 1.0 - x.abs() - y.abs();
+        let sign = |v: f32| if v < 0.0 { -1.0 } else { 1.0 };
+        let n = if z < 0.0 { Vec3::new((1.0 - y.abs()) * sign(x), (1.0 - x.abs()) * sign(y), z) } else { Vec3::new(x, y, z) }.normalize();
+        [n.x, n.y, n.z, c[2]]
+    }
+
+    #[test]
+    fn a_plane_survives_the_vertex_colour() {
+        for x in -4..=4 {
+            for y in -4..=4 {
+                for z in -4..=4 {
+                    let Some(n) = Vec3::new(x as f32, y as f32, z as f32).try_normalize() else { continue };
+                    let c = plane_vertex_color([n.x, n.y, n.z, -0.37], 0.5).unwrap();
+                    assert!(c[0] >= 7.0 && c[3] == 0.5, "{c:?}");
+                    let q = plane_of_color(c);
+                    assert!(n.distance(Vec3::new(q[0], q[1], q[2])) < 1e-5 && q[3] == -0.37, "{n} {q:?}");
+                }
+            }
+        }
+        assert_eq!(plane_vertex_color([0.0; 4], 1.0), None);
+    }
+
+    /// The planes go with the crushed vertices only while the `$n` stream is bound; an undamaged part keeps its vertices as they are.
+    #[test]
+    fn a_crushed_part_carries_its_planes() {
+        let v = Vertex { position: [1.0, 2.0, 3.0], color: [1.0; 4], normal: [0.0, 0.0, 1.0], uv: [0.0; 2] };
+        let part = DeformPart { mesh: Default::default(), base: vec![v; 3], indices: vec![0, 1, 2], delta: vec![[0.0, 0.0, 0.5]; 3], zone: vec![4; 3], planes: vec![[0.0, 0.0, 1.0, 3.0]; 3], past_half: false };
+        let mut f = [0.0; 10];
+        assert!(part.crushed(&f, true).iter().all(|o| o.color == [1.0; 4] && o.position == v.position));
+        f[4] = 1.0;
+        assert!(part.crushed(&f, false).iter().all(|o| o.color == [1.0; 4] && o.position == [1.0, 2.0, 3.5]));
+        assert!(part.crushed(&f, true).iter().all(|o| plane_of_color(o.color) == [0.0, 0.0, 1.0, 3.0] && o.position == [1.0, 2.0, 3.5]));
+    }
+
+    /// `$n` on the shipped cars, laid out as the drawn meshes: `n . p = d` at each vertex, and the plane faces the way the triangle does.
+    #[test]
+    fn the_planes_are_the_undamaged_triangles_own() {
+        let root = nfs_devdata::need_game!();
+        let (mut tris, mut flat, mut wrong, mut off) = (0u32, 0u32, 0u32, 0u32);
+        for car in ["356_1.crp", "901.crp", "993.crp"] {
+            let dir = std::fs::read_dir(root.join("GameData").join("CarModel")).unwrap().flatten();
+            let p = dir.map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(car))).unwrap();
+            let data = nfs_formats::refpack::decompress_vec(std::fs::read(p).unwrap()).unwrap();
+            let crp = nfs_formats::crp::Crp::parse(&data).unwrap();
+            for a in crp.articles(&data).unwrap() {
+                let g = crp.article_geometry(&data, &a).unwrap();
+                for lod in 1..=4 {
+                    let meshes = nfs_assets::mesh::car_article_meshes(&g, lod, &mut 0);
+                    let planes = nfs_assets::mesh::car_article_planes(&g, lod);
+                    assert_eq!(meshes.len(), planes.len());
+                    for (m, pl) in meshes.iter().zip(&planes) {
+                        assert_eq!(m.mesh.vertices.len(), pl.len());
+                        let own = own_planes(&m.mesh);
+                        for (t, (pl, own)) in m.mesh.vertices.chunks_exact(3).zip(pl.chunks_exact(3).zip(own.chunks_exact(3))) {
+                            let n = Vec3::new(pl[0][0], pl[0][1], pl[0][2]);
+                            if n == Vec3::ZERO {
+                                flat += 1;
+                                continue;
+                            }
+                            let e = t.iter().map(|v| (n.dot(Vec3::from(v.position)) - pl[0][3]).abs()).fold(0.0, f32::max);
+                            off += u32::from(e > 2e-3);
+                            tris += 1;
+                            wrong += u32::from(n.dot(Vec3::new(own[0][0], own[0][1], own[0][2])) < 0.0);
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("{tris} triangles, {flat} without a plane, {wrong} facing the other way, {off} off their vertices");
+        // (28 slivers of 34 927 have a plane beside their vertices in the file)
+        assert!(tris > 20_000 && wrong == 0 && off * 1000 < tris, "{tris} triangles, {wrong} facing the other way, {off} off their vertices");
+    }
 
     /// 0x43C830's two sweeps: a `pr` without bit 0 is drawn in the first whatever the part, one with it only in the second
     /// and only in a part whose `Base` flags have bit 0; the second sweep's keys follow every key of the first.

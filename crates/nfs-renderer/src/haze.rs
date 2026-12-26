@@ -60,6 +60,13 @@ impl Default for Haze {
 const BEAM_GAIN: f32 = 4.5;
 const LAMP_GAIN: f32 = 4.0;
 
+/// ENHANCEMENT E36 (ISS42-TUNNEL-GLOW, GitHub #42): the most the lamps' glow along one view ray adds (its luminance; the sum bends
+/// toward it, `haze.wgsl`). Monaco's night tunnel (monaco3) lists 12 lamps 10..55 m ahead, each glowing 13 m round, the nearest two
+/// round the camera itself: the sum veiled the whole view blue-white (walls x 0.30-0.98, y 0.01-0.48 of a 1280 x 720 cockpit still,
+/// car standing: mean luma 115; glow off 74, `NFS_ENH=off` 66). Cap 0.8 / 0.4 / 0.2 / 0.1 / 0.05: 108 / 104 / 97 / 90 / 83.
+/// APPROXIMATION: enhancement content, by those stills.
+pub const LAMP_GLOW_CAP: f32 = 0.05;
+
 /// ENHANCEMENT E36: the part of the beams' air density kept inside a covered stretch on a DAY track.
 /// Inside a tunnel the beams' air was the scene fog + rain + the tunnel's own 0.015, all at full (night) weight
 /// (`max(dark, cover)` = 1), and E15 / E24 light the player's pair at full strength there too; seen end-on from the
@@ -238,7 +245,7 @@ impl HazePass {
         let mut u = Uniform {
             eye: gfx::EyeUniform::new(&f.inv_vp, f.eye, f.fwd, f.planes),
             air: [f.beam, f.lamp, MAX_DISTANCE, (f.haze.n as usize).min(HAZE_LAMPS) as f32],
-            gain: [f.gain * BEAM_GAIN, f.gain * LAMP_GAIN, 0.0, 0.0],
+            gain: [f.gain * BEAM_GAIN, f.gain * LAMP_GAIN, LAMP_GLOW_CAP, 0.0],
             lamp_pos: [[0.0; 4]; HAZE_LAMPS],
             lamp_col: [[0.0; 4]; HAZE_LAMPS],
         };

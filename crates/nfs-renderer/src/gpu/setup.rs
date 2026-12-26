@@ -8,6 +8,14 @@ use super::*;
 /// stops the game.
 pub(super) static GPU_ERRORS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// PORT-DEVIATION D76: the driver dropped the device (a reset, a crash in it): nothing can be drawn with it any more.
+static DEVICE_LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the GPU device is lost (PORT-DEVIATION D76): the app ends the run with a message instead of drawing on.
+pub fn device_lost() -> bool {
+    DEVICE_LOST.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// PLATFORM GLUE (robustness, no visual change): wgpu's default for an error no scope caught is a panic ("Handling wgpu errors as
 /// fatal by default"), which on a GUI Windows release closes the game silently. The handler installed in [`Core::new`] logs the
 /// error (the first 40, then every 1000th) and the game goes on.
@@ -193,14 +201,39 @@ impl Core {
                     l.max_storage_textures_per_shader_stage = have.max_storage_textures_per_shader_stage.min(8);
                     l.max_compute_workgroup_storage_size = have.max_compute_workgroup_storage_size.min(32768);
                 }
-                l.or_worse_values_from(&have)
+                let mut l = l.or_worse_values_from(&have);
+                // TEST GLUE `NFS_TEST_PI5_LIMITS=1`: the two limits of a Raspberry Pi 5 (V3D 7.1) that lie under wgpu's defaults, so that
+                // wgpu's validation refuses on any machine what that GPU would refuse
+                if crate::dbg::flags().test_pi5_limits {
+                    l.max_inter_stage_shader_variables = l.max_inter_stage_shader_variables.min(15);
+                    l.max_texture_dimension_2d = l.max_texture_dimension_2d.min(7680);
+                    tracing::info!(limits = ?l, "NFS_TEST_PI5_LIMITS: requested limits");
+                }
+                l
             },
             ..Default::default()
         }))
         .context("request device")?;
         // A GPU error never stops the game: wgpu's default for an error no scope caught is a panic, which closes a GUI release silently.
         device.on_uncaptured_error(Arc::new(gpu_error));
-        device.set_device_lost_callback(|reason, msg| tracing::error!(?reason, "wgpu device lost: {msg}"));
+        device.set_device_lost_callback(|reason, msg| {
+            // (`Destroyed` = the port's own end of the device; TEST GLUE `NFS_TEST_GPU_LOST` makes the loss that way)
+            if reason == wgpu::DeviceLostReason::Destroyed && crate::dbg::flags().test_gpu_lost.is_none() {
+                return;
+            }
+            DEVICE_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
+            tracing::error!(?reason, "wgpu device lost: {msg}");
+        });
+        // TEST GLUE `NFS_TEST_GPU_LOST=<seconds>`: the device is gone that long after it was made
+        if let Some(s) = crate::dbg::flags().test_gpu_lost {
+            let d = device.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs_f32(s));
+                d.destroy();
+                // (wgpu reports `Destroyed` from a poll; a loss in the driver calls back at once)
+                let _ = d.poll(wgpu::PollType::Poll);
+            });
+        }
         // PLATFORM GLUE (shader cache): the Vulkan pipeline cache from the earlier starts
         crate::shader_cache::open(&device, &adapter);
         // TEST GLUE `NFS_TEST_GPU_ERROR=1`: one invalid resource, to see the handler log it (and, on the enhanced game, every enhancement fall back)

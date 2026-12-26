@@ -220,6 +220,8 @@ impl App {
             Some((b, m)) => (b.trim(), m.trim_end_matches(')').trim()),
             None => (name, ""),
         };
+        // `CARSETTINGS.CAR` forwards by `Game.GameType` (0x4B88F0, every slot of vtable 0x5B4CE0 a thunk): [`Self::car_settings_delegate`]
+        let base = if base == "CARSETTINGS.CAR" { self.car_settings_delegate() } else { base };
         let m = self.fe.menu.as_ref()?;
         let num = |lo: i64, hi: i64, cur: i64| {
             let rows = (lo..=hi).map(|v| ListRow::Text(v.to_string())).collect();
@@ -311,7 +313,7 @@ impl App {
                 Some((vec![ListRow::Text(if modifier == "SHORT" { car.family.to_string() } else { car.display_name.to_string() })], Some(0)))
             }
             "GenericCar.Car" => Some(self.catalog_rows(m.cars.iter(), Some(m.car_idx), true)),
-            "PrizeCars.Car" | "CARSETTINGS.CAR" => {
+            "PrizeCars.Car" => {
                 let rows = m
                     .cars
                     .iter()

@@ -88,6 +88,10 @@ fn main() {
             diag::fatal(&e);
             std::process::exit(1);
         }
+        if nfs_renderer::device_lost() {
+            diag::gpu_lost();
+            std::process::exit(1);
+        }
     }
 }
 

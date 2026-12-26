@@ -49,7 +49,7 @@ impl App {
 
     /// The front end's bottom bar: the pad's key beside each button that is on show and enabled — Back (B),
     /// Race (Start; only where the screen can start one), Options (Y), exit (View) — D54. Nothing while a
-    /// dialog is up (the pad answers the dialog then) or a screen slides (the keys are dropped).
+    /// dialog is up (the pad answers the dialog then) or a screen slides (the keys are dropped). And the parts lists' shoulder buttons.
     pub(crate) fn fe_pad_glyphs(&self, aspect: f32) -> Vec<Sprite> {
         let (Some(icons), Some(bar)) = (self.pad_icons, self.fe.layout_bottom.as_ref()) else { return Vec::new() };
         if self.fe.dialog.is_some() || self.fe_input_swallowed() {
@@ -73,6 +73,20 @@ impl App {
             let gx = if before >= 0.0 || aspect > 640.0 / 480.0 { before } else { x + w + FE_GAP };
             let (pos, size) = design_place(aspect, gx, FE_BAR_MID - FE_ICON * 0.5, FE_ICON, FE_ICON);
             out.push(icons.sprite(glyph, pos, size));
+        }
+        // in a parts list the shoulders beside the buttons they press (GitHub #37): the live one of a pair, or all of them while the
+        // row under the pad has not been picked yet
+        if let (Some((_, buttons)), Some(l)) = (self.pad_quick_list(), self.fe.layout_preview.as_ref()) {
+            for (names, glyph) in buttons.into_iter().zip([Glyph::Prev, Glyph::Next]) {
+                let mut rects: Vec<_> = names.iter().filter_map(|n| l.live_widget_rect(n)).collect();
+                if rects.is_empty() {
+                    rects = names.iter().filter_map(|n| l.shown_widget_rect(n)).collect();
+                }
+                for (x, y, w, h) in rects {
+                    let (pos, size) = design_place(aspect, x + w - FE_ICON - FE_GAP, y + (h - FE_ICON) * 0.5, FE_ICON, FE_ICON);
+                    out.push(icons.sprite(glyph, pos, size));
+                }
+            }
         }
         out
     }

@@ -94,7 +94,7 @@ pub(super) enum Pick {
 #[derive(Clone, Copy)]
 pub(super) struct LampInput {
     pub(super) headlights: bool,
-    /// the headlights take the player's ramp (`head_ramp`) instead of the race's shared one
+    /// the headlights take the player's ramp (`head_ramp`); the others' stand at their level
     pub(super) ramp: bool,
     pub(super) brake: bool,
     pub(super) reverse: bool,
@@ -170,8 +170,6 @@ pub(super) struct CarPassCtx {
     pub(super) fx_wet: bool,
     pub(super) alpha: f32,
     pub(super) lamp_ms: f64,
-    /// the race's headlight ramp (every car's first lamp update is the same frame)
-    pub(super) fade: f32,
     pub(super) detail: u8,
     pub(super) lod_view: Option<nfs_game::world::LodView>,
     pub(super) dusk_lamps: bool,
@@ -275,6 +273,12 @@ impl App {
     pub(crate) fn update_damage_decals(&mut self, anim_ms: u32) {
         let Some(damage) = self.vehicle.as_ref().map(|v| v.damage) else {
             return;
+        };
+        // TEST GLUE (`NFS_TEST_DAMAGE=<all>` or ten zones): only what the car's model shows
+        let damage = match nfs_game::config::cfg().nfs_test_damage.as_str().map(|v| v.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect::<Vec<_>>()) {
+            Some(v) if v.len() == 1 => [v[0]; 10],
+            Some(v) if v.len() == 10 => std::array::from_fn(|z| v[z]),
+            _ => damage,
         };
         // `CARDETAIL` `[0x6197C4]`: the crush 0x43E390 needs it above 0
         let detail = self.car_detail();
@@ -679,15 +683,19 @@ impl App {
             let fade = match (extent, ramp) {
                 (false, _) => 1.0,
                 (true, true) => self.head_ramp.value(headlights, ctx.lamp_ms),
-                (true, false) => ctx.fade,
+                (true, false) => 1.0,
             };
             let tl = self.tunnel_lit(id, p, ctx.lamp_ms); // ENHANCEMENT E24
             let slots = Self::lamp_slots_tunnel(tl, headlights, fade, brake, reverse, signals, damage.as_ref());
             let block = self.world.as_ref().map(|w| w.car_light(car.at));
             let own = car.slot == CarSlot::Player && ctx.main;
+            // ENHANCEMENT E43 (ISS43-MIRROR-SHADE, GitHub #43): where a car has its contact shadow the renderer takes the projector's
+            // blob off it (`contact_presence`), but not in the mirror, which has no contact shadows: there a tree's shadow painted the
+            // cars black that the main view shows lit. The mirror follows the main view; with E43 off both have the original's shadow
+            let shade_at = (ctx.main || !self.enh.is_on(nfs_renderer::E43)).then_some(car.at);
             if let Some(model) = slot_model(&self.car_model, &self.road, car.slot, car.model) {
                 let (spin, steer, roll) = car.wheels;
-                acc.car_items.extend(self.car_body_items(model, block.as_ref(), (Mat4::from_rotation_translation(r, p), spin, steer, roll, travel), &passes, car.at, car.sky, own));
+                acc.car_items.extend(self.car_body_items(model, block.as_ref(), (Mat4::from_rotation_translation(r, p), spin, steer, roll, travel), &passes, shade_at, car.sky, own));
                 self.lamp_draws(model, p, r, car.ground, slots, &mut acc.lamp_draws);
                 if ctx.spots_on && car.slot != CarSlot::Player {
                     Self::spot_lamps(model, p, r, &slots, self.spot_gain(id, p, ctx.lamp_ms), &mut acc.spot_others);
@@ -729,6 +737,7 @@ impl App {
                 spots.push(l);
             }
             spots.shadowed = spots.n;
+            spots.day = !self.track.is_night(); // GitHub #42
             // ISS32-ENH-OVERLAP: the pair's light takes the place of the original's projector and `HEAD` decal (the renderer
             // fades those by it, `nfs_renderer::Spots::own_share`) as ENH-CONES fades the beam strips: by the spot's intensity
             spots.own_share = spots.lamps[..spots.n as usize].iter().map(|l| l.intensity).fold(0.0, f32::max).clamp(0.0, 1.0);
@@ -773,13 +782,13 @@ impl App {
     /// A car model's body draw (0x444E00) with its light block, then the headlight projector at
     /// `projector_at` and, with `sky = Some((origin, slice))`, the sky map (`CarModel::apply_projector`,
     /// `CarModel::apply_sky`). `own`: the player's car (ENHANCEMENT E49 moves its sky map by its real lateral offset).
-    pub(super) fn car_body_items(&self, model: &CarModel, block: Option<&nfs_game::world::LightBlock>, (m, spin, steer, roll, travel): (Mat4, [f32; 4], [f32; 2], [f32; 4], [f32; 4]), passes: &[nfs_game::world::CarPass], projector_at: Vec3, sky: Option<(Vec3, usize)>, own: bool) -> Vec<nfs_renderer::DrawItem> {
+    pub(super) fn car_body_items(&self, model: &CarModel, block: Option<&nfs_game::world::LightBlock>, (m, spin, steer, roll, travel): (Mat4, [f32; 4], [f32; 2], [f32; 4], [f32; 4]), passes: &[nfs_game::world::CarPass], projector_at: Option<Vec3>, sky: Option<(Vec3, usize)>, own: bool) -> Vec<nfs_renderer::DrawItem> {
         let pose = nfs_game::world::CarPose { car_to_world: m, wheel_spin: spin, steer, roll, travel };
         let mut items = match block {
             Some(b) => model.draw_items_block(pose, passes, b),
             None => model.draw_items(pose, passes),
         };
-        model.apply_projector(&mut items, self.projector_planes(projector_at));
+        model.apply_projector(&mut items, projector_at.and_then(|at| self.projector_planes(at)));
         if let Some((origin, slice)) = sky {
             let mut map = self.sky_map_for(origin, slice);
             if own && self.enh.is_on(nfs_renderer::E49) {

@@ -11,7 +11,7 @@
 //! pressed means no change.
 
 use crate::*;
-use nfs_game::layout::pad::{DEADZONE_PAD_STEP, PICKER_LUM_STEP, PICKER_PAD_STEP, PadDir, PadKind, PadTarget, bar_fraction, bar_step_index, pad_after_scroll, pad_page_rows, pad_rows_moved, pad_start, pad_step, PadStep};
+use nfs_game::layout::pad::{DEADZONE_PAD_STEP, PICKER_LUM_STEP, PICKER_PAD_STEP, PadDir, PadKind, PadTarget, bar_fraction, bar_step_index, pad_after_scroll, pad_page_rows, pad_rows_moved, pad_start, pad_step, PadStep, pad_quick_buttons};
 
 impl App {
     /// A front-end key the pad scheme takes. `true` when it did; `false` leaves the key to the
@@ -24,6 +24,7 @@ impl App {
         if self.fe_input_swallowed() {
             return true;
         }
+        self.pad_come_back();
         // the colour editor is up (PAD-SLIDERS): the d-pad moves the picked point over the wheel — Left / Right the hue,
         // Up / Down the saturation, a thirty-second of the wheel a press —, the shoulders the brightness (a twentieth of
         // the ramp), as the pointer's drag does it (`picker_press`'s tail: the well is written, the accessor told);
@@ -85,6 +86,8 @@ impl App {
             MenuKey::PageDown => self.pad_page(PadDir::Down),
             MenuKey::ScrollUp => self.pad_scroll(PadDir::Up),
             MenuKey::ScrollDown => self.pad_scroll(PadDir::Down),
+            // in the parts lists the shoulders press the part's buttons (GitHub #37); the triggers page there
+            MenuKey::TabPrev | MenuKey::TabNext if self.pad_quick_list().is_some() => self.pad_quick(usize::from(key == MenuKey::TabNext), event_loop),
             // ... and the shoulders page too where they turn no tab: in an open drop-down (it holds the pad whole), or in a
             // list on a screen without a tab strip
             MenuKey::TabPrev if self.pad_shoulders_page() => self.pad_page(PadDir::Up),
@@ -168,8 +171,77 @@ impl App {
     fn pad_shoulders_page(&self) -> bool {
         match self.pad_in_rows() {
             Some(t) if t.kind == PadKind::ComboRow => true,
+            Some(_) if self.pad_quick_list().is_some() => false,
             Some(_) => self.fe.layout_preview.as_ref().is_some_and(|l| l.tab_strips().is_empty()),
             None => false,
+        }
+    }
+
+    /// The parts list row the pad stands on, with the buttons LB and RB press for it ([`pad_quick_buttons`]).
+    pub(crate) fn pad_quick_list(&self) -> Option<(PadTarget, [&'static [&'static str]; 2])> {
+        let t = self.pad_in_rows().filter(|t| t.kind == PadKind::ListRow)?;
+        let accessor = self.fe.layout_preview.as_ref()?.widget_accessor(t.index)?;
+        Some((t, pad_quick_buttons(&accessor)?))
+    }
+
+    /// LB (`which` 0) / RB (1) on a parts list row (PORT-DEVIATION D54, GitHub #37): a click on the row, which makes it the list's
+    /// current one, then one on the button that is live for it, and the pad back on the row's place in the list — all three by the
+    /// mouse's own path, so the rules are the buttons'. A section header of the shop's list, whose click folds the section, is left
+    /// alone.
+    fn pad_quick(&mut self, which: usize, event_loop: &LoopCtl) {
+        let Some((row, buttons)) = self.pad_quick_list() else { return };
+        let names = buttons[which];
+        if names.is_empty() {
+            return;
+        }
+        let accessor = self.fe.layout_preview.as_ref().and_then(|l| l.widget_accessor(row.index));
+        if accessor.as_deref() == Some("Parts.AllParts") && (row.row == 0 || row.row == self.parts_header_b()) {
+            return;
+        }
+        self.pad_click(&row, event_loop);
+        let button = self.fe.layout_preview.as_ref().and_then(|l| {
+            let named = l.widgets_named(names);
+            l.pad_targets().into_iter().find(|t| t.kind == PadKind::Button && named.iter().any(|(i, _)| *i == t.index))
+        });
+        let Some(button) = button else { return };
+        let (name, serial) = (self.fe.layout_name.clone(), self.fe.pad_serial);
+        self.pad_click(&button, event_loop);
+        if self.fe.pad_serial != serial || self.fe.layout_name != name {
+            self.pad_remember(name, &row);
+            return;
+        }
+        // the list may be shorter now: the row nearest to where the pad stood, else the pad stays on the button
+        let off = |t: &PadTarget| (t.centre().1 - row.centre().1).abs();
+        let back = self.fe.layout_preview.as_ref().and_then(|l| {
+            l.pad_targets().into_iter().filter(|t| t.index == row.index && t.kind == PadKind::ListRow).min_by(|a, b| off(a).total_cmp(&off(b)))
+        });
+        if let Some(t) = back {
+            self.pad_stand(&t);
+            self.pad_aim(&t);
+            // the description's screen may open only once this one has gone out: back on the row when it closes
+            self.pad_remember(name, &t);
+        }
+    }
+
+    /// Where the pad goes back to on the screen `name` after the screen a click there opens.
+    fn pad_remember(&mut self, name: Option<String>, t: &PadTarget) {
+        self.fe.pad_return = name.map(|n| (n, (t.index, t.row), t.centre()));
+    }
+
+    /// Back on a screen the pad left for another one it opened (`pad_return`): it stands where it stood.
+    fn pad_come_back(&mut self) {
+        if self.fe.pad_target.is_some() || self.fe.pad_return.as_ref().is_none_or(|(n, ..)| self.fe.layout_name.as_ref() != Some(n)) {
+            return;
+        }
+        let Some((_, at, centre)) = self.fe.pad_return.take() else { return };
+        (self.fe.pad_target, self.fe.pad_centre) = (Some(at), centre);
+        let targets = self.fe.layout_preview.as_ref().map(|l| l.pad_targets()).unwrap_or_default();
+        match self.pad_resolve(&targets) {
+            Some(i) => {
+                self.pad_stand(&targets[i]);
+                self.pad_aim(&targets[i]);
+            }
+            None => self.fe.pad_target = None,
         }
     }
 
@@ -260,6 +332,10 @@ impl App {
     fn pad_stand(&mut self, t: &PadTarget) {
         self.fe.pad_target = Some((t.index, t.row));
         self.fe.pad_centre = t.centre();
+        // the pad has moved on here since the click that may have opened another screen
+        if self.fe.pad_return.as_ref().is_some_and(|(n, ..)| self.fe.layout_name.as_ref() == Some(n)) {
+            self.fe.pad_return = None;
+        }
         if let Some(l) = self.fe.layout_preview.as_mut() {
             l.set_pad_mark(true);
         }
@@ -301,7 +377,8 @@ impl App {
             (t.x + t.w - 4.0f32.min(t.w * 0.25), t.y + t.h - 4.0f32.min(t.h * 0.25)),
         ];
         // rows of a drop-down lie outside the combo's own box: the row walk finds them, not the hit scan
-        let by_hit = !matches!(t.kind, PadKind::ComboRow);
+        // and the timeline's cells by their own grid (`chronicle_cell`)
+        let by_hit = !matches!(t.kind, PadKind::ComboRow | PadKind::ChronicleCell);
         let mut at = points[0];
         for p in points {
             self.fe.cursor = Some(p);
@@ -356,6 +433,9 @@ impl App {
             }
         } else {
             self.fe.pad_target = None;
+        }
+        if t.kind == PadKind::ChronicleCell {
+            self.pad_remember(name, t);
         }
     }
 
@@ -454,7 +534,7 @@ impl App {
 
     /// B: the keyboard's `b` — the bottom bar's back where it is enabled; a dialog's "no" and an open
     /// drop-down's closing come first, and a screen whose bottom bar has no back falls to its own
-    /// leaving button (one with the `GOBACK` callback, or a destination with a negative `offset`: the overlay's close).
+    /// leaving button (one with the `GOBACK` callback, `GOBACKNOVALIDATION` on the car set-up's part description, or a destination with a negative `offset`: the overlay's close).
     fn pad_back(&mut self, event_loop: &LoopCtl) {
         // an open drop-down closes unchanged, as a click away from it does (0x4C6E2E: sound 3)
         let open = self.fe.layout_open_combo.or_else(|| self.fe.layout_preview.as_ref().and_then(|l| l.open_combo()));
@@ -480,7 +560,7 @@ impl App {
         let leave = controls
             .iter()
             .filter(usable)
-            .find(|c| c.callback.as_deref() == Some("GOBACK"))
+            .find(|c| matches!(c.callback.as_deref(), Some("GOBACK" | "GOBACKNOVALIDATION")))
             .or_else(|| controls.iter().filter(usable).find(|c| c.destination.is_some() && c.offset < 0))
             .cloned();
         if let Some(c) = leave

@@ -457,6 +457,14 @@ impl ApplicationHandler for App {
                 self.touch_frame(el, _id);
             }
         }
+        // PORT-DEVIATION D76: nothing can be drawn any more: the run ends (saved as a quit does), `main` shows the reason
+        if matches!(event, WindowEvent::RedrawRequested) && nfs_renderer::device_lost() {
+            if !el.exiting() {
+                self.host_quit_save();
+                el.exit();
+            }
+            return;
+        }
         let event_loop = &LoopCtl::real(el);
         self.net_leaving_step();
         if self.idle_movie_due && self.intro.is_none() {
@@ -802,7 +810,11 @@ impl ApplicationHandler for App {
                 // in a race the pointer is in the HUD's own pixels: the window's logical point minus the
                 // design screen's origin ([`Hud::origin`]); the front end keeps its letterboxed design space
                 let race_hud = self.hud.is_some() && self.race.is_some();
-                let scale = self.window.as_ref().map_or(1.0, |w| super::touch::hud_scale(w));
+                let scale = self.window.as_ref().map_or(1.0, |w| {
+                    let size = w.inner_size();
+                    // ENHANCEMENT E57: the HUD's pixels as it is drawn now
+                    self.hud_px_scale(super::touch::hud_scale(w) as f32, size.width, size.height) as f64
+                });
                 self.fe.pointer_px = Some(((position.x / scale) as f32, (position.y / scale) as f32));
                 self.fe.cursor = if race_hud {
                     let (ox, oy) = Hud::origin();
@@ -815,6 +827,7 @@ impl ApplicationHandler for App {
                 }) };
                 // the widgets' side of a pointer move: `fe_pointer_moved` (the pad's virtual pointer runs it too, D54)
                 self.fe.pad_target = None;
+                self.fe.pad_return = None;
                 self.fe_pointer_moved();
             }
             WindowEvent::CursorLeft { .. } => {

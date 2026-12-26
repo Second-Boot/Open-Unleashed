@@ -51,7 +51,7 @@ impl App {
                     // 0x509E80…0x509F4F: an empty accessor text becomes `sprintf(FEStrings[602], name)`;
                     // 0x514AB0 copies it into the field (at most 0x19 bytes) and the dialog goes up
                     // **without** emptying the field (`raise` with 0, 0x514880)
-                    let who = self.player_name.to_string();
+                    let who = self.profile_name().to_string();
                     let text = if stored.is_empty() {
                         self.fe.strings.get(602).unwrap_or_default().replacen("%s", &who, 1)
                     } else {

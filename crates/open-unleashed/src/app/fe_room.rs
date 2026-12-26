@@ -138,6 +138,7 @@ impl App {
                     if empty_garage {
                         return None;
                     }
+                    tracing::debug!(accessor = w.accessor.as_deref(), "front-end car: the selected car stands in for a source not resolved");
                     fallback.clone().map(|(m, v)| (m, v, Vec::new(), self.paint.into(), None))
                 });
             if let Some((model, variant, swaps, paint, decal)) = model {
@@ -155,17 +156,9 @@ impl App {
                 ));
             }
         }
-        // a real room with no `NFS5.3DCAR` on the screen still stands the selected car in it; an
-        // empty room (`ID_NONE`) without one shows nothing
-        // (not the track room: `FETrackSelect3DRoom` never touches the room's car `[+0x26C]`)
-        if wanted.is_empty()
-            && widgets.is_empty()
-            && !room.models.is_empty()
-            && room.id != "ID_TRACK"
-            && let Some((model, variant)) = fallback
-        {
-            wanted.push((usize::MAX, model, variant, Vec::new(), self.paint.into(), None));
-        }
+        // a room on a screen without an `NFS5.3DCAR` stands empty: `[room+0x26C]` is written by its constructor (0, 0x4E76DA) and by
+        // slot 41 (0x4E7950), which only that widget calls (0x4BFEE0). *(Until 2026-12-21 the port stood the selected car in it: a red
+        // 911 flashed in the main menu's garage between two screens, GitHub #41)*
         if self
             .fe.room
             .iter()

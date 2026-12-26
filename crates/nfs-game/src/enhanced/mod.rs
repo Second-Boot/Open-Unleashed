@@ -18,7 +18,7 @@
 use nfs_assets::paths::GamePaths;
 use nfs_formats::locale::{Strings, typed_char};
 use nfs_renderer::{ENHANCEMENT_REGISTRY, EnhancementStored, EnhancementSwitch, Enhancements, MAX_ENHANCEMENT_LEVELS};
-use nfs_renderer::{E1, E2, E3, E4, E5, E6, E7, E8, E9, E10, E11, E12, E13, E14, E15, E16, E17, E18, E19, E21, E22, E23, E24, E26, E27, E28, E29, E31, E32, E33, E34, E35, E36, E37, E38, E39, E40, E41, E42, E43, E44, E47, E48, E49, E50, E51, E52, E53, E54, E55};
+use nfs_renderer::{E1, E2, E3, E4, E5, E6, E7, E8, E9, E10, E11, E12, E13, E14, E15, E16, E17, E18, E19, E21, E22, E23, E24, E26, E27, E28, E29, E31, E32, E33, E34, E35, E36, E37, E38, E39, E40, E41, E42, E43, E44, E47, E48, E49, E50, E51, E52, E53, E54, E55, E57};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::path::PathBuf;
@@ -67,12 +67,13 @@ mod tests {
         assert_eq!([STR_AUTO, STR_AUTO_NOTICE, STR_AUTO_NET], [900_010, 900_011, 900_012]);
         assert_eq!((STR_NAME + 3, STR_HELP + 43), (900_103, 900_243));
         assert_eq!(level_ids(0), &[900_300, 900_301, 900_302, 900_303]);
-        assert_eq!(level_ids(2), &[900_316, 900_317, 900_318, 900_319, 900_320, 900_321]);
+        assert_eq!(level_ids(2), &[900_318, 900_319, 900_320, 900_321, 900_322, 900_323]);
         // the per-row ids follow the registry index (no layout names them): E38 is 34 since E30 (2026-10-27; it was 37 with ids
-        // 900_596..), E20 (2026-11-13; 36, ids 900_588..) and E25 (2026-11-16; 35, ids 900_580..) left the registry
+        // 900_596..), E20 (2026-11-13; 36, ids 900_588..) and E25 (2026-11-16; 35, ids 900_580..) left the registry;
+        // the stride of the level ids is 9 since E57 (2026-12-20, it was 8)
         let e38 = nfs_renderer::E38.0 as usize;
         assert_eq!(e38, 34);
-        let want: &[u32] = if cfg!(target_os = "macos") { &[900_572, 900_573, 900_574] } else { &[900_572, 900_574] };
+        let want: &[u32] = if cfg!(target_os = "macos") { &[900_606, 900_607, 900_608] } else { &[900_606, 900_608] };
         assert_eq!(level_ids(e38), want);
         assert_eq!((VRow::MfxMode.name_id(), VRow::FsrScale.help_id(), VRow::FsrScale.level_id(2)), (903_000, 903_012, 903_122));
         assert_eq!((STR_GROUP + 1, STR_REASON + 5 * 3 + 2), (903_301, 903_417));

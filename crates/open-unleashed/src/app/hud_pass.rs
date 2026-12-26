@@ -1101,11 +1101,23 @@ impl App {
     /// enlargement if the renderer samples nearest, otherwise the sampler's filter — PORT-DEVIATION D30
     /// for fractional scales, which the original has no analogue for).
     pub(crate) fn hud_geometry(&self) -> (u32, u32, f32) {
-        if let Some(t) = self.glue.shot_target {
-            return t;
-        }
-        let (w, h) = self.renderer.as_ref().map_or((640, 480), |r| r.size());
-        (w, h, self.window_scale())
+        self.hud_geometry_of(self.renderer.as_ref().map_or((640, 480), |r| r.size()))
+    }
+
+    /// [`App::hud_geometry`] for a renderer that is not in `self.renderer` (the one `start_race` holds locally).
+    pub(crate) fn hud_geometry_on(&self, r: &Renderer) -> (u32, u32, f32) {
+        self.hud_geometry_of(r.size())
+    }
+
+    /// The HUD's target and scale for a surface of `size`, or a still's own; ENHANCEMENT E57 enlarges the scale.
+    fn hud_geometry_of(&self, size: (u32, u32)) -> (u32, u32, f32) {
+        let (w, h, s) = self.glue.shot_target.unwrap_or_else(|| (size.0, size.1, self.window_scale()));
+        (w, h, self.hud_px_scale(s, w, h))
+    }
+
+    /// ENHANCEMENT E57: the HUD pixel `base` enlarged by the chosen size on a `w` x `h` target.
+    pub(crate) fn hud_px_scale(&self, base: f32, w: u32, h: u32) -> f32 {
+        hud_enlarged(base, nfs_renderer::hud_zoom(self.enh.level(nfs_renderer::E57)), w, h)
     }
 
     /// The window's scale factor; while `start_race` has the window taken out of the `App` the last one seen
@@ -1121,10 +1133,7 @@ impl App {
     /// [`App::hud_geometry`] for a renderer that is not in `self.renderer` (the one `start_race` holds locally
     /// through the whole load): that renderer's surface, the window's scale.
     pub(crate) fn hud_logical_on(&self, r: &Renderer) -> (u32, u32) {
-        let (w, h, s) = self.glue.shot_target.unwrap_or_else(|| {
-            let (w, h) = r.size();
-            (w, h, self.window_scale())
-        });
+        let (w, h, s) = self.hud_geometry_on(r);
         (((w as f32 / s).round() as u32).max(1), ((h as f32 / s).round() as u32).max(1))
     }
 
@@ -1133,5 +1142,31 @@ impl App {
     pub(crate) fn hud_logical(&self) -> (u32, u32) {
         let (w, h, s) = self.hud_geometry();
         (((w as f32 / s).round() as u32).max(1), ((h as f32 / s).round() as u32).max(1))
+    }
+}
+
+/// ENHANCEMENT E57: window pixels per HUD pixel, `base` enlarged `zoom` times but only while the 640 x 480 screen the original lays the
+/// HUD out on still fits `w` x `h`; never below `base`, which is the result at a zoom of 1 (the original's path).
+fn hud_enlarged(base: f32, zoom: f32, w: u32, h: u32) -> f32 {
+    if zoom <= 1.0 {
+        return base;
+    }
+    (base * zoom).min(w as f32 / 640.0).min(h as f32 / 480.0).max(base)
+}
+
+#[cfg(test)]
+mod zoom_tests {
+    use super::hud_enlarged;
+
+    /// E57: untouched at 100 %, the asked size where it fits, stopped at 640 x 480 logical pixels, never smaller than it was
+    #[test]
+    fn the_hud_grows_only_while_it_fits() {
+        assert_eq!(hud_enlarged(1.0, 1.0, 320, 240), 1.0);
+        assert_eq!(hud_enlarged(1.0, 2.0, 2560, 1440), 2.0);
+        assert_eq!(hud_enlarged(1.0, 3.0, 3840, 2160), 3.0);
+        assert_eq!(hud_enlarged(1.0, 3.0, 1920, 1080), 2.25);
+        assert_eq!(hud_enlarged(1.0, 3.0, 1280, 1440), 2.0);
+        assert_eq!(hud_enlarged(2.0, 1.5, 3840, 2160), 3.0);
+        assert_eq!(hud_enlarged(2.0, 3.0, 1280, 720), 2.0);
     }
 }

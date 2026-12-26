@@ -260,6 +260,7 @@ impl App {
                 layout_nav_used: false,
                 pad_target: None,
                 pad_centre: (0.0, 0.0),
+                pad_return: None,
                 pad_serial: 0,
                 layout_open_combo: None,
                 combo_drag: None,

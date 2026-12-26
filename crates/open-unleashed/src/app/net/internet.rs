@@ -11,7 +11,7 @@ impl App {
 
     /// The name the lobby sees: the profile name, or the one the persona dialog (821) was last answered with.
     fn lobby_persona(&self) -> String {
-        self.net.persona.clone().unwrap_or_else(|| self.player_name.to_string())
+        self.net.persona.clone().unwrap_or_else(|| self.profile_name().to_string())
     }
 
     /// **SIGNON** (0x5109B0): `net+0x58 = 'c'` + the account, `net+0x98` the password, `net+0xA8` the profile name, then

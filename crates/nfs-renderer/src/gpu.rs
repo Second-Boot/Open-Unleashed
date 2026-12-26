@@ -46,6 +46,7 @@ use refl::{NearPass, ReflCube};
 use kit::{f16_to_f32, is_bgra};
 pub(crate) use kit::f32_to_f16;
 pub use readback::{still_size, STILL_MAX_PIXELS};
+pub use setup::device_lost;
 use setup::{DeviceSetup, GPU_ERRORS};
 use post::{GammaPass, ScaleBlit, ToneKey};
 use frame::FrameDesc;

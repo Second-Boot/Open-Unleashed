@@ -418,6 +418,12 @@ pub(crate) struct HeadRamp {
 }
 
 impl HeadRamp {
+    /// The ramp as the car's set-up leaves it (0x43AF71…0x43AFEE): the flag from the night word, the value at its level at once.
+    pub(crate) fn at_start(night: bool) -> Self {
+        let level = if night { 1.0 } else { 0.0 };
+        Self { flag: night, from: level, to: level, ..Default::default() }
+    }
+
     pub(crate) fn value(&mut self, bit: bool, now: f64) -> f32 {
         if self.flag != bit {
             self.flag = bit;

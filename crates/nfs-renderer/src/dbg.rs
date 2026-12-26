@@ -52,6 +52,10 @@ pub(crate) struct Flags {
     pub gpu_time: bool,
     /// TEST GLUE `NFS_TEST_GPU_ERROR`: one invalid texture at start-up (the uncaptured-error path)
     pub test_gpu_error: bool,
+    /// TEST GLUE `NFS_TEST_GPU_LOST=<seconds>` (PORT-DEVIATION D76): the device is destroyed that long after it was made
+    pub test_gpu_lost: Option<f32>,
+    /// TEST GLUE `NFS_TEST_PI5_LIMITS=1`: the device asked with a Raspberry Pi 5's inter-stage and texture size limits
+    pub test_pi5_limits: bool,
     /// TEST GLUE `NFS_TEST_MESH_OOM=<n>[+]` (PORT-DEVIATION D73, ISS36-ARENA-OOM): the `n`-th mesh buffer pair the core makes (an arena
     /// chunk or a dynamic mesh, counted from 1) is asked at a size the device refuses, so wgpu hands back invalid buffers as it does
     /// when video memory is exhausted: on the first try only (the retry succeeds), or with `+` on every try from the `n`-th on
@@ -184,6 +188,8 @@ impl Flags {
             gpu_profile: std::env::var("NFS_GPU_PROFILE").ok(),
             gpu_time: std::env::var("NFS_GPU_TIME").is_ok(),
             test_gpu_error: std::env::var_os("NFS_TEST_GPU_ERROR").is_some(),
+            test_gpu_lost: std::env::var("NFS_TEST_GPU_LOST").ok().and_then(|v| v.trim().parse().ok()).filter(|s: &f32| s.is_finite() && *s >= 0.0),
+            test_pi5_limits: std::env::var("NFS_TEST_PI5_LIMITS").is_ok_and(|v| v.trim() == "1"),
             test_mesh_oom: std::env::var("NFS_TEST_MESH_OOM").ok().and_then(|v| {
                 let v = v.trim();
                 let (n, all) = v.strip_suffix('+').map_or((v, false), |n| (n, true));

@@ -78,7 +78,7 @@ impl App {
         let index = |name: &str| self.choice_index(name).map_or(0, |(i, _)| i as u32);
         Some(nfs_net::launchcar::OwnCar {
             driver: u32::from(self.career.as_ref().map_or(nfs_game::save::DEFAULT_PICTURE, |c| c.profile.picture)),
-            driver_name: bytes(&self.player_name),
+            driver_name: bytes(self.profile_name()),
             car_name,
             filename: bytes(&entry.model),
             specname: bytes(if cheat { "993coupe36" } else { &entry.sim }),

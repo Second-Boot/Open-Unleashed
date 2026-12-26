@@ -188,6 +188,7 @@ impl App {
     /// its background and embedded layouts, [`nfs_game::layout::LayoutScreen::refresh_fonts`]); a font already built at the
     /// current setting is left alone, so this is cheap when E53 did not change.
     pub(crate) fn enh_refresh_fonts(&mut self) {
+        let hud_px = self.hud_geometry().2;
         let Some(r) = self.renderer.as_mut() else { return };
         // ISS36-VRAM-LEAK: the front end's screens outlive a race: their fonts are not the race's (`gpu_owned.rs`)
         r.capture_barrier();
@@ -199,7 +200,7 @@ impl App {
         }
         r.capture_end();
         if let Some(h) = self.hud.as_mut() {
-            h.refresh_fonts(r);
+            h.refresh_fonts(r, hud_px);
         }
     }
 

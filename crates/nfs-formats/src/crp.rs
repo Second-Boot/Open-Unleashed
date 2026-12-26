@@ -58,6 +58,7 @@ pub mod tags {
     pub const NM: &[u8; 2] = b"nm";
     pub const UV: &[u8; 2] = b"uv";
     pub const DF: &[u8; 2] = b"df";
+    pub const PLANE: &[u8; 2] = b"$n";
     /// a `pr` record's index-array tags, as read back after the reversal (`vI` / `uI` in the file)
     pub const IV: &[u8; 2] = b"Iv";
     pub const IU: &[u8; 2] = b"Iu";
@@ -69,6 +70,8 @@ pub mod stream_kind {
     pub const NM: u16 = 1;
     pub const UV: u16 = 2;
     pub const DF: u16 = 3;
+    /// `$n`, a plane per triangle (cars only, `RE/notes/car-model.md` §4.1)
+    pub const PLANE: u16 = 0x246E;
 }
 
 /// `StreamDesc::slot` of a descriptor that names no stream.
@@ -633,6 +636,18 @@ impl Crp {
             let normals = read_vec(nm, 16, 3);
             let uvs: Vec<[f32; 2]> = read_vec(uv, 8, 2).into_iter().map(|v| [v[0], v[1]]).collect();
             let colors: Vec<u32> = df.map(|b| b.chunks_exact(4).map(|c| read_u32(c, 0)).collect()).unwrap_or_default();
+            // `$n` (cars): 16 bytes `{n, d}` a triangle; a record without the stream has none
+            let planes: Vec<[f32; 4]> = rec
+                .streams
+                .iter()
+                .find(|s| s.kind == stream_kind::PLANE && s.slot != NO_SLOT)
+                .and_then(|s| {
+                    let part = art.find(tags::PLANE, s.lod)?;
+                    let b = self.entry_data(data, part).ok()?;
+                    b.get(s.byte_offset as usize..s.byte_offset as usize + s.byte_len as usize)
+                })
+                .map(|b| b.chunks_exact(16).map(|c| std::array::from_fn(|i| read_f32(c, i * 4))).collect())
+                .unwrap_or_default();
             let n = rec.index_count as usize;
             // Any primitive kind may carry indices: `vI`+`uI` (both indexed), `vI` alone (uv and
             // colour run per corner), `uI` alone (the vertices run per corner, the uvs are indexed)
@@ -660,7 +675,7 @@ impl Crp {
                     });
                 }
             }
-            primitives.push(Primitive { lod, prim_type: rec.prim_type, flags: rec.flags, material: rec.material, key_hi: rec.key_hi, sphere: rec.sphere, positions, normals, uvs, colors, vertex_indices, uv_indices, vt_first });
+            primitives.push(Primitive { lod, prim_type: rec.prim_type, flags: rec.flags, material: rec.material, key_hi: rec.key_hi, sphere: rec.sphere, positions, normals, uvs, colors, vertex_indices, uv_indices, vt_first, planes });
         }
         Ok(ArticleGeometry { name, base, transform, transforms, primitives })
     }
@@ -1169,6 +1184,9 @@ pub struct Primitive {
     /// over 16): `positions[i]` is that part's vertex `vt_first + i`, the numbering the `dz`
     /// zone lists use.
     pub vt_first: u32,
+    /// The `$n` stream's window: `{n, d}` of each triangle's plane, `n · p = d` with `n` out of the front face, made from
+    /// the undamaged `vt` (`RE/notes/car-model.md` §4.1, §4.4); empty without one (tracks).
+    pub planes: Vec<[f32; 4]>,
 }
 
 /// A car article's `dz#lod` part (`RE/notes/car-model.md` §4.2): `u32 nzones`, then per zone

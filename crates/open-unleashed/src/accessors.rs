@@ -169,26 +169,18 @@ impl App {
         })
     }
 
+    /// The name of the profile that is up, 0x501270 (`[0x691DC8]`). `player_name` is the race's: it follows the profile only at a race start.
+    pub(crate) fn profile_name(&self) -> &str {
+        self.career.as_ref().map_or(self.player_name.as_str(), |c| c.profile.name.as_str())
+    }
+
     /// `Factory.*`: the factory-drive mission and the team profiles.
     fn factory_accessor(&self, base: &str, modifier: &str) -> Option<String> {
         Some(match base {
-            // the factory-drive mission the career is on (`missionbrief.lay`, `missionmap.lay`).
-            // `NARRNAME` is `FEStrings[(i16)[mission+0x1E] + 0x9C4]` — 0x519DCA reads the field and
-            // 0x519DCE adds 2500 — `MISSONDESC` is `FEStrings[[mission+0]]`, the id 0x519D67 loads
-            // straight out of the record, and `ENDOFLEVEL` is `FEStrings[[record+0xC]]` (0x519E31).
-            // All three offsets are ones the port already parses: `narrator` at +0x1E,
-            // `intro_string_id` at +0 and `promotion_string_id` at +0x0C.
+            // the factory-drive mission's texts (`missionbrief.lay`, `missionmap.lay`, `levelvictory.lay`)
             "Factory.Data" if matches!(modifier, "NARRNAME" | "MISSONDESC" | "TRACKNAME" | "ENDOFLEVEL") => {
                 let c = self.career.as_ref()?;
-                let m = &c.tables.missions[c.career.current_mission(&c.tables)?];
-                match modifier {
-                    "NARRNAME" => self.fe.strings.get(2500 + m.narrator.max(0) as u32)?.to_string(),
-                    "MISSONDESC" => self.fe.strings.get(m.intro_string_id)?.to_string(),
-                    // the promotion line at the end of a stage: 0x519E31 reads `[record+0xC]` and
-                    // looks it up, and +0x0C is the port's `promotion_string_id`
-                    "ENDOFLEVEL" => self.fe.strings.get(m.promotion_string_id)?.to_string(),
-                    _ => c.tables.track_name(m.track_id).to_string(),
-                }
+                factory_text(&self.fe.strings, &c.tables, &c.career, self.profile_name(), modifier)?
             }
             // one of the factory team's profiles (`teamprofile.lay`). Each getter ends in the same
             // `FEStrings` lookup with the profile index scaled by four: `profilename` is
@@ -559,14 +551,14 @@ impl App {
             // a car's short form is its family, the same one `zMergedList.Car(SHORT)` gives: the
             // accessor's `SHORT` hands the index to a virtual of its own (0x4BC54D) rather than
             // falling through to the display name.
-            b if modifier == "SHORT" && matches!(b, "OwnedCars.Car" | "DealerCar.Car" | "GenericCar.Car" | "CARSETTINGS.CAR") => {
+            b if modifier == "SHORT" && matches!(b, "OwnedCars.Car" | "DealerCar.Car" | "GenericCar.Car") => {
                 self.logo_car(Some(base), None)?.family.to_string()
             }
             // the dealer's and the car-select list's own car by its full name — the same car their
             // `SHORT` and `CLASSLISTING` forms above resolve. (Until 2026-09-25 these fell into the
             // garage arm below, so `dealership.lay`'s name line showed the player's own car.)
             "DealerCar.Car" | "GenericCar.Car" => self.logo_car(Some(base), None)?.display_name.to_string(),
-            "OwnedCars.Car" | "CARSETTINGS.CAR" => {
+            "OwnedCars.Car" => {
                 // the garage screens ask the same accessor for the car's money and damage figures
                 let c = career?;
                 let idx = garage_sel(c);
@@ -855,7 +847,7 @@ impl App {
             // standing in for `FEWordWrapControl::bind`'s own unconditional `%s`
             // substitution (0x522860 → 0x501270 → `[0x691DC8]`), the same global
             // `used_cars`'s doc and `mission_text_lines` already read.
-            "Player.Name" => self.player_name.clone(),
+            "Player.Name" => self.profile_name().to_string(),
             // A list accessor with no arm of its own still answers: 0x4BC4E0, the caption getter,
             // is nothing but `rowText([this+0x18])`, so the caption is the row the list is on, and
             // the empty string when the list is empty — which is what a `Comms.*` list shows
@@ -941,9 +933,53 @@ pub(crate) fn controller_action(accessor: &str) -> Option<nfs_input::Action> {
     })
 }
 
+/// `Factory.Data`'s mission texts, 0x519D20. `NARRNAME`, `MISSONDESC` and `TRACKNAME` are of the mission the career is on (0x51AE80: the
+/// first one not passed, else the first record): the narrator `FEStrings[2500 + (i16)[mission+0x1E]]` (0x519DCA), the briefing
+/// `FEStrings[[mission+0]]` (0x519D67). `ENDOFLEVEL`, the promotion line, is `FEStrings[[record+0xC]]` (0x519E31) of the mission the last
+/// race filed, `[0x69C8F0]` (0x51AF70): by then the current one is the next stage's. The briefing and the promotion line are formats
+/// `sprintf`ed with the profile's name, 0x501270 (0x519D69…0x519D7E, 0x519E34…0x519E49; GitHub #40).
+fn factory_text(strings: &nfs_formats::locale::Strings, tables: &nfs_game::career::CareerTables, career: &nfs_game::career::Career, name: &str, modifier: &str) -> Option<String> {
+    let current = career.current_mission(tables).unwrap_or(0);
+    let m = tables.missions.get(if modifier == "ENDOFLEVEL" { career.last_mission.unwrap_or(current) } else { current })?;
+    Some(match modifier {
+        "NARRNAME" => strings.get(2500 + m.narrator.max(0) as u32)?.to_string(),
+        "MISSONDESC" => strings.get(m.intro_string_id)?.replacen("%s", name, 1),
+        "ENDOFLEVEL" => strings.get(m.promotion_string_id)?.replacen("%s", name, 1),
+        _ => tables.track_name(m.track_id).to_string(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub #40: no mission text shows its `%s`, the briefing is the current mission's, the promotion line the last raced one's
+    #[test]
+    fn the_mission_texts_carry_the_profiles_name() {
+        let Ok(paths) = GamePaths::locate() else {
+            eprintln!("skipping: original game data not found");
+            return;
+        };
+        let mut ui = CareerUi::load(&paths).unwrap();
+        let (t, c) = (&ui.tables, &mut ui.career);
+        let raw = |id: u32| t.strings.get(id).unwrap_or_default().to_string();
+        let (mut named, mut promoted) = (0, 0);
+        c.missions = vec![0; t.missions.len()];
+        for (i, m) in t.missions.iter().enumerate() {
+            let brief = factory_text(&t.strings, t, c, "Sunny", "MISSONDESC").unwrap();
+            assert_eq!(brief, raw(m.intro_string_id).replacen("%s", "Sunny", 1), "briefing {i}");
+            assert!(!brief.contains("%s"), "briefing {i}");
+            named += usize::from(brief.contains("Sunny"));
+            if c.record_mission(t, i, true).is_some() {
+                let line = factory_text(&t.strings, t, c, "Sunny", "ENDOFLEVEL").unwrap();
+                assert_eq!(line, raw(m.promotion_string_id).replacen("%s", "Sunny", 1), "promotion after {i}");
+                assert!(!line.is_empty() && !line.contains("%s"), "promotion after {i}");
+                promoted += 1;
+            }
+        }
+        assert!(named > 10, "{named} briefings name the player");
+        assert_eq!(promoted, 3);
+    }
 
     /// PAD-MODERN (D44): the keyboard row is «Клавиатура» over the Russian block (its `[0xD0]`
     /// «клавиша %s» in Windows-1251), "Keyboard" over any other.

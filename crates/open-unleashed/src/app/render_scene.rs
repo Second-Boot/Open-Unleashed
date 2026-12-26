@@ -146,7 +146,6 @@ impl App {
             fx_wet: self.weather_strengths().1 > FX_WET_RAIN,
             alpha,
             lamp_ms,
-            fade: (lamp_ms / 1000.0).min(1.0) as f32,
             detail: p.opts.car_detail,
             lod_view,
             dusk_lamps: p.opts.dusk_lamps,
@@ -860,15 +859,10 @@ impl App {
         // its slots' order. *(Until 2026-09-26 the port drew police, traffic, opponents, player,
         // and laid every shadow after the AI cars' lamps.)*
         //
-        // The headlights' ramp runs from the race's first tick: the flag `+0x567` is taken as clear
-        // when the car is built (its constructor is not read), so the first lamp update at night
-        // starts it from 0. It runs on `GetTickCount` (0x53BFD0), which a pause does not stop —
-        // the port's wall clock `tick + pause_offset + pause_ticks` (64 Hz units) does the same
-        // *(until 2026-09-26 the world tick, which a pause halts)*; every car's first lamp update
-        // is the same frame, so the traffic and the police share the race's ramp. Only a car with
-        // pop-up headlights takes it (`CarModel::has_headlight_extent`, 0x439627): with
-        // `R3DCar+0x70` = 0 the slots are 1.0 from the first frame (0x43972D) *(until 2026-09-26
-        // every car faded in)*
+        // The headlights' ramp starts at its end (0x43AF71…0x43AFEE, `HeadRamp::at_start`): lit at once on a night track *(until
+        // 2026-12-21 every car with pop-up headlights, `CarModel::has_headlight_extent`, faded in over the first second)*. It runs
+        // on `GetTickCount` (0x53BFD0), which a pause does not stop — the port's wall clock `tick + pause_offset + pause_ticks`
+        // (64 Hz units) does the same. Only a car with pop-up headlights takes it (0x439627).
         // the main pass takes 0x4430A0's frustum test 0x539480 on every car but the camera's own
         // (0x44311F): a car outside the view queues nothing — no shadow, no lamps, no effect drive
         // (the walk's own frustum, `main_cull_view`)

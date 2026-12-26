@@ -29,7 +29,7 @@ pub const E27_ORDER: &[u8] = &[0, 3, 1, 2];
 /// The stored levels of registry entry `i` in the combo's order: its levels in number order, except the upscaler choice (this
 /// platform's backends, [`upscaler_choices`]), E9 ([`E9_ORDER`]) and E27 ([`E27_ORDER`]).
 pub fn combo_levels(i: usize) -> &'static [u8] {
-    const PLAIN: [u8; super::MAX_LEVELS] = [0, 1, 2, 3, 4, 5, 6, 7];
+    const PLAIN: [u8; super::MAX_LEVELS] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
     if i == super::E38.0 as usize {
         return upscaler_choices();
     }
@@ -145,6 +145,11 @@ pub fn render_scale(level: u8) -> f32 {
 /// ENHANCEMENT E4: degrees added to the original's horizontal view angle (0 at level 0, then 5 per level).
 pub fn fov_bonus_deg(level: u8) -> f32 {
     level as f32 * 5.0
+}
+
+/// ENHANCEMENT E57: how many times the HUD is enlarged at `level`: 1 at 0, a quarter more a level, 3 at the last.
+pub fn hud_zoom(level: u8) -> f32 {
+    1.0 + level as f32 * 0.25
 }
 
 /// ENHANCEMENT E5: the draw-distance factor of the main view (1.0, the original, at level 0; +25 / +50 / +100 %).

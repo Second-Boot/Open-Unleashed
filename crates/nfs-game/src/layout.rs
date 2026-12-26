@@ -435,6 +435,8 @@ pub struct LayoutScreen {
     /// once when `[panel+0x14C]` is null), so it is not a gap; a panel whose file simply would not
     /// load is not in here and is still counted.
     closed: std::collections::HashSet<usize>,
+    /// [`Self::closed`] as the load left it: what a panel opened again starts from (`transition.rs` `reopen`)
+    closed_at_load: std::collections::HashSet<usize>,
     /// A tab strip's pending button, `FERadioGroup`'s `[+0x158]`: `(strip, button)` — the strip's
     /// index here and the button's in the strip. Its tick (`tick_panels`) makes it current once
     /// the current button is no longer selected.
@@ -1450,6 +1452,7 @@ impl LayoutScreen {
                 }
             }
         }
+        screen.closed_at_load = screen.closed.clone();
         // a group is loaded after its parent read `NFS_FE_CURSOR`, and it read the same absolute
         // pair for itself — push the parent's pointer down again, now that the offsets are known
         let at = screen.cursor;
@@ -1529,7 +1532,7 @@ impl LayoutScreen {
         tracing::info!(name, elements = layout.elements.len(), art = shapes.len(), fonts = fonts.len(), skipped = unrendered.len(), "layout loaded");
         let classes: Vec<WidgetClass> = layout.elements.iter().map(|e| WidgetClass::from_class(&e.class)).collect();
         let hoverable: Vec<bool> = layout.elements.iter().map(|e| controls.get(&e.class).is_some_and(|c| c.has_state("hover"))).collect();
-        let screen = Self { gpu: nfs_renderer::GpuSet::default(), layout, background: None, shapes, fonts, white, cursor_ms: 0, cursor_shape_at: std::cell::Cell::new((usize::MAX, 0)), cursor_held: std::cell::Cell::new(false), cursor_btn_at: std::cell::Cell::new((false, 0)), cursor_btn: false, car_spin: 0.0, car_parts: HashMap::new(), car_roof: Default::default(), covered: false, combo_hover: std::cell::Cell::new(None), overlay_mask: std::cell::Cell::new(None), unrendered, logos: HashMap::new(), checks: HashMap::new(), knobs: HashMap::new(), closed: std::collections::HashSet::new(), groups: HashMap::new(), bars: HashMap::new(), lists: HashMap::new(), list_splits: HashMap::new(), swatches: HashMap::new(), car_views: HashMap::new(), track_maps: HashMap::new(), movies: HashMap::new(), ko_strip: HashMap::new(), badges: HashMap::new(),
+        let screen = Self { gpu: nfs_renderer::GpuSet::default(), layout, background: None, shapes, fonts, white, cursor_ms: 0, cursor_shape_at: std::cell::Cell::new((usize::MAX, 0)), cursor_held: std::cell::Cell::new(false), cursor_btn_at: std::cell::Cell::new((false, 0)), cursor_btn: false, car_spin: 0.0, car_parts: HashMap::new(), car_roof: Default::default(), covered: false, combo_hover: std::cell::Cell::new(None), overlay_mask: std::cell::Cell::new(None), unrendered, logos: HashMap::new(), checks: HashMap::new(), knobs: HashMap::new(), closed: std::collections::HashSet::new(), closed_at_load: std::collections::HashSet::new(), groups: HashMap::new(), bars: HashMap::new(), lists: HashMap::new(), list_splits: HashMap::new(), swatches: HashMap::new(), car_views: HashMap::new(), track_maps: HashMap::new(), movies: HashMap::new(), ko_strip: HashMap::new(), badges: HashMap::new(),
             // `NFS_FE_CLOCK` preloads the screen clock in milliseconds, so a still can be taken
             // part way through an animation the front end would otherwise only show in motion
             clock_ms: crate::config::cfg().nfs_fe_clock.as_str().and_then(|v| v.parse().ok()).unwrap_or(0), glint, colb, arcs, parts_glyphs,
@@ -3509,8 +3512,17 @@ impl LayoutScreen {
     /// else `None`. Where the pad's icon goes beside it.
     pub fn live_widget_rect(&self, name: &str) -> Option<(f32, f32, f32, f32)> {
         let (i, _) = *self.widgets_named(&[name]).first()?;
+        if self.widget_disabled(i) {
+            return None;
+        }
+        self.shown_widget_rect(name)
+    }
+
+    /// [`Self::live_widget_rect`] of a widget that is on show, enabled or not.
+    pub fn shown_widget_rect(&self, name: &str) -> Option<(f32, f32, f32, f32)> {
+        let (i, _) = *self.widgets_named(&[name]).first()?;
         let e = self.layout.elements.get(i)?;
-        if self.state_is_hidden(e) || self.hidden_flags.contains(&i) || self.widget_disabled(i) {
+        if self.state_is_hidden(e) || self.hidden_flags.contains(&i) {
             return None;
         }
         let (x, y) = self.position_of(e);

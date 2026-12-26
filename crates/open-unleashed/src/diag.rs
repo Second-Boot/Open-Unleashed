@@ -97,8 +97,25 @@ pub fn init() {
         if let Some(p) = &shown {
             append(p, &text);
         }
+        // PORT-DEVIATION D76: a panic after the device was lost is only its echo
+        if nfs_renderer::device_lost() {
+            report(&gpu_lost_headline(), GPU_LOST, shown.as_ref());
+            return;
+        }
         report(&format!("{} stopped with an error.", crate::brand::TITLE), &info.to_string(), shown.as_ref());
     }));
+}
+
+const GPU_LOST: &str = "The driver reset the graphics card or stopped responding, so the game cannot draw any more. Start the game again. If it keeps happening, update the graphics driver and turn some of the enhancements off.";
+
+fn gpu_lost_headline() -> String {
+    format!("{} lost the graphics card.", crate::brand::TITLE)
+}
+
+/// PORT-DEVIATION D76: the run ended because the GPU device was lost (the same box as a panic).
+pub fn gpu_lost() {
+    let log = LOG.get().cloned().flatten();
+    report(&gpu_lost_headline(), GPU_LOST, log.as_ref());
 }
 
 /// Reports a fatal error returned from `run` (the same box as a panic).

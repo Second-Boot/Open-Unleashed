@@ -5,10 +5,11 @@ use crate::*;
 impl Hud {
     /// ENHANCEMENT E53: rebuild the fonts made with E53 at the other setting ([`BitmapFont::refresh`]) and drop the glyph runs
     /// laid out in their old atlases.
-    pub(crate) fn refresh_fonts(&mut self, r: &mut Renderer) {
+    /// `px` = window pixels per HUD pixel now (ENHANCEMENT E57 changes it).
+    pub(crate) fn refresh_fonts(&mut self, r: &mut Renderer, px: f32) {
         let mut changed = false;
         for f in [self.font.as_mut(), self.font_small.as_mut(), self.font_italic.as_mut()].into_iter().flatten() {
-            changed |= f.refresh(r);
+            changed |= f.refresh_px(r, Some(px));
         }
         if changed {
             self.text_runs.borrow_mut().iter_mut().for_each(|m| m.clear());

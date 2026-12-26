@@ -299,8 +299,21 @@ impl LayoutScreen {
 
     /// The panel's load, 0x4CEA90: `0x4E1200` builds the sub-screen afresh from its file every
     /// time, so its widgets are new — their timers, typing and glints start from the open. The
-    /// port keeps the loaded layout and restarts those.
+    /// port keeps the loaded layout and restarts those. The panels inside it are new as well: the
+    /// ones that went down with it (`tick_panels`) are open again and every strip stands on the
+    /// button its file selects (`Audio.lay`'s main panel, the sub-tabs of `graphics.lay` and
+    /// `Controllers.lay`).
     fn reopen(&mut self) {
+        self.closed = self.closed_at_load.clone();
+        self.pending_tab = None;
+        for (i, g) in self.groups.iter_mut() {
+            if self.layout.elements.get(*i).is_some_and(|e| e.class == "NFS5.RADIOGROUP") {
+                g.selected_flags.clear();
+                g.unselected.clear();
+            }
+            g.transition = Transition::Idle;
+            g.reopen();
+        }
         self.clock_ms = 0;
         self.preload_ticks = 0;
         self.typing.borrow_mut().clear();

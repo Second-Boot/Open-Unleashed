@@ -68,7 +68,10 @@ impl Gpu {
             apply_limit_buckets: false,
         }))
         .context("no suitable GPU adapter")?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("setup"), ..Default::default() })).context("request device")?;
+        // wgpu's default limits, lowered to what the adapter has: a Raspberry Pi 5 (15 inter-stage variables, textures up to 7680) lies
+        // under two of them and would refuse the device. This screen needs far less than either
+        let required_limits = wgpu::Limits::default().or_worse_values_from(&adapter.limits());
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("setup"), required_limits, ..Default::default() })).context("request device")?;
         let (surface, format) = match surface {
             Some(s) => {
                 let caps = s.get_capabilities(&adapter);

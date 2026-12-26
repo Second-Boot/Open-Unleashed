@@ -525,6 +525,25 @@ fn layer_light(n: vec3<f32>) -> vec3<f32> {
     return min(floor(object.lit_a.rgb * BYTE + object.lit_d.rgb * BYTE * d + vec3<f32>(0.5)), vec3<f32>(BYTE)) / BYTE;
 }
 
+// `RenderControl::BackFaceCullPrimitive` (0x449390 the indexed vertices, 0x448F80 the plain ones): the eye taken into the part's frame, a
+// triangle of a one-sided car material is dropped when `n . eye - d` is negative - with the `$n` plane of the file, the undamaged one, so
+// a crushed panel's triangle that turned toward the eye stays hidden. The device's own cull follows. The plane comes in the vertex
+// colour of a crushed part (`plane_vertex_color`, nfs-game `car_model.rs`), its three vertices alike.
+fn has_plane(c: vec4<f32>) -> bool {
+    return c.r > 4.0;
+}
+fn plane_culled(c: vec4<f32>) -> bool {
+    let o = vec2<f32>(c.r - 8.0, c.g);
+    var n = vec3<f32>(o, 1.0 - abs(o.x) - abs(o.y));
+    if n.z < 0.0 {
+        n = vec3<f32>((1.0 - abs(o.yx)) * select(vec2<f32>(1.0), vec2<f32>(-1.0), o < vec2<f32>(0.0)), n.z);
+    }
+    // the model matrix is a rotation (or a mirrored one): its inverse is the transpose
+    let e = globals.cam_pos.xyz - object.model[3].xyz;
+    let eye = vec3<f32>(dot(object.model[0].xyz, e), dot(object.model[1].xyz, e), dot(object.model[2].xyz, e));
+    return dot(normalize(n), eye) - c.b < 0.0;
+}
+
 @vertex
 fn vs_main(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
     object = objects[inst];
@@ -557,10 +576,12 @@ fn vs_main(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
     out.normal = normalize((object.model * vec4<f32>(in.normal, 0.0)).xyz);
     // env_mix.zw carries a per-object uv offset (the sky layers scroll with it)
     out.uv = in.uv + object.env_mix.zw;
-    out.color = in.color;
+    // (a crushed car part's colour carries a plane: white)
+    let color = select(in.color, vec4<f32>(1.0, 1.0, 1.0, in.color.a), has_plane(in.color));
+    out.color = color;
     if item_headlit() {
         if globals.headlight_on.x > 0.5 {
-            out.color = headlit(world.xyz, in.color);
+            out.color = headlit(world.xyz, color);
         }
         if globals.beacon_on.x > 0.5 {
             out.color = beaconlit(world.xyz, out.color);
@@ -594,6 +615,10 @@ fn vs_main(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
         // (`shadow_on.y` < 0: such a piece)
         out.head_w = select(headlight_w(world.xyz), 1.0, object.shadow_on.y < 0.0);
         out.head_uvw = uvlight_vertex(world.xyz);
+    }
+    if has_plane(in.color) && plane_culled(in.color) {
+        // behind the far plane, all three vertices: nothing is drawn
+        out.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
     }
     return out;
 }
@@ -1273,6 +1298,29 @@ fn spot_shape(i: i32, v: vec3<f32>) -> f32 {
     return across * smoothstep(SPOT_CUT_HI, SPOT_CUT_LO, el) * smoothstep(SPOT_LOW_OUT, SPOT_LOW_IN, el);
 }
 
+// ENHANCEMENT E15 (GitHub #42, APPROXIMATION: enhancement content by eye): the part of the spots' light `add` a point of colour
+// `base` takes: whole up to SPOT_KNEE, then bending toward white and never past it, so the pools of several cars, or one on a
+// light road, do not blow out (nor feed the glow, E10, or an HDR display, E33, with a white patch)
+const SPOT_KNEE: f32 = 0.7;
+// ENHANCEMENT E15 + E23 (ISS42-TUNNEL-ROAD, GitHub #42, APPROXIMATION: enhancement content by eye): where the headlights' and
+// the street lamps' light meet (a car standing in monaco3's lit tunnel), their summed light bends toward this luminance, never
+// below the stronger one alone: the road ahead of the bonnet x 0.30-1.0, y 0.47-0.62 of a 1280 x 720 cockpit still: mean luma
+// 145 before (E15 alone 119, E23 alone 122, `NFS_ENH=off` 86), 123 with this cap and E36's LAMP_GLOW_CAP
+const LIGHT_SUM_CAP: f32 = 1.2;
+fn spot_bend(p: f32) -> f32 {
+    let room = 1.0 - SPOT_KNEE;
+    return select(SPOT_KNEE + room * (1.0 - exp((SPOT_KNEE - p) / room)), p, p <= SPOT_KNEE);
+}
+fn spot_knee(base: vec3<f32>, add: vec3<f32>) -> vec3<f32> {
+    let p0 = max(base.r, max(base.g, base.b));
+    let sum = base + add;
+    let p1 = max(sum.r, max(sum.g, sum.b));
+    if p1 <= SPOT_KNEE || p1 - p0 < 1e-4 {
+        return add;
+    }
+    return add * ((spot_bend(p1) - spot_bend(p0)) / (p1 - p0));
+}
+
 fn spot_light(world: vec3<f32>, n: vec3<f32>, floor_: f32) -> vec3<f32> {
     // PERF: the shadow lookup happens once, and only for a fragment one of the shadowed lamps reaches (below)
     var vis = -1.0;
@@ -1849,6 +1897,11 @@ const COAT_OCC_R: vec2<f32> = vec2<f32>(0.05, -0.5);
 const COAT_OCC_R_SHARE: f32 = 0.4;
 const COAT_OCC_MAX: f32 = 0.8;
 const COAT_ENV_MAX: f32 = 64.0;
+// ISS46-COAT-STREAK: the least cosine to the eye the coat's normal keeps (it is bent toward the eye below it; by eye)
+const COAT_BEND_NV: f32 = 0.2;
+// ISS46-COAT-ROUGH: from / to what 1 - cos(smooth normal, facet normal) the coat turns rough, and how rough (GGX alpha; by eye)
+const COAT_COARSE: vec2<f32> = vec2<f32>(0.01, 0.08);
+const COAT_COARSE_ALPHA: f32 = 0.3;
 
 // ENHANCEMENT E49 (NEAR-REFL2): the cube's mip the sphere-map overlay reads (GGX alpha 0.03: soft like the 256 px `SPC2` / `SPC3`
 // spread over every direction, sharp enough for the tunnel's lamps; mip 2 was compared and read flat), and the mip of the up face
@@ -2075,16 +2128,30 @@ fn shade_coat(in: VsOut, layered: bool, n: vec3<f32>, tex: vec4<f32>, dwx: vec3<
     // (not where the original's reflection passes are culled, `layer_back`)
     if object.refl.x > REFL_PAINT - 0.5 && object.refl.x < REFL_GLASS + 0.5 && globals.refl.x > 0.0 && globals.ambient.z < 0.5 && (object.shadow_on.w <= 0.0 || alpha * BYTE >= object.shadow_on.w) && !layer_back {
         var v = normalize(globals.cam_pos.xyz - in.world);
-        let nv = clamp(dot(n, v), COAT_MIN_NV, 1.0);
-        let r = reflect(-v, n);
         var ng = normalize(cross(dwx, dwy));
         if dot(ng, v) < 0.0 {
             ng = -ng;
         }
         let glass = object.refl.x > REFL_GLASS - 0.5;
+        // ISS46-COAT-STREAK: on a low-poly wing the smooth normal can turn away from the eye on a pixel the eye sees, so the coat was
+        // read at a grazing angle (Fresnel near 1: a white streak of sky behind the front wheel). The coat's normal is bent toward the
+        // eye until it faces it by COAT_BEND_NV (the usual "no back-facing shading normal" fix): it depends on the smooth normal alone,
+        // so it is as smooth as the paint's shading across the facets; where the normal faces the eye nothing changes.
+        var nc = n;
+        let nv0 = dot(n, v);
+        if !glass && nv0 < COAT_BEND_NV {
+            nc = normalize(n + v * (COAT_BEND_NV - nv0));
+        }
+        let nv = clamp(dot(nc, v), COAT_MIN_NV, 1.0);
+        let r = reflect(-v, nc);
         var alpha_g = globals.refl.w;
         if glass {
             alpha_g = COAT_GLASS_ALPHA;
+        } else {
+            // ISS46-COAT-ROUGH: where the smooth normal parts from the facet (an old model's coarse wing) it only roughly follows
+            // the body, and a sharp reflection drew the sky / road line across it as blots; there the coat reads rougher (a softer,
+            // wider reflection of the same light), up to COAT_COARSE_ALPHA. A real panel, whose normals follow its facets, keeps its own
+            alpha_g = mix(alpha_g, max(alpha_g, COAT_COARSE_ALPHA), smoothstep(COAT_COARSE.x, COAT_COARSE.y, 1.0 - dot(n, ng)));
         }
         let ab = env_brdf(sqrt(alpha_g), nv);
         var fc = (COAT_F0 * ab.x + ab.y) * globals.refl.x;
@@ -2098,11 +2165,11 @@ fn shade_coat(in: VsOut, layered: bool, n: vec3<f32>, tex: vec4<f32>, dwx: vec3<
         var horizon = clamp(1.0 + COAT_HORIZON * dot(r, ng), 0.0, 1.0);
         horizon = horizon * horizon;
         // specular occlusion: the lower hemisphere's share, from how far down the surface and the ray face
-        let down = smoothstep(0.0, COAT_OCC_N_END, n.y) * 0.5 + smoothstep(COAT_OCC_R.x, COAT_OCC_R.y, r.y) * COAT_OCC_R_SHARE;
+        let down = smoothstep(0.0, COAT_OCC_N_END, nc.y) * 0.5 + smoothstep(COAT_OCC_R.x, COAT_OCC_R.y, r.y) * COAT_OCC_R_SHARE;
         let occ = 1.0 - clamp(down, 0.0, COAT_OCC_MAX);
         //@if !NEAR
         // ENHANCEMENT E8 (REFL-SLOWCUBE): the player's own coat (`refl.w`) through the faces' distances
-        let env = min(refl_env_depth(in.world, r, coat_lod(alpha_g), object.refl.w > 0.5), vec3<f32>(COAT_ENV_MAX)) * horizon * occ;
+        var env = min(refl_env_depth(in.world, r, coat_lod(alpha_g), object.refl.w > 0.5), vec3<f32>(COAT_ENV_MAX)) * occ;
         //@endif
         //@if NEAR
         // ENHANCEMENT E49: from the shading point (the box-projected lookup), the player's own car from the faces with the near cars
@@ -2112,13 +2179,14 @@ fn shade_coat(in: VsOut, layered: bool, n: vec3<f32>, tex: vec4<f32>, dwx: vec3<
         } else {
             env_in = refl_sample_lod(r, coat_lod(alpha_g));
         }
-        let env = min(env_in, vec3<f32>(COAT_ENV_MAX)) * horizon * occ;
+        var env = min(env_in, vec3<f32>(COAT_ENV_MAX)) * occ;
         // TEST GLUE (`NFS_NEAR_DEBUG`): the paint shows the reflection alone
         if globals.near.w > NEAR_DEBUG_REFL - 0.5 && globals.near.w < NEAR_DEBUG_SHARP + 0.5 {
             fc = 1.0;
         }
         //@endif
         if glass {
+            env = env * horizon;
             let k = clamp(fc, 0.0, COAT_GLASS_MAX);
             let a = alpha + k * (1.0 - alpha);
             if layered {
@@ -2133,6 +2201,9 @@ fn shade_coat(in: VsOut, layered: bool, n: vec3<f32>, tex: vec4<f32>, dwx: vec3<
             if layered {
                 straight = lit / max(alpha, MIN_DIV);
             }
+            // ISS46-COAT-STREAK: a reflected ray under the facet's horizon meets the car's own body: the coat shows the paint there
+            // (it was black: the wing's front went darker than without a coat)
+            env = mix(max(straight, vec3<f32>(0.0)), env, horizon);
             let lin = pow(max(straight, vec3<f32>(0.0)), vec3<f32>(COAT_GAMMA)) * (1.0 - fc) + pow(env, vec3<f32>(COAT_GAMMA)) * fc;
             lit = pow(lin, vec3<f32>(1.0 / COAT_GAMMA));
             if layered {
@@ -2614,6 +2685,7 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
         }
         // ENHANCEMENT E23: the street lamps, the same receiver model
         var lamp_add = vec3<f32>(0.0);
+        var lamp_l = vec3<f32>(0.0);
         //@if LAMPS
         if lamps.params.x > 0.5 {
             var car_k = 1.0;
@@ -2621,7 +2693,8 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
                 car_k = LAMP_CAR_GAIN;
             }
             let ll = lamp_light(in.world, n, floor_);
-            lamp_add = tex.rgb * ll.rgb * car_k * tcov;
+            lamp_l = ll.rgb * car_k;
+            lamp_add = tex.rgb * lamp_l * tcov;
             // MONACO-TUNNEL: the baked lamps' shadows take their share of a track item's baked colour (a car's light is not baked)
             if object.soft.z > RECV_CAR + 0.5 {
                 lit = lit * (1.0 - ll.w);
@@ -2640,7 +2713,18 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
         //@endif
         //@if SPOT
         if spots.params.x > 0.5 {
-            lit = lit + tex.rgb * spot_light(in.world, n, floor_) * SPOT_GAIN * tcov;
+            // ISS42-TUNNEL-ROAD: the headlights' and the street lamps' light are summed first and the sum bends toward LIGHT_SUM_CAP
+            // (never below the stronger of the two alone: either light by itself is as before)
+            let sl = spot_light(in.world, n, floor_) * SPOT_GAIN;
+            var c = sl + lamp_l;
+            let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+            let cl = dot(c, lw);
+            if cl > 1e-5 {
+                let t = max(LIGHT_SUM_CAP * (1.0 - exp(-cl / LIGHT_SUM_CAP)), max(dot(sl, lw), dot(lamp_l, lw)));
+                c = c * (t / cl);
+            }
+            lit = lit + spot_knee(lit, tex.rgb * c * tcov + (lamp_add - tex.rgb * lamp_l * tcov));
+            lamp_add = vec3<f32>(0.0);
         }
         //@endif
         lit = lit + lamp_add;

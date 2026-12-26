@@ -35,6 +35,12 @@ impl Core {
     /// in the order, so the writes before it are in its encoder and those after it are not.
     pub(crate) fn apply(&mut self, list: &mut CmdList) {
         let CmdList { cmds, bytes, .. } = list;
+        // PORT-DEVIATION D76: the staging belt panics on a lost device; the app ends the run at the next frame
+        if super::setup::device_lost() {
+            cmds.clear();
+            bytes.clear();
+            return;
+        }
         // WIN-STARTUP: a new GPU error while enhancements are on = drop to the original path (queued last: it takes effect this frame)
         let errs = GPU_ERRORS.load(std::sync::atomic::Ordering::Relaxed);
         if errs != self.diag.gpu_errors_seen {

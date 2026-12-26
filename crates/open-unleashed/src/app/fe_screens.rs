@@ -88,6 +88,8 @@ impl App {
 
     pub(crate) fn set_accessor(&mut self, name: &str, delta: i32) {
         let base = name.split_once('(').map(|(b, _)| b.trim()).unwrap_or(name);
+        // `CARSETTINGS.CAR` forwards by `Game.GameType` (0x4B88F0, every slot of vtable 0x5B4CE0 a thunk): [`Self::car_settings_delegate`]
+        let base = if base == "CARSETTINGS.CAR" { self.car_settings_delegate() } else { base };
         // the seven colour lists step through the colour accessor's own slots (§4.171.5)
         if COLOUR_ACCESSORS.contains(&base) {
             self.colour_step(base, delta);
@@ -377,7 +379,7 @@ impl App {
             }
             // the garage / dealership / settings accessors: not observed, the by-value row is
             // kept (residual)
-            "OwnedCars.Car" | "DealerCar.Car" | "CARSETTINGS.CAR" => {
+            "OwnedCars.Car" | "DealerCar.Car" => {
                 // read off `self.paths` (disjoint from `self.fe`, which `m` borrows) — here, for
                 // this arm alone: it used to read and parse `nfs5.car` on every step of any
                 // accessor of this function
@@ -667,7 +669,7 @@ impl App {
             self.serverlist_arrival();
         }
         self.net.lobby = match is_network_layout(name) && self.net.session.is_none() {
-            true => netplay::Lobby::open(&self.player_name)
+            true => netplay::Lobby::open(self.profile_name())
                 .map_err(|e| tracing::warn!(error = %e, "cannot open a browsing socket"))
                 .ok(),
             false => None,

@@ -29,6 +29,9 @@ pub enum PadKind {
     DeadZone,
     /// `NFS5.CHRONICLESLIDER`: Left / Right move the year by one
     ChronicleSlider,
+    /// one picture cell of the chronicle's timeline (`NFS5.ChronicleMainBoxControl`, 0x508020 / 0x5080C0); a click on it opens the
+    /// year's photos or media
+    ChronicleCell,
 }
 
 impl PadKind {
@@ -74,7 +77,7 @@ pub struct PadTarget {
     pub h: f32,
     /// where a click lands (design coordinates)
     pub click: (f32, f32),
-    /// the row of a [`PadKind::ComboRow`] / [`PadKind::ListRow`], else 0
+    /// the row of a [`PadKind::ComboRow`] / [`PadKind::ListRow`], a [`PadKind::ChronicleCell`]'s `row * 5 + column`, else 0
     pub row: usize,
 }
 
@@ -321,7 +324,9 @@ impl LayoutScreen {
         use WidgetClass as C;
         for (i, e) in self.layout.elements.iter().enumerate().skip(1) {
             let kind = match self.classes[i] {
-                C::GotoButton | C::CarSettingButton => PadKind::Button,
+                // a screen's own `BOTTOMBARBUTTON`s are the spin arrows beside its car / track / tournament / driver and the CD player's keys
+                // (the bar itself, `bottombar.lay`, is a screen apart with keys of its own)
+                C::GotoButton | C::CarSettingButton | C::BottomBarButton => PadKind::Button,
                 C::TabButton | C::GraphicTabButton => PadKind::Tab,
                 C::ComboBoxSlider | C::ColorBox => PadKind::Combo,
                 C::ListBox => PadKind::ListRow,
@@ -329,6 +334,7 @@ impl LayoutScreen {
                 C::ChronicleSlider => PadKind::ChronicleSlider,
                 C::GouraudIndicatorBar if self.attr_num(e, "changeable").is_some_and(|v| v != 0.0) && e.get("accessor").or_else(|| e.get("othersource")).is_some_and(|a| !a.is_empty()) => PadKind::Bar,
                 C::DeadZone if self.any_analogue() => PadKind::DeadZone,
+                C::ChronicleMainBoxControl => PadKind::ChronicleCell,
                 C::CheckBox | C::ControllerSetup | C::CameraSelect | C::CameraPicture | C::ChroniclePictureIcon | C::KnockoutTrackList => PadKind::Other,
                 _ => continue,
             };
@@ -337,6 +343,15 @@ impl LayoutScreen {
                 continue;
             }
             let (x, y) = self.position_of(e);
+            if kind == PadKind::ChronicleCell {
+                // the cells with a picture, where the draw puts them (0x507DD8) and the click finds them (0x508020)
+                for &(col, row) in self.chronicle_icons.1.keys() {
+                    let (cx, cy) = (x + ox + col as f32 * 91.0, y + oy + 38.0 + row as f32 * 62.0);
+                    let click = (cx + 45.0, cy + 30.0);
+                    out.push(PadTarget { index: add + i, kind, x: cx, y: cy, w: 90.0, h: 60.0, click, row: row * 5 + col });
+                }
+                continue;
+            }
             let (w, h) = self.box_hit(e);
             if w < 1.0 || h < 1.0 {
                 continue;
@@ -482,9 +497,35 @@ impl LayoutScreen {
     }
 }
 
+/// The two buttons the shoulders press from a row of the parts list `accessor` (PORT-DEVIATION D54, GitHub #37): the names LB's and
+/// RB's button goes by in the layouts; of a pair the one that is live for the row. `None` = another list, where the shoulders page.
+/// LB describes the part (on the repair screen, repairs it), RB acts on it.
+pub fn pad_quick_buttons(accessor: &str) -> Option<[&'static [&'static str]; 2]> {
+    Some(match accessor {
+        // `carsetup.lay`
+        "Parts.InstallList" => [&["ID_PARTSDESC"], &["ID_INSTALLBUTTON", "ID_UNINSTALLBUTTON"]],
+        // `parts.lay`
+        "Parts.AllParts" => [&["ID_PARTDESCRIPBUTTON"], &["ID_BUYPARTBUTTON", "ID_SELLPARTBUTTON"]],
+        "Parts.ShoppingList" => [&[], &["ID_REMOVEFROMLIST"]],
+        // `advancedrepair.lay`
+        "Parts.OwnedDamageRepairList" => [&["ID_FIXPART"], &["ID_REPLACEPART"]],
+        "Parts.RepairShoppingList" => [&[], &["ID_REMOVEITEM"]],
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub #37: the five parts lists have their buttons on the shoulders, no other list has
+    #[test]
+    fn the_shoulders_act_in_the_parts_lists_only() {
+        for a in ["Parts.InstallList", "Parts.AllParts", "Parts.ShoppingList", "Parts.OwnedDamageRepairList", "Parts.RepairShoppingList"] {
+            assert!(pad_quick_buttons(a).is_some_and(|[_, next]| !next.is_empty()), "{a}");
+        }
+        assert_eq!(pad_quick_buttons("Replay.List"), None);
+    }
 
     fn t(index: usize, x: f32, y: f32) -> PadTarget {
         PadTarget { index, kind: PadKind::Button, x, y, w: 100.0, h: 20.0, click: (x + 50.0, y + 10.0), row: 0 }

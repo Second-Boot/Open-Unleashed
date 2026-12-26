@@ -209,7 +209,7 @@ impl App {
             if let Some(name) = self.fe.layout_name.as_deref()
                 && is_network_layout(name)
             {
-                self.net.lobby = netplay::Lobby::open(&self.player_name)
+                self.net.lobby = netplay::Lobby::open(self.profile_name())
                     .map_err(|e| tracing::warn!(error = %e, "cannot open a browsing socket"))
                     .ok();
                 // `Comms.Positional`'s default row is the games screen's (`fe_bind_screen`)

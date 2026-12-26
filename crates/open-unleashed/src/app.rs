@@ -895,6 +895,9 @@ pub(crate) struct FrontEnd {
     pub(crate) pad_target: Option<(usize, usize)>,
     /// the centre of that target, which tells it from another widget that took its index after a panel opened
     pub(crate) pad_centre: (f32, f32),
+    /// where the pad goes back to on the screen of that name once the one it opened is left: the target and its centre (the parts
+    /// lists' description, the chronicle's pictures; GitHub #37). A mouse move drops it
+    pub(crate) pad_return: Option<(String, (usize, usize), (f32, f32))>,
     /// bumped wherever `layout_sel` resets, so a pad click that opens a screen does not put its old target back
     pub(crate) pad_serial: u32,
     /// the combo whose list is open, by the flattened index `combo_sliders` uses

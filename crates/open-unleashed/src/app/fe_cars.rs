@@ -128,12 +128,14 @@ impl App {
             return None;
         }
         let c = self.career.as_ref()?;
+        // `CARSETTINGS.CAR` forwards by `Game.GameType` (0x4B88F0, every slot of vtable 0x5B4CE0 a thunk): [`Self::car_settings_delegate`]; its owned car is the Evolution's alone
+        let base = if base == "CARSETTINGS.CAR" { self.car_settings_delegate() } else { base };
         let car = match base {
             // slot 6 (0x4F6B50) on an empty list: 0x4F6B64 `test eax, 0xFFFFFFFC; je` goes
             // straight to 0x4F6EC2, `xor eax, eax` — every damage bar reads **0**, not nothing
             "UsedCar.Car" if self.used_car().is_none() => return Some(0),
             "UsedCar.Car" => self.used_car()?,
-            "OwnedCars.Car" | "DealerCar.Car" | "GenericCar.Car" | "CARSETTINGS.CAR" => {
+            "OwnedCars.Car" | "DealerCar.Car" | "GenericCar.Car" => {
                 c.career.garage.get(garage_sel(c))?
             }
             _ => return None,
@@ -251,6 +253,12 @@ impl App {
             },
         };
         let base = name.split_once('(').map(|(b, _)| b.trim()).unwrap_or(name);
+        // `CARSETTINGS.CAR` forwards by `Game.GameType` (0x4B88F0, every slot of vtable 0x5B4CE0 a thunk): [`Self::car_settings_delegate`].
+        // *(Until 2026-12-22 the logo read the catalogue's car here in every mode: `settings.lay`'s `ID_CARSETTINGSLOGO`
+        // showed «1600 Super» over a Factory Driver mission's 996 and over a quick race in a garage 356.)*
+        if base == "CARSETTINGS.CAR" {
+            return self.car_settings_car();
+        }
         match base {
             // the car the current factory-driver mission is run in (`nfs5.fac` `+0x…` car id, the
             // same one `career_ui`'s mission line names)
@@ -276,7 +284,7 @@ impl App {
             "zMergedList.Car" if self.fe.menu.as_ref().is_some_and(|m| m.car_garage) => self.garage_car().map(|(e, _)| e),
             // the same list the port's other car accessors answer from
             "zMergedList.Car" | "OpponentCar.Car" | "PrizeCars.Car"
-            | "DealerCar.Car" | "GenericCar.Car" | "CARSETTINGS.CAR" => {
+            | "DealerCar.Car" | "GenericCar.Car" => {
                 let m = self.fe.menu.as_ref()?;
                 m.cars.get(m.car_idx)
             }

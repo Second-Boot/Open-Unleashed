@@ -42,6 +42,9 @@ pub(super) const MASK_HALF_DEG: f32 = 80.0;
 /// `RE/notes/ENHANCEMENTS.md` E15 ISS32-ENH-OVERLAP
 pub(super) const GAIN_OVAL: f32 = 3.2;
 pub(super) const GAIN_WIDE: f32 = 3.0;
+/// ENHANCEMENT E15 (GitHub #42, APPROXIMATION: enhancement content by eye): the strength on a day track, whose baked road is far
+/// lighter: the night strength blew the road ahead out to white in the coastal tunnel (the own pair alone, HDR on or off)
+pub(super) const GAIN_OVAL_DAY: f32 = 0.8;
 /// The foreground taper (MONACO-TUNNEL, ISS32-ENH-OVERLAP): the share of the light at the lamp and the distance (m) where it is
 /// whole. Was 0.15 / 20 while the spots were laid over the original's pool; now they stand for it, and it is brightest near the car
 pub(super) const NEAR_FLOOR: f32 = 0.15;
@@ -183,7 +186,7 @@ impl Core {
         u.params = [(s.n as usize).min(crate::MAX_SPOTS) as f32, CONE_OUTER_DEG.to_radians().cos(), CONE_INNER_DEG.to_radians().cos(), RANGE];
         // ISS32-ENH-OVERLAP: the oval (variant A); TEST GLUE `NFS_E15_SHAPE=wide` the wide round cone (variant B), `NFS_E15_GAIN` a strength
         let f = crate::dbg::flags();
-        let (shape, gain) = if f.e15_wide { (2.0, GAIN_WIDE) } else { (1.0, GAIN_OVAL) };
+        let (shape, gain) = if f.e15_wide { (2.0, GAIN_WIDE) } else { (1.0, if s.day { GAIN_OVAL_DAY } else { GAIN_OVAL }) };
         let (floor_, end) = f.e15_near.unwrap_or((NEAR_FLOOR, NEAR_END));
         u.shape = [shape, f.e15_gain.unwrap_or(gain), floor_, end];
         let far = RANGE + SPOT_FAR_MARGIN;

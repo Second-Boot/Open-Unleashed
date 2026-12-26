@@ -285,7 +285,17 @@ fn the_real_registry_is_well_formed() {
     assert_eq!(REGISTRY[E55.0 as usize].default_level, 0);
     assert_eq!(REGISTRY[E55.0 as usize].levels.len(), 2);
     assert!(LITE_PRESET.iter().all(|(s, _)| *s != E55));
-    assert_eq!(E55.0 as usize, REGISTRY.len() - 1);
+    // ENHANCEMENT E57: the HUD's size, the last entry: 100 % ... 300 % by 25, the original's by default, never in a preset
+    assert_eq!(E57.0, E55.0 + 1);
+    assert_eq!(E57.0 as usize, REGISTRY.len() - 1);
+    assert_eq!(REGISTRY[E57.0 as usize].token, "E57");
+    assert_eq!(REGISTRY[E57.0 as usize].default_level, 0);
+    assert!(LITE_PRESET.iter().all(|(s, _)| *s != E57));
+    for (l, names) in REGISTRY[E57.0 as usize].levels.iter().enumerate() {
+        let percent = format!("{} %", (hud_zoom(l as u8) * 100.0).round());
+        assert!(names.iter().all(|n| n.starts_with(&percent)), "{names:?}");
+    }
+    assert_eq!(hud_zoom(8), 3.0);
     // E27-KEEP: no separate switch for the blur's method; its styles are E27's levels
     assert!(!REGISTRY.iter().any(|e| e.token == "E56"));
     assert_eq!((E39.0, E40.0, E41.0, E42.0, E43.0, E44.0, E47.0), (35, 36, 37, 38, 39, 40, 41));

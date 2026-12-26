@@ -1107,6 +1107,7 @@ impl App {
                             let paint = if entry.paint_sets.is_empty() { Paint::from([0xE0, 0xE0, 0xE0]) } else { Paint::from_catalogue(entry, 0) };
                             let mut assets = assets;
                             assets.driver = nfs_assets::car::DriverSeat { driver, no_driver: false, factory_driver, passenger: 0 };
+                            assets.tiny = self.cheat_bits & CHEAT_TINY != 0; // slot 58, 0x43B0E5 (its aerial: PORT-DEVIATION D75)
                             let Ok(model) = CarModel::upload_with_env(
                                 renderer,
                                 &assets,

@@ -7,7 +7,10 @@
 //! `NFS_CRP_HASH_PRINT=1 cargo test -p nfs-formats --test crp_identity -- --nocapture` prints the
 //! table instead of checking it.
 use nfs_devdata::{need_data_set, DataSet};
-use nfs_formats::{crp::Crp, refpack};
+use nfs_formats::{
+    crp::{ArticleGeometry, Crp},
+    refpack,
+};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -36,6 +39,14 @@ fn crp_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The geometry as the table's parser printed it: it did not hand out the `$n` planes.
+fn geometry_text<E: std::fmt::Debug>(mut g: Result<ArticleGeometry, E>) -> String {
+    if let Ok(g) = &mut g {
+        g.primitives.iter_mut().for_each(|p| p.planes.clear());
+    }
+    format!("{g:?}").replace(", planes: []", "")
+}
+
 fn hash_file(data: &[u8]) -> String {
     let mut h = Fnv(0xcbf2_9ce4_8422_2325);
     let c = match Crp::parse(data) {
@@ -49,8 +60,8 @@ fn hash_file(data: &[u8]) -> String {
     let _ = write!(h, "|{:?}|{:?}", c.texture_file_name(data), c.embedded_texture_files(data).map(|v| v.iter().map(|b| b.len()).collect::<Vec<_>>()));
     if let Ok(arts) = c.articles(data) {
         for a in &arts {
-            let _ = write!(h, "|{:?}", c.article_geometry(data, a));
-            let _ = write!(h, "|{:?}", c.article_geometry_damage(data, a));
+            let _ = write!(h, "|{}", geometry_text(c.article_geometry(data, a)));
+            let _ = write!(h, "|{}", geometry_text(c.article_geometry_damage(data, a)));
         }
     }
     format!("{:016x}", h.0)

@@ -253,6 +253,9 @@ switches! {
     /// ENHANCEMENT E55 the chase cameras turned round the car with the pad's right stick: 0 off (the original's path), 1 on
     /// (registered after E54; the drawn camera only, nothing reaches the simulation)
     E55,
+    /// ENHANCEMENT E57 the race display (HUD) enlarged: 0 = 100 % (the original's size), then 125 % ... 300 % in steps of 25
+    /// (registered after E55; E56 was a switch that never shipped; the drawn size only, nothing reaches the simulation)
+    E57,
 }
 
 /// ENH-LITE: the «лёгкий» (light) preset — the levels a weak (integrated) GPU runs the enhanced game on.
@@ -525,7 +528,7 @@ pub fn classify_gpu(device_type: wgpu::DeviceType, backend: wgpu::Backend, name:
 /// The most switches an [`Enhancements`] holds.
 pub const MAX_SWITCHES: usize = 64;
 /// The most levels an [`Entry`] has (the menu's string ids reserve this many per row).
-pub const MAX_LEVELS: usize = 8;
+pub const MAX_LEVELS: usize = 9;
 
 /// One stored value of a switch: a level, or the old boolean form of the first file format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

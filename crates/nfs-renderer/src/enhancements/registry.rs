@@ -627,4 +627,19 @@ pub const REGISTRY: &[Entry] = &[
         default_level: 0,
         platforms: Platforms::All,
     },
+    // ENHANCEMENT E57 (HUD size; registered after E55; GitHub #38): the original draws every HUD element at its own pixels whatever the
+    // mode (0x41E480, 0x41FB40), so on a 1440p / 4K screen without system scaling it is tiny. On: a HUD pixel is that many times larger
+    // (`App::hud_px_scale`), the same anchors on a smaller logical screen, never below the 640x480 the original lays it out on. The race's
+    // loading picture goes with it. Drawing only.
+    Entry {
+        token: "E57",
+        name: ["race display size", "размер приборов в гонке"],
+        help: [
+            "enlarges the race display: the gauges, the map, the mirror, the lap times, the messages and the pause menu, and the race's loading picture. For 1440p and 4K screens, where the original's display is small. The render resolution does not change. The original's pictures and letters are small drawings, so they get larger but not more detailed; the enhancement «new font and alignment» keeps the letters sharp. On a small window the size stops where the display would no longer fit",
+            "увеличивает приборы гонки: спидометр и тахометр, карту, зеркало, время кругов, сообщения и меню паузы, а также картинку загрузки гонки. Для экранов 1440p и 4K, где приборы оригинала мелкие. Разрешение рендера не меняется. Картинки и буквы оригинала нарисованы маленькими, поэтому становятся крупнее, но не подробнее; буквы остаются чёткими с улучшением «новый шрифт и выравнивание». В небольшом окне увеличение останавливается там, где приборы перестали бы помещаться",
+        ],
+        levels: &[["100 % (original)", "100 % (оригинал)"], ["125 %", "125 %"], ["150 %", "150 %"], ["175 %", "175 %"], ["200 %", "200 %"], ["225 %", "225 %"], ["250 %", "250 %"], ["275 %", "275 %"], ["300 %", "300 %"]],
+        default_level: 0,
+        platforms: Platforms::All,
+    },
 ];

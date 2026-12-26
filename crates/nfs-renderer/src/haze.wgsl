@@ -156,6 +156,7 @@ fn phase(c: f32) -> f32 {
     let ts = scene_dist(depth_at(vec2<i32>(fp)), dir);
     let tmax = min(ts, u.air.z);
     var sum = vec3<f32>(0.0);
+    var glow = vec3<f32>(0.0);
     if tmax > 0.05 {
         // a static per-pixel offset hides the banding of the few steps (nothing crawls)
         let jit = ign(pos.xy);
@@ -208,10 +209,16 @@ fn phase(c: f32) -> f32 {
                 }
                 g = g * (sig_lamp * u.gain.y);
             }
-            sum += (e + g) * dt;
+            sum += e * dt;
+            glow += g * dt;
         }
     }
-    return vec4<f32>(sum, min(ts, SKY_DIST));
+    // ISS42-TUNNEL-GLOW: the lamps' glow along the ray bends toward `gain.z` (its luminance), never past it
+    let gl = dot(glow, vec3<f32>(0.2126, 0.7152, 0.0722));
+    if u.gain.z > 0.0 && gl > 1e-5 {
+        glow = glow * (u.gain.z * (1.0 - exp(-gl / u.gain.z)) / gl);
+    }
+    return vec4<f32>(sum + glow, min(ts, SKY_DIST));
 }
 
 // the composite: the four nearest march texels weighted bilinearly and by how well their distance matches this

@@ -232,6 +232,10 @@ switches! {
     nfs_teleport_turn = "NFS_TELEPORT_TURN",
     nfs_test_cheat_parts = "NFS_TEST_CHEAT_PARTS",
     nfs_test_own_parts = "NFS_TEST_OWN_PARTS",
+    // TEST GLUE: `r,g,b` paints the player's car of a command-line race (stills of the paint / coat in other colours, `app/race_start.rs`)
+    nfs_test_paint = "NFS_TEST_PAINT",
+    // TEST GLUE: one per cent for every zone or ten `z0,..,z9`: the drawn damage of the player's car (`app/car_draw.rs`), the simulation untouched
+    nfs_test_damage = "NFS_TEST_DAMAGE",
     nfs_test_own_setup = "NFS_TEST_OWN_SETUP",
     nfs_test_speedhack = "NFS_TEST_SPEEDHACK",
     nfs_test_idle = "NFS_TEST_IDLE",
@@ -272,6 +276,10 @@ pub fn init_with_defaults(fe_cursor: Option<&str>, fe_clock: Option<&str>) -> bo
     let mut c = Config::from_env();
     if let Some(v) = fe_cursor.filter(|_| !c.nfs_fe_cursor.is_set()) {
         c.nfs_fe_cursor = Switch(Some(v.into()));
+    }
+    // `live`: a scripted run whose pointer is not parked, so the pad's virtual one (`pad:` of `NFS_FE_KEYS`) hovers and clicks as in play
+    if c.nfs_fe_cursor.as_str() == Some("live") {
+        c.nfs_fe_cursor = Switch(None);
     }
     if let Some(v) = fe_clock.filter(|_| !c.nfs_fe_clock.is_set()) {
         c.nfs_fe_clock = Switch(Some(v.into()));
