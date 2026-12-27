@@ -174,8 +174,8 @@ impl App {
             && !self.playback_running()
             && !rear_view
             && self.cam.flip_side.is_none()
-            && (0x02..=0x07).contains(&view)
-            && (0x02..=0x07).contains(&self.camera_view());
+            && nfs_game::camera::view::is_chase(view)
+            && nfs_game::camera::view::is_chase(self.camera_view());
         if !applies {
             self.orbit = orbit::OrbitState::default();
             return;

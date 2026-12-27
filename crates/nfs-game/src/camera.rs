@@ -265,6 +265,52 @@ pub const VIEW_OFFSETS: [Vec3; 20] = [
     Vec3::ZERO,                   // 0x13 CopCam3
 ];
 
+/// The view ids the code tests by name (the full list: [`VIEW_NAMES`]).
+pub mod view {
+    /// `BumperCam`
+    pub const BUMPER: u16 = 0x00;
+    /// `BumperCam2`: the view whose offset the car's `.tpg` replaces
+    pub const DRIVER: u16 = 0x01;
+    /// `TailCam0`
+    pub const TAIL_0: u16 = 0x02;
+    /// `TailCam2`
+    pub const TAIL_2: u16 = 0x04;
+    /// `HeliCam0`
+    pub const HELI_0: u16 = 0x05;
+    /// `HeliCam2`
+    pub const HELI_2: u16 = 0x07;
+    /// `ShotgunCam2`
+    pub const SHOTGUN_2: u16 = 0x08;
+    /// `ShotgunCam3`
+    pub const SHOTGUN_3: u16 = 0x09;
+    /// `CircleCam`
+    pub const CIRCLE: u16 = 0x0A;
+    /// `SplineCam`
+    pub const SPLINE: u16 = 0x0B;
+    /// `TVCam`
+    pub const TV: u16 = 0x0C;
+    /// `BlimpCam`
+    pub const BLIMP: u16 = 0x0D;
+    /// `AnimCam`
+    pub const ANIM: u16 = 0x0E;
+    /// `ReverseCam1`
+    pub const REVERSE: u16 = 0x0F;
+    /// `CopCam3`
+    pub const COP_3: u16 = 0x13;
+    /// `DirectorsCam`
+    pub const DIRECTORS: u16 = 0x14;
+
+    /// The views that follow behind the car: TailCam0…2 and HeliCam0…2.
+    pub fn is_chase(v: u16) -> bool {
+        (TAIL_0..=HELI_2).contains(&v)
+    }
+
+    /// The trackside cameras, `TVCam` and `DirectorsCam`.
+    pub fn is_trackside(v: u16) -> bool {
+        matches!(v, TV | DIRECTORS)
+    }
+}
+
 /// The name the game knows each view by (`0x5D6470`, pairs of `{name, id}`; `DirectorsCam` is 0x14
 /// and `LastCam` 0x15 terminates the list). CONFIRMED.
 pub const VIEW_NAMES: [(&str, u16); 21] = [
@@ -304,11 +350,8 @@ pub fn view_by_name(name: &str) -> Option<u16> {
 pub fn cycle_from_registry(r: &nfs_formats::fetxt::Registry, car: usize) -> Vec<u16> {
     let key = format!("car[{car}].camera");
     let v: Vec<u16> = r.list_i32(&key).into_iter().filter_map(|id| u16::try_from(id).ok()).filter(|id| VIEW_NAMES.iter().any(|(_, v)| v == id)).collect();
-    if v.is_empty() { vec![0x01, 0x00, 0x02, 0x07] } else { v }
+    if v.is_empty() { vec![view::DRIVER, view::BUMPER, view::TAIL_0, view::HELI_2] } else { v }
 }
-
-/// The view whose offset the car's `.tpg` replaces.
-pub const VIEW_DRIVER: usize = 1;
 
 /// Whether the camera's own car runs its particle effects' drive in this view — **it does not**
 /// in the bumper and driver views (0x4383FD: when `carInfo+0x520` is the car the camera follows and
@@ -665,7 +708,7 @@ mod tests {
         // the bumper view sits 0.9 m ahead of the car origin at bumper height, the chase views
         // behind and above it, the furthest 6 m back
         assert_eq!(VIEW_OFFSETS[0], Vec3::new(0.0, 0.4, 0.9));
-        assert_eq!(VIEW_OFFSETS[VIEW_DRIVER], VIEW_OFFSETS[0]);
+        assert_eq!(VIEW_OFFSETS[view::DRIVER as usize], VIEW_OFFSETS[0]);
         assert!(VIEW_OFFSETS[2..8].iter().all(|v| v.z < 0.0 && v.y > 1.0), "the chase and heli views sit behind and above");
         assert_eq!(VIEW_OFFSETS[7], Vec3::new(0.0, 4.9, -6.7), "HeliCam2 is the high one");
         assert_eq!(VIEW_OFFSETS[13], Vec3::new(0.0, 15.0, -2.0), "the blimp");

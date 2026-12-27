@@ -32,6 +32,10 @@ impl App {
         if self.hud.is_none() || self.race.is_none() {
             return;
         }
+        // PLATFORM GLUE (GitHub #39): the touch pad places the gauges itself; a thumb beside a button moves and stores nothing
+        if Hud::touch_top() {
+            return;
+        }
         if let Some((x, y)) = self.fe.cursor {
             self.hud_state.tray_event = Some((if down { drag::EVENT_PRESS } else { drag::EVENT_RELEASE }, x, y));
         }

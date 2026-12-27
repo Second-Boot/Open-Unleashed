@@ -38,7 +38,7 @@ pub const GROUPS: &[([&str; 2], &[EnhancementSwitch])] = &[
     (["surfaces", "Поверхности"], &[E8, E49, E17, E26, E40, E41, E42, E52]),
     (["atmosphere and effects", "Атмосфера и эффекты"], &[E10, E11, E13, E19, E36, E44, E21, E18, E12]),
     (["camera", "Камера"], &[E27, E28, E29, E48, E55, E31]),
-    (["controller", "Геймпад"], &[E54]),
+    (["controls", "Управление"], &[E54]),
 ];
 
 /// The registry entries the upscaler choice (E38) carries as settings rows, not rows of their own.
@@ -56,10 +56,20 @@ pub enum VRow {
     /// ENH-VIEW «графика»: enhanced / as the original — the `0` key's view as a row (the first line of the panel); it shows and
     /// flips what the screen draws and leaves the stored levels alone
     View,
+    /// PLATFORM GLUE (GitHub #39): how a touch screen steers ([`touch_steer`]); a row of phones and tablets only ([`set_touch_row`]),
+    /// kept apart from the levels, so no preset and no view changes it
+    TouchSteer,
+}
+
+static TOUCH_ROW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The device has a touch pad: the panel lists [`VRow::TouchSteer`].
+pub fn set_touch_row(on: bool) {
+    TOUCH_ROW.store(on, Ordering::Relaxed);
 }
 
 impl VRow {
-    pub const ALL: [VRow; 4] = [VRow::MfxMode, VRow::MfxScale, VRow::FsrScale, VRow::View];
+    pub const ALL: [VRow; 5] = [VRow::MfxMode, VRow::MfxScale, VRow::FsrScale, VRow::View, VRow::TouchSteer];
 
     /// The accessor the row's combo binds (after [`ACCESSOR_PREFIX`]).
     pub fn accessor(self) -> &'static str {
@@ -68,6 +78,7 @@ impl VRow {
             VRow::MfxScale => "Enh.MFXSCALE",
             VRow::FsrScale => "Enh.FSRSCALE",
             VRow::View => "Enh.VIEW",
+            VRow::TouchSteer => "Enh.TOUCHSTEER",
         }
     }
 
@@ -93,15 +104,16 @@ impl VRow {
 
 /// The captions of the virtual rows' levels `[English, Russian]`; MfxScale's first entry (1:1) is temporal only, so the simple mode
 /// shows the slice from the second.
-pub const VROW_LEVELS: [(VRow, &[[&str; 2]]); 4] = [
+pub const VROW_LEVELS: [(VRow, &[[&str; 2]]); 5] = [
     (VRow::MfxMode, &[["temporal", "временной"], ["simple", "простой"]]),
     (VRow::MfxScale, &[["1:1 (anti-aliasing only)", "1:1 (только сглаживание)"], ["67 % (quality)", "67 % (качество)"], ["59 % (balanced)", "59 % (баланс)"], ["50 % (performance)", "50 % (производительность)"]]),
     (VRow::FsrScale, &[["1:1 (anti-aliasing only)", "1:1 (только сглаживание)"], ["1.5x (quality)", "1.5x (качество)"], ["1.7x (balanced)", "1.7x (баланс)"], ["2x (performance)", "2x (производительность)"]]),
     (VRow::View, &[["enhanced", "улучшенная"], ["as in the original", "как в оригинале"]]),
+    (VRow::TouchSteer, &[["floating stick", "плавающий стик"], ["fixed stick", "фиксированный стик"], ["buttons", "кнопки"], ["tilt", "наклон"]]),
 ];
 
 /// The captions and helps of the virtual rows `[English, Russian]`.
-pub const VROW_TEXTS: [(VRow, [&str; 2], [&str; 2]); 4] = [
+pub const VROW_TEXTS: [(VRow, [&str; 2], [&str; 2]); 5] = [
     (
         VRow::MfxMode,
         ["mode", "режим"],
@@ -134,6 +146,14 @@ pub const VROW_TEXTS: [(VRow, [&str; 2], [&str; 2]); 4] = [
             "улучшенная: действуют строки ниже; как в оригинале: картинка оригинала, строки ниже сохраняются, чтобы к ним вернуться. То же, что клавиша 0; выбор запоминается до следующего запуска",
         ],
     ),
+    (
+        VRow::TouchSteer,
+        ["steering on the touch screen", "руление на экране"],
+        [
+            "floating stick: it appears where the thumb touches the left half of the screen; fixed stick: always in the lower left corner; buttons: left and right; tilt: the device is the steering wheel, the brake and the handbrake move under the left thumb. The rows of the graphics and their buttons do not change it",
+            "плавающий стик: появляется там, где палец коснулся левой половины экрана; фиксированный стик: всегда в левом нижнем углу; кнопки: влево и вправо; наклон: устройство само служит рулём, тормоз и ручник переходят под левую руку. Настройки графики и их кнопки этот выбор не меняют",
+        ],
+    ),
 ];
 
 /// One line of the panel.
@@ -156,6 +176,9 @@ pub fn group_items(state: &Enhancements) -> Vec<Vec<Item>> {
         .enumerate()
         .map(|(g, (_, switches))| {
             let mut v = vec![Item::Header(g)];
+            if g == GROUPS.len() - 1 && TOUCH_ROW.load(Ordering::Relaxed) {
+                v.push(Item::Virtual(VRow::TouchSteer));
+            }
             for sw in *switches {
                 let i = sw.0 as usize;
                 if !ENHANCEMENT_REGISTRY[i].available() {

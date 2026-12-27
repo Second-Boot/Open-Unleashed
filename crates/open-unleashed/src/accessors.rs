@@ -36,7 +36,7 @@ impl App {
         // The port used to treat it as a synonym of `OwnedCars.Car` throughout, which is right only
         // in a career. `Game.GameType` here is what the port can tell: a pending career event is the
         // Evolution race, a factory-driver mission is 9, and everything else is the single-race 0.
-        let base = if base == "CARSETTINGS.CAR" { self.car_settings_delegate() } else { base };
+        let base = self.forwarded(base);
         // one function per accessor family, by the part of the name before the dot. The arms keep
         // their first-match order inside each family, and a name no family arm takes falls
         // through to `other_accessor` — the settings tables, the car-setup and repair rows and the

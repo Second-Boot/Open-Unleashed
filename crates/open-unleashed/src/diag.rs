@@ -112,7 +112,8 @@ fn gpu_lost_headline() -> String {
     format!("{} lost the graphics card.", crate::brand::TITLE)
 }
 
-/// PORT-DEVIATION D76: the run ended because the GPU device was lost (the same box as a panic).
+/// PORT-DEVIATION D76: the run ended because the GPU device was lost (the same box as a panic). iOS leaves through its own run loop.
+#[cfg(not(target_os = "ios"))]
 pub fn gpu_lost() {
     let log = LOG.get().cloned().flatten();
     report(&gpu_lost_headline(), GPU_LOST, log.as_ref());

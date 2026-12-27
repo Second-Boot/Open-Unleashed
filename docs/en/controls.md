@@ -71,19 +71,30 @@ In a race:
 
 | Where | What it does |
 |---|---|
-| left half of the screen | steering: put the thumb down anywhere (below the top buttons) and slide it left or right |
+| left half of the screen | steering, in one of four ways (below) |
 | GAS, BRAKE | the pedals, at the bottom right; the thumb can slide from one to the other. BRAKE is also reverse |
 | HAND | handbrake |
 | UP, DOWN | gears; shown only with a manual gearbox |
 | PAUSE | the pause menu, at the top left |
+| PANEL | the enhancements' panel with the frame rate, next to PAUSE; UP / DOWN choose a row, - / + change it, CLOSE puts it away |
+| STEER | the small button beside PANEL: the next way of steering. It acts when the finger is lifted on it |
 | VIEW | next camera, at the top right |
 | RESET | put the car back on the track |
+
+The ways of steering, chosen with STEER or in **Options → Graphics → Enhancements**, on the last page (the row is there on phones and tablets only); the choice is remembered:
+
+| Steering | How |
+|---|---|
+| floating stick (the default) | put the thumb down anywhere on the left half and slide it left or right |
+| fixed stick | the stick is always in the lower left corner |
+| buttons | LEFT and RIGHT; the thumb can slide from one to the other |
+| tilt | the device is the steering wheel; BRAKE and HAND move under the left thumb |
 
 There are no buttons for the headlights, the turn signals, the horn and looking back: use a gamepad for those. On Android the system's back
 (the button or the gesture) is also the pause in a race and the way back in the menus. Leaving the app pauses the race, except a network race.
 
 In photo mode (from the pause menu) the left half of the screen moves the camera and the right half turns it; PHOTO takes a picture,
-UP / DOWN raise and lower the camera, ZOOM + / - zoom, HUD switches the race display and EXIT leaves.
+UP / DOWN raise and lower the camera, ZOOM IN / ZOOM OUT zoom, HUD switches the race display and EXIT leaves.
 
 A gamepad connected by Bluetooth or USB takes over: the on-screen buttons disappear and come back when it is disconnected. Its layout is the one
 above. On a TV box the remote works the menus, and a race needs a gamepad.

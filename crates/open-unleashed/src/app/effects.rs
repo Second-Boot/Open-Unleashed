@@ -594,7 +594,7 @@ impl App {
         );
         replaying.then(|| {
             let half = match self.track_cameras.as_ref() {
-                Some(t) if matches!(self.camera_view(), 0x0C | 0x14) => t.tv.half_angle,
+                Some(t) if nfs_game::camera::view::is_trackside(self.camera_view()) => t.tv.half_angle,
                 _ => nfs_game::camera::mode_half_angle(),
             };
             half < nfs_game::camera::mode_half_angle()

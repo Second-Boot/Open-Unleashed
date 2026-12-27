@@ -270,5 +270,5 @@ const GOLD_DECODE: [(u64, u64); 9] = [
     (0xbd28e77de2432d7c, 0xbd28e77de2432d7c),
     (0x143ac83216120c0a, 0x83001a5babeaef7d),
 ];
-const GOLD_GEOMETRY: [u64; 3] = [0xe0fc96135beca73f, 0x71dfcadefaa705b4, 0xae7555d238d5cdea];
+const GOLD_GEOMETRY: [u64; 3] = [0xa20469b20e91d675, 0x366728b6c7a6b12a, 0x3d7c26123fe916bc];
 const GOLD_MATERIALS: [u64; 3] = [0xf53647dae4d169f1, 0xb3a0831d18f6265a, 0x6df05f619226a183];

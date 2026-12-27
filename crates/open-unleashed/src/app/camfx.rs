@@ -167,7 +167,7 @@ impl App {
             None => 0.0,
         };
         // ---- E29: the render camera's shake (first: the blur reprojects the camera that is drawn)
-        if shake_level > 0 && matches!(view, 0x00..=0x07 | 0x0D) {
+        if shake_level > 0 && (view <= nfs_game::camera::view::HELI_2 || view == nfs_game::camera::view::BLIMP) {
             if dt > 0.0 {
                 self.camfx.delta = self.camfx_shake(t, dt, view, shake_level);
             }

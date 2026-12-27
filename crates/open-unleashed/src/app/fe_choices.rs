@@ -220,8 +220,7 @@ impl App {
             Some((b, m)) => (b.trim(), m.trim_end_matches(')').trim()),
             None => (name, ""),
         };
-        // `CARSETTINGS.CAR` forwards by `Game.GameType` (0x4B88F0, every slot of vtable 0x5B4CE0 a thunk): [`Self::car_settings_delegate`]
-        let base = if base == "CARSETTINGS.CAR" { self.car_settings_delegate() } else { base };
+        let base = self.forwarded(base);
         let m = self.fe.menu.as_ref()?;
         let num = |lo: i64, hi: i64, cur: i64| {
             let rows = (lo..=hi).map(|v| ListRow::Text(v.to_string())).collect();

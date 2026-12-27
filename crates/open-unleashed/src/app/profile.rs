@@ -505,6 +505,12 @@ impl App {
             _ => "zMergedList.Car",
         }
     }
+
+    /// `base`, with the forwarder `CARSETTINGS.CAR` replaced by the accessor it stands for now (every slot of its vtable 0x5B4CE0
+    /// is a thunk to 0x4B88F0's delegate, [`Self::car_settings_delegate`]).
+    pub(crate) fn forwarded<'a>(&self, base: &'a str) -> &'a str {
+        if base == "CARSETTINGS.CAR" { self.car_settings_delegate() } else { base }
+    }
 }
 
 /// `Camera.1 … Camera.4` and `Camera.Current` as the accessor block carries them

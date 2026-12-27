@@ -116,6 +116,12 @@ impl App {
         true
     }
 
+    /// The player screens' enables from the tick 0x510210, through the by-name 0x50D880:
+    /// `ID_CREATEPLAYEROKBUTTON` while the name box holds something (0x51034D) and
+    /// `ID_REMOVEBUTTON` while the list is not empty (0x51036E: the accessor's slot 0x6C,
+    /// 0x4B8B50, is `begin == end`). `ID_CONTINUEBUTTON`'s is gated on a local the slot-0x6C call
+    /// never writes — it returns with a plain `ret` over the argument pushed for it — so what it
+    /// sees is left to a running original (AUDIT.md §E) and the button is left as it stands.
     pub(crate) fn bind_player_buttons(&mut self) {
         let Some(l) = self.fe.layout_preview.as_mut() else { return };
         let named = l.widgets_named(&["ID_CREATEPLAYEROKBUTTON", "ID_REMOVEBUTTON"]);

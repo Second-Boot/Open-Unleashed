@@ -99,6 +99,18 @@ pub const POSITION_FIELDS: [PosField; 13] = [
     PosField::Cfg1(0x1B0),
 ];
 
+/// The elements' places in the [`POSITION_FIELDS`] order that the code names.
+pub mod tray {
+    pub const GEAR: usize = 0;
+    pub const SPEED: usize = 1;
+    pub const TACH_DIGITAL: usize = 3;
+    pub const TACH: usize = 4;
+    pub const SPEEDOMETER: usize = 5;
+    pub const POSITION: usize = 6;
+    pub const TRACK_MAP: usize = 7;
+    pub const LEADER: usize = 8;
+}
+
 /// **0x41FED0's gates** (the store 0x41EA50 runs first, read 2026-12-05): element `k`
 /// ([`POSITION_FIELDS`] order) has its pixel position written back into the record only when the
 /// record's own options show it — GEAR == 1 (`+0x64`, 0x41FEF6 and again 0x4202E4), SPEEDOMETER == 1

@@ -3,6 +3,8 @@
 
 use crate::*;
 
+use nfs_game::camera::view as view_id;
+
 /// The police beacon's projector 0x4526C0: the nearest lit cop within this octagonal distance (m) of the camera (`0x43340000`,
 /// 0x4527AF), its frame turned by this many turns a 128 Hz `TIMER` tick (`[0x5B3714]`).
 const BEACON_REACH: f32 = 180.0;
@@ -64,7 +66,7 @@ impl App {
         // eye's own offset.
         // (`cmp [0x5E99F4], 2 ; jge`, 0x463C75: a stream run out is a replay too)
         let replaying = self.playback_running();
-        if self.vehicle.is_some() && self.hud_dialog_up() && !replaying && !matches!(view, 0x00 | 0x01 | 0x0E) {
+        if self.vehicle.is_some() && self.hud_dialog_up() && !replaying && !matches!(view, view_id::BUMPER | view_id::DRIVER | view_id::ANIM) {
             let base = *self.cam.orbit.base.get_or_insert(self.cam.chase_offset.map_or(self.camera.position - car_pos, |(o, _)| o));
             self.cam.orbit.yaw = self.cam.orbit.yaw.wrapping_add(self.cam.orbit.step);
             let turn = Quat::from_rotation_y(self.cam.orbit.yaw as f32 / 1024.0 * std::f32::consts::TAU);
@@ -89,7 +91,7 @@ impl App {
         // on its height over the car
         // `[0x5CF584]` = `strcmp(track, "castle")` (0x4642CC): the wall push's and the ground clamp's Castle rule below
         let castle = self.track.name.eq_ignore_ascii_case(nfs_game::track_id::TrackId::Castle.name());
-        if matches!(view, 0x02..=0x0A | 0x10 | 0x11)
+        if matches!(view, view_id::TAIL_0..=view_id::CIRCLE | 0x10 | 0x11)
             && let (Some(w), Some(v)) = (self.world.as_ref(), self.vehicle.as_ref())
         {
             let mut eye = self.camera.position;
@@ -140,7 +142,7 @@ impl App {
             self.camera.position = eye;
         }
         if view > 1
-            && view != 0x0C
+            && view != view_id::TV
             && let (Some(w), Some(v)) = (self.world.as_ref(), self.vehicle.as_ref())
         {
             let any_height = castle;

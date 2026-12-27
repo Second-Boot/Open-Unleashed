@@ -24,22 +24,15 @@ use nfs_renderer::{ENHANCEMENT_REGISTRY as REGISTRY, EnhancementSwitch};
 use std::collections::VecDeque;
 use nfs_window::keyboard::KeyCode;
 
+mod draw;
+use draw::Style;
+
 /// How long the enhancements key's message stays up.
 const TOAST: Duration = Duration::from_secs(2);
 /// Frames kept for the statistics (about ten seconds at 60 fps).
 const RING: usize = 720;
 /// How often the numbers on the panel are renewed.
 const REFRESH: Duration = Duration::from_millis(250);
-
-/// The graph's height in lines of text.
-const GRAPH_LINES: f32 = 4.0;
-/// The time at the graph's top: a slower frame's bar stops there (its time is in the numbers above). The marks at 60 and 30 fps divide
-/// the height in three equal parts.
-const GRAPH_MAX_MS: f32 = 50.0;
-const GRAPH_60_MS: f32 = 1000.0 / 60.0;
-const GRAPH_30_MS: f32 = 1000.0 / 30.0;
-/// The bars a graph about 240 pixels wide or wider shows at least (a narrower one: one a pixel).
-const GRAPH_BARS: f32 = 240.0;
 
 /// One line of the rows' list.
 #[derive(Debug, Clone, PartialEq)]
@@ -94,9 +87,12 @@ struct Hitch {
 
 #[derive(Default)]
 pub(crate) struct RacePanel {
-    open: bool,
+    pub(crate) open: bool,
     sel: usize,
-    scroll: usize,
+    /// the first row of the list as last drawn
+    scroll: std::cell::Cell<usize>,
+    /// the box's right edge as last drawn (pixels): the touch screen's buttons stand against it
+    pub(super) right: std::cell::Cell<f32>,
     pub(super) font: Option<BitmapFont>,
     font_tried: bool,
     pub(super) white: Option<TextureId>,
@@ -107,7 +103,7 @@ pub(crate) struct RacePanel {
     tps: Option<f32>,
     shown: Numbers,
     shown_at: Option<Instant>,
-    toast: Option<(String, Instant)>,
+    pub(super) toast: Option<(String, Instant)>,
     script: Option<Vec<(u64, Op)>>,
     script_at: usize,
     hitch: Option<Hitch>,
@@ -144,19 +140,6 @@ fn route(code: KeyCode, pressed: bool, repeat: bool, usable: bool, open: bool) -
     }
 }
 
-/// A frame's bar in the graph: its share of the graph's height and its colour. A frame as long as a mark, give or take a millisecond of
-/// pacing jitter, still counts as meeting it.
-fn graph_bar(ms: f32) -> (f32, [f32; 4]) {
-    let colour = if ms <= GRAPH_60_MS + 1.0 {
-        GREEN
-    } else if ms <= GRAPH_30_MS + 1.0 {
-        ORANGE
-    } else {
-        RED
-    };
-    ((ms / GRAPH_MAX_MS).clamp(0.0, 1.0), colour)
-}
-
 /// The pixel-space drawing of the panel: whole pixels of the render target, one font.
 pub(super) struct Pen<'a> {
     pub(super) font: &'a BitmapFont,
@@ -166,7 +149,7 @@ pub(super) struct Pen<'a> {
 }
 
 impl Pen<'_> {
-    fn quad(&self, out: &mut Vec<Sprite>, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
+    pub(super) fn quad(&self, out: &mut Vec<Sprite>, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
         out.push(Sprite {
             texture: self.white,
             pos: [x / self.w, y / self.h],
@@ -225,29 +208,6 @@ const ORANGE: [f32; 4] = [0.98, 0.70, 0.0, 1.0];
 const GREEN: [f32; 4] = [0.55, 0.9, 0.55, 1.0];
 const RED: [f32; 4] = [0.95, 0.25, 0.2, 1.0];
 
-fn ms(v: Option<f32>) -> String {
-    v.map_or("-".to_string(), |v| format!("{v:.1}"))
-}
-
-/// A refresh rate: whole hertz, or two decimals when it is not whole (59.94).
-fn hz(v: Option<f32>, unit: &str) -> String {
-    match v {
-        None => "-".to_string(),
-        Some(v) if (v - v.round()).abs() >= 0.05 => format!("{v:.2} {unit}"),
-        Some(v) => format!("{v:.0} {unit}"),
-    }
-}
-
-fn count(n: u64) -> String {
-    if n >= 1_000_000 {
-        format!("{:.2}M", n as f64 / 1.0e6)
-    } else if n >= 10_000 {
-        format!("{:.1}k", n as f64 / 1.0e3)
-    } else {
-        n.to_string()
-    }
-}
-
 impl App {
     fn ru(&self) -> bool {
         nfs_game::photo::is_russian(&self.fe.strings)
@@ -273,7 +233,7 @@ impl App {
         self.panel.hitch = None;
     }
 
-    fn panel_set_open(&mut self, open: bool) {
+    pub(crate) fn panel_set_open(&mut self, open: bool) {
         if self.panel.open == open {
             return;
         }
@@ -307,12 +267,12 @@ impl App {
         true
     }
 
-    fn panel_move(&mut self, d: i32) {
+    pub(crate) fn panel_move(&mut self, d: i32) {
         let n = REGISTRY.len() as i32;
         self.panel.sel = (self.panel.sel as i32 + d).rem_euclid(n.max(1)) as usize;
     }
 
-    fn panel_step(&mut self, d: i32) {
+    pub(crate) fn panel_step(&mut self, d: i32) {
         let Some(e) = REGISTRY.get(self.panel.sel) else { return };
         self.panel_hitch_log();
         let t0 = Instant::now();
@@ -479,8 +439,7 @@ impl App {
         let (Some(font), Some(white)) = (self.panel.font.as_ref(), self.panel.white) else { return };
         let pen = Pen { font, white, w: w as f32, h: h as f32 };
         let mut out = Vec::new();
-        // text height: 11 px at 480 lines, 17 at 800, 25 at 1200, at most 40
-        let size = (h as f32 / 48.0).round().clamp(11.0, 40.0);
+        let size = Style::current().text_size(h as f32);
         if let Some((t, _)) = &self.panel.toast {
             let ts = (size * 1.35).round();
             let tw = pen.width(t, ts);
@@ -493,144 +452,6 @@ impl App {
             self.panel_draw(&pen, &mut out, size);
         }
         self.scene.sprites.extend(out);
-    }
-
-    /// The panel itself.
-    fn panel_draw(&self, pen: &Pen, out: &mut Vec<Sprite>, size0: f32) {
-        let n = &self.panel.shown;
-        let (sw, sh) = (pen.w, pen.h);
-        let rows = self.panel_rows();
-        let s = |en: &str, ru: &str| self.panel_str(en, ru);
-        // the statistics
-        let mut stats: Vec<(String, [f32; 4])> = Vec::new();
-        let whole = |v: Option<f32>| v.map_or("-".to_string(), |v| format!("{v:.0}"));
-        // the frames drawn and the frames the screen showed (`-` where the backend cannot tell), the present mode, the monitor's rate
-        stats.push((format!("FPS {} {} / {} {}   {}   {}", whole(n.fps), s("drawn", "нарисовано"), whole(n.shown_fps), s("shown", "показано"), n.present_mode.unwrap_or("-"), hz(n.refresh_hz, &s("Hz", "Гц"))), WHITE));
-        stats.push((format!("{} {} / {} ms   {} {}   {} {}", s("frame", "кадр"), ms(n.avg_ms), ms(n.worst_ms), s("1% low", "1% худшие"), whole(n.low1), s("tick/s", "тик/с"), n.tps.map_or("-".into(), |v| format!("{v:.1}"))), WHITE));
-        let gpu = n.gpu_total.map_or("-".to_string(), |v| format!("{v:.2}"));
-        stats.push((format!("GPU {gpu} ms   {} {}   {} {}", s("draws", "вызовов"), if nfs_renderer::timestamps_supported() || n.draws > 0 { n.draws.to_string() } else { "-".into() }, s("tris", "треуг."), if n.tris > 0 { count(n.tris) } else { "-".into() }), WHITE));
-        for (label, v) in &n.gpu_top {
-            stats.push((format!("  {label}  {v:.2} ms"), GREY));
-        }
-        let (rw, rh) = (pen.w as u32, pen.h as u32);
-        // an upscaler sets the internal size itself and the render scale row is not in effect: not this panel's number
-        let inner = if self.enh.temporal_upscaler() {
-            "-".to_string()
-        } else {
-            let scale = nfs_renderer::render_scale(self.enh.level(nfs_renderer::E3));
-            format!("{}x{}", (rw as f32 * scale).round() as u32, (rh as f32 * scale).round() as u32)
-        };
-        let (ww, wh) = (rw, rh);
-        stats.push((format!("3D {inner}   {} {ww}x{wh}", s("window", "окно")), GREY));
-        stats.push((nfs_renderer::ADAPTER_LABEL.get().cloned().unwrap_or_else(|| "-".into()), GREY));
-        let speed = self.vehicle.as_ref().map(|v| (v.speed() * 3.6).round() as i32);
-        let lap = self.race.as_ref().map(|r| format!("{}/{}", r.laps + 1, self.num_laps.max(1)));
-        stats.push((format!("{} {}   {} {}   {} {}", s("tick", "тик"), self.tick, speed.map_or("-".into(), |v| v.to_string()), s("km/h", "км/ч"), s("lap", "круг"), lap.unwrap_or_else(|| "-".into())), WHITE));
-        stats.push((format!("{} {}   {} {}", s("track", "трасса"), self.track.name, s("car", "машина"), self.player_car_id.map_or("-".into(), |c| c.to_string())), WHITE));
-        let keys = s("` close  [ ] row  , . change", "` закрыть  [ ] строка  , . изменить");
-        let view = self.enh_stash.is_some().then(|| s("0 view: the original's look", "0: вид оригинала"));
-
-        // the box: at most a third of the window wide, the text shrinks to fit
-        let pad = (size0 * 0.5).round();
-        let max_w = (sw * 0.34 - 2.0 * pad).max(100.0);
-        let widest = |size: f32| -> f32 {
-            let mut m = stats.iter().map(|(t, _)| pen.width(t, size)).fold(0.0f32, f32::max);
-            m = m.max(pen.width(&keys, size));
-            for r in &rows {
-                m = m.max(pen.width(&format!("{}  < {} >", r.name, r.level), size));
-            }
-            m
-        };
-        let mut size = size0;
-        let want = widest(size);
-        if want > max_w {
-            size = (size * max_w / want).floor().max(8.0);
-        }
-        let content_w = widest(size).min(max_w);
-        let line = (size * 1.25).round();
-        let box_w = (content_w + 2.0 * pad).round();
-        // the height: the statistics, a gap, the rows that fit, the key line
-        let top = (size * 0.5).round();
-        let avail = (sh * 0.92 - top - 2.0 * pad).max(line * 6.0);
-        let graph_h = (line * GRAPH_LINES).round();
-        let fixed = line * (stats.len() as f32 + 2.5 + view.is_some() as u32 as f32) + graph_h;
-        let fit = (((avail - fixed) / line).floor() as usize).clamp(3, rows.len().max(3));
-        let visible = fit.min(rows.len());
-        // the first visible row keeps the selected one in view
-        let sel = self.panel.sel.min(rows.len().saturating_sub(1));
-        let mut first = self.panel.scroll.min(rows.len().saturating_sub(visible));
-        if sel < first {
-            first = sel;
-        } else if sel >= first + visible {
-            first = sel + 1 - visible;
-        }
-        let more_above = first > 0;
-        let more_below = first + visible < rows.len();
-        let box_h = (fixed + line * visible as f32 + 2.0 * pad).round();
-        let (x0, y0) = (top, top);
-        pen.quad(out, x0, y0, box_w, box_h, [0.0, 0.0, 0.0, 0.62]);
-        let (tx, mut ty) = (x0 + pad, y0 + pad);
-        for (i, (t, c)) in stats.iter().enumerate() {
-            let t = pen.fit(t, size, content_w);
-            pen.text(out, &t, tx, ty, size, *c);
-            ty += line;
-            // under the two lines of frame numbers
-            if i == 1 {
-                self.panel_graph(pen, out, tx, ty + (line * 0.25).round(), content_w, graph_h, (size * 0.8).round());
-                ty += (line * 0.5).round() + graph_h;
-            }
-        }
-        ty += line * 0.5;
-        if let Some(v) = &view {
-            pen.text(out, v, tx, ty - line * 0.5, size, GREEN);
-            ty += line;
-        }
-        for (i, r) in rows.iter().enumerate().skip(first).take(visible) {
-            let selected = i == sel;
-            if selected {
-                pen.quad(out, x0 + 2.0, ty - 1.0, box_w - 4.0, line, [0.98, 0.55, 0.0, 0.35]);
-            }
-            let colour = if selected { ORANGE } else if r.idle.is_some() { GREY } else { WHITE };
-            let lvl = if selected && r.idle.is_none() { format!("< {} >", r.level) } else { r.level.clone() };
-            let mut note = String::new();
-            if r.idle.is_some() {
-                note.push('*');
-            }
-            let lw = pen.width(&lvl, size);
-            let name = pen.fit(&format!("{}{}", r.name, note), size, (content_w - lw - size).max(size));
-            pen.text(out, &name, tx, ty, size, colour);
-            pen.text(out, &lvl, tx + content_w - lw, ty, size, colour);
-            ty += line;
-        }
-        // the key line; scroll marks and the selected row's note share it
-        let tail = rows.get(sel).and_then(|r| r.idle.clone()).map(|t| format!("* {t}")).unwrap_or(keys);
-        let tail = pen.fit(&tail, size, content_w - size * 1.5);
-        pen.text(out, &tail, tx, ty + line * 0.25, size, GREY);
-        if more_above || more_below {
-            let m = format!("{}{}", if more_above { "^" } else { "" }, if more_below { "v" } else { "" });
-            let mw = pen.width(&m, size);
-            pen.text(out, &m, tx + content_w - mw, ty + line * 0.25, size, GREY);
-        }
-        let _ = more_above;
-    }
-
-    /// The graph of the last frames' times, renewed every frame: one bar a frame, the newest on the right, with marks at 60 and 30 fps.
-    fn panel_graph(&self, pen: &Pen, out: &mut Vec<Sprite>, x: f32, y: f32, w: f32, h: f32, size: f32) {
-        let w = w.floor().max(1.0);
-        let bar_w = (w / GRAPH_BARS).floor().max(1.0);
-        let bars = (w / bar_w) as usize;
-        pen.quad(out, x, y, w, h, [0.0, 0.0, 0.0, 0.45]);
-        let bottom = y + h;
-        for (k, (_, dt)) in self.panel.marks.iter().rev().take(bars).enumerate() {
-            let (share, colour) = graph_bar(dt * 1000.0);
-            let bar_h = (share * h).round().max(1.0);
-            pen.quad(out, x + w - (k + 1) as f32 * bar_w, bottom - bar_h, bar_w, bar_h, colour);
-        }
-        for (mark, label) in [(GRAPH_60_MS, "16.7"), (GRAPH_30_MS, "33.3"), (GRAPH_MAX_MS, "50 ms")] {
-            let my = (bottom - mark / GRAPH_MAX_MS * h).round();
-            pen.quad(out, x, my, w, 1.0, [1.0, 1.0, 1.0, 0.4]);
-            pen.text(out, label, x + 2.0, my + 1.0, size, WHITE);
-        }
     }
 
     // ---- TEST GLUE ----
@@ -695,15 +516,6 @@ impl App {
 mod tests {
     use super::*;
 
-    /// The monitor's rate: whole hertz, two decimals for a fractional one, `-` when SDL does not say.
-    #[test]
-    fn refresh_rates_are_written_as_hertz() {
-        assert_eq!(hz(Some(60.0), "Hz"), "60 Hz");
-        assert_eq!(hz(Some(120.001), "Hz"), "120 Hz");
-        assert_eq!(hz(Some(59.94), "Hz"), "59.94 Hz");
-        assert_eq!(hz(None, "Hz"), "-");
-    }
-
     /// The panel's rows are the registry's, each with a caption and a level caption in both languages.
     #[test]
     fn every_registry_row_has_text() {
@@ -741,27 +553,5 @@ mod tests {
             // and not usable (the front end, a typed name): nothing is taken
             assert_eq!(route(k, true, false, false, true), Route::Pass);
         }
-    }
-
-    /// A frame's bar: the height grows with the time and stops at the top; the colour says which mark the frame met, with a millisecond's
-    /// grace for pacing jitter.
-    #[test]
-    fn a_bar_tells_the_frame_time() {
-        assert_eq!(graph_bar(0.0), (0.0, GREEN));
-        assert_eq!(graph_bar(25.0).0, 0.5);
-        assert_eq!(graph_bar(500.0), (1.0, RED));
-        assert_eq!(graph_bar(GRAPH_60_MS + 0.5).1, GREEN);
-        assert_eq!(graph_bar(GRAPH_60_MS + 1.5).1, ORANGE);
-        assert_eq!(graph_bar(GRAPH_30_MS + 0.5).1, ORANGE);
-        assert_eq!(graph_bar(GRAPH_30_MS + 1.5).1, RED);
-    }
-
-    #[test]
-    fn counts_read_short() {
-        assert_eq!(count(999), "999");
-        assert_eq!(count(12_345), "12.3k");
-        assert_eq!(count(1_234_567), "1.23M");
-        assert_eq!(ms(None), "-");
-        assert_eq!(ms(Some(16.666)), "16.7");
     }
 }

@@ -88,8 +88,7 @@ impl App {
 
     pub(crate) fn set_accessor(&mut self, name: &str, delta: i32) {
         let base = name.split_once('(').map(|(b, _)| b.trim()).unwrap_or(name);
-        // `CARSETTINGS.CAR` forwards by `Game.GameType` (0x4B88F0, every slot of vtable 0x5B4CE0 a thunk): [`Self::car_settings_delegate`]
-        let base = if base == "CARSETTINGS.CAR" { self.car_settings_delegate() } else { base };
+        let base = self.forwarded(base);
         // the seven colour lists step through the colour accessor's own slots (§4.171.5)
         if COLOUR_ACCESSORS.contains(&base) {
             self.colour_step(base, delta);

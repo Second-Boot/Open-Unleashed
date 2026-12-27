@@ -448,6 +448,16 @@ impl Hud {
     /// evidently uses the float `frac · W`.
     /// Returned in design coordinates (pixel − [`Hud::origin`]), as [`Hud::place`] takes them.
     pub(crate) fn anchor_passes(x: f32, y: f32, w: f32, h: f32, passes: u8) -> (f32, f32) {
+        let (ox, oy) = Self::origin();
+        let (ax, ay) = Self::anchor_passes_own(x, y, w, h, passes);
+        // PLATFORM GLUE (GitHub #39): the touch pad's «gauges raised» layout
+        match Self::touch_raised(x, y, w) {
+            Some((px, py)) => (px - ox, py - oy),
+            None => (ax, ay),
+        }
+    }
+
+    fn anchor_passes_own(x: f32, y: f32, w: f32, h: f32, passes: u8) -> (f32, f32) {
         let (sw, sh) = HUD_PX.with(|c| c.get());
         let (ox, oy) = Self::origin();
         // ISS4B-HUDDRAG: an element the player has dragged this session sits where the drag left it —

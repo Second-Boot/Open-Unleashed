@@ -705,6 +705,7 @@ impl Hud {
         let HudFrame { layout, speed_kmh, rpm, tick, race, countdown, time_penalty, time_alert, text, wrong_way, slide, time_slide, finish_time } = frame;
         let mut out = Vec::new();
         // dials: speedometer tray and tach at the layout's own position, 128 px faces (hud.md §2/§6)
+        let dials0 = out.len();
         let (sx, sy) = layout.speedometer;
         let n0 = out.len();
         if text.speedometer == 2 {
@@ -735,6 +736,18 @@ impl Hud {
                 (rpm * text.tach_scale + 750.0) as i32 / 10,
             );
             Self::slide(&mut out, n0, aspect, (tx, ty, 128.0, 128.0), slide);
+        }
+        // PLATFORM GLUE (GitHub #39): the touch pad's «gauges raised» layout scales the two dials toward the tachometer's top
+        // right corner
+        if let Some((k, (rx, ty))) = Self::touch_dials()
+            && k != 1.0
+        {
+            let (sw, sh) = Self::screen();
+            let (rx, ty) = (rx / sw, ty / sh);
+            for sp in &mut out[dials0..] {
+                sp.pos = [rx + (sp.pos[0] - rx) * k, ty + (sp.pos[1] - ty) * k];
+                sp.size = [sp.size[0] * k, sp.size[1] * k];
+            }
         }
         if self.font.is_some() {
             // trays: digital speed 73×35, gear 85×35, time 73×35, position 138×15, each at the

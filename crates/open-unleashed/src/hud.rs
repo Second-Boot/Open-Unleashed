@@ -5,6 +5,8 @@ use crate::*;
 mod geometry;
 pub(crate) mod drag;
 mod screens;
+mod touch;
+pub(crate) use touch::{TOUCH_DAMAGE, TOUCH_MAP_H};
 mod race;
 pub(crate) use race::{HudFrame, ReplayBarDraw};
 
@@ -733,5 +735,6 @@ impl App {
         let cache = self.hud_state.hud_cfg.borrow();
         let stored = cache.cfg.as_ref().and_then(|c| c.find(layout, w, h).map(|i| c.stored_positions(i)));
         Hud::set_stored(layout, stored);
+        self.touch_top_sync(layout, w);
     }
 }

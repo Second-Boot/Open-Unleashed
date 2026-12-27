@@ -18,29 +18,36 @@
 //! `NFS_TOUCH_PAD=1` turns the pad on elsewhere, to look at it on a desktop (**TEST GLUE**).
 
 use crate::*;
-use super::race_panel::Pen;
+use nfs_game::enhanced::{self, TouchSteer};
 use nfs_input::gamepad::{BUTTON_ORDER, Button, PadSnapshot};
 use std::collections::HashMap;
 use nfs_window::event::{Touch, TouchPhase};
-use nfs_window::event::KeyEvent;
-use nfs_window::keyboard::{Key, NamedKey};
+
+mod draw;
+mod keyboard;
+mod life;
+mod spots;
+mod tilt;
+#[cfg(target_os = "ios")]
+pub(crate) use life::ios_setup;
+pub(crate) use spots::PANEL_BOTTOM;
+use spots::{STICK_TOP, STICK_ZONE};
+use tilt::Tilt;
 
 /// The stick's reach, in hundredths of the screen's height: this far from where the thumb came down is a full turn.
 const STICK_REACH: f32 = 18.0;
 /// The part of the reach around the centre that steers nothing.
 const STICK_DEAD: f32 = 0.06;
-/// A touch in this left part of the screen, below [`STICK_TOP`], steers; the stick appears where it came down.
-const STICK_ZONE: f32 = 0.50;
-const STICK_TOP: f32 = 0.18;
-/// The small mark that says where the stick is when no thumb is on it: hundredths of the height from the safe area's left and the
-/// screen's bottom, and its radius.
-const STICK_HOME: (f32, f32, f32) = (16.0, 22.0, 5.0);
-/// How far outside its drawn circle a control still takes a finger, as a multiple of the radius: the drawn ones are small so as not to
-/// cover the road, and a thumb does not look where it lands.
-const REACH_PEDAL: f32 = 1.5;
-const REACH_BUTTON: f32 = 1.3;
+/// The stick's curve: finer near the centre.
+const STICK_CURVE: f32 = 1.7;
+/// A fixed stick takes a finger this many reaches from its centre.
+const STICK_GRAB: f32 = 1.6;
+/// A pad's axis or trigger at its end.
+const FULL: i16 = i16::MAX;
+/// A tap's press stands for this many frames.
+const TAP_FRAMES: u64 = 2;
 
-/// A control of the pad. `Pedal`s can be slid between; the others keep the touch that pressed them.
+/// A control of the pad. The pedals can be slid between; the others keep the touch that pressed them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Control {
     Gas,
@@ -59,11 +66,64 @@ enum Control {
     Sink,
     ZoomIn,
     ZoomOut,
+    // PLATFORM GLUE (GitHub #39): the steering buttons, the race panel's button and, while it is open, its
+    // row and level buttons
+    SteerL,
+    SteerR,
+    Panel,
+    PanelUp,
+    PanelDown,
+    LvlDown,
+    LvlUp,
+    // the steering's small switch: acts when the finger is lifted on it
+    Steer,
 }
 
 impl Control {
     fn pedal(self) -> bool {
-        matches!(self, Control::Gas | Control::Brake)
+        self.slide().is_some()
+    }
+
+    /// The controls a thumb slides between without lifting: the two pedals, the two steering buttons.
+    fn slide(self) -> Option<u8> {
+        match self {
+            Control::Gas | Control::Brake => Some(0),
+            Control::SteerL | Control::SteerR => Some(1),
+            _ => None,
+        }
+    }
+
+    /// The label `[English, Russian]`; the race panel's button (`Panel`) closes it while it is open.
+    fn label(self, panel_open: bool) -> [&'static str; 2] {
+        match self {
+            Control::Gas => ["GAS", "ГАЗ"],
+            Control::Brake => ["BRAKE", "ТОРМОЗ"],
+            Control::Hand => ["HAND", "РУЧНИК"],
+            Control::Up | Control::Rise => ["UP", "ВВЕРХ"],
+            Control::Down | Control::Sink => ["DOWN", "ВНИЗ"],
+            Control::Camera => ["VIEW", "ВИД"],
+            Control::Reset => ["RESET", "СБРОС"],
+            Control::Pause => ["PAUSE", "ПАУЗА"],
+            Control::Exit => ["EXIT", "ВЫХОД"],
+            Control::Shot => ["PHOTO", "СНИМОК"],
+            Control::Hud => ["HUD", "HUD"],
+            Control::ZoomIn => ["ZOOM IN", "БЛИЖЕ"],
+            Control::ZoomOut => ["ZOOM OUT", "ДАЛЬШЕ"],
+            Control::SteerL => ["LEFT", "ВЛЕВО"],
+            Control::SteerR => ["RIGHT", "ВПРАВО"],
+            Control::Panel if panel_open => ["CLOSE", "ЗАКРЫТЬ"],
+            Control::Panel => ["PANEL", "ПАНЕЛЬ"],
+            Control::PanelUp => ["UP", "ВЫШЕ"],
+            Control::PanelDown => ["DOWN", "НИЖЕ"],
+            // drawn as signs (`draw.rs`)
+            Control::LvlDown | Control::LvlUp => ["", ""],
+            Control::Steer => ["STEER", "РУЛЬ"],
+        }
+    }
+
+    /// A press that acts once (the race panel's), not a button held on the pad.
+    fn one_shot(self) -> bool {
+        matches!(self, Control::Panel | Control::PanelUp | Control::PanelDown | Control::LvlDown | Control::LvlUp | Control::Steer)
     }
 }
 
@@ -75,16 +135,6 @@ enum Finger {
     /// the right half in photo mode: the same, for the camera's look
     Look { x0: f32, y0: f32, x: f32, y: f32 },
     Button(Control),
-}
-
-/// A button on the screen: its centre and radius in the window's pixels, and its label.
-struct Spot {
-    c: Control,
-    x: f32,
-    y: f32,
-    r: f32,
-    en: &'static str,
-    ru: &'static str,
 }
 
 #[derive(Default)]
@@ -112,6 +162,11 @@ pub(crate) struct TouchPad {
     /// the race's pause for the time away: pressed on the first frame back (after the focus events, whose `release_all` clears a
     /// press made earlier), released on the next
     pause_due: PauseDue,
+    /// the steering keys the steering buttons hold now (left, right)
+    steer_keys: (bool, bool),
+    tilt: Tilt,
+    /// the steering chosen in this run ([`App::touch_steer`])
+    steer: Option<TouchSteer>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -128,7 +183,7 @@ pub(crate) const MOBILE: bool = cfg!(any(target_os = "ios", target_os = "android
 
 pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| MOBILE || std::env::var_os("NFS_TOUCH_PAD").is_some())
+    *ON.get_or_init(|| MOBILE || nfs_game::config::cfg().nfs_touch_pad.is_set())
 }
 
 /// The window's pixels per HUD pixel. The HUD is laid out on a 640x480 design screen centred in `physical / scale` pixels, and a phone's
@@ -138,28 +193,6 @@ pub(crate) fn hud_scale(w: &nfs_window::Window) -> f64 {
         w.scale_factor().min(w.inner_size().height as f64 / 480.0).max(0.1)
     } else {
         w.scale_factor()
-    }
-}
-
-/// What iOS asks of a game at its start. The screen stays on while the game is in front (a replay, a movie and a race have long
-/// stretches without a touch; SDL's screen saver switch is UIKit's idle timer, and iOS restores it when the game leaves), and the sound
-/// does not follow the ring / silent switch: `cpal` leaves the session at its default category, which that switch silences.
-#[cfg(target_os = "ios")]
-pub(crate) fn ios_setup() {
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    #[link(name = "AVFAudio", kind = "framework")]
-    unsafe extern "C" {
-        static AVAudioSessionCategoryPlayback: *mut AnyObject;
-    }
-    // SAFETY: called on the main thread (window creation, SDL's video is up); the session's `setCategory:error:` takes the
-    // framework's constant and a null error pointer
-    unsafe {
-        nfs_window::sdl3_sys::video::SDL_DisableScreenSaver();
-        let session: *mut AnyObject = msg_send![class!(AVAudioSession), sharedInstance];
-        let error: *mut *mut AnyObject = std::ptr::null_mut();
-        let ok: bool = msg_send![session, setCategory: AVAudioSessionCategoryPlayback, error: error];
-        tracing::info!(ok, "audio session: playback");
     }
 }
 
@@ -193,7 +226,29 @@ impl App {
             left = x as f32;
             right = (w - x as f32 - sw as f32).max(0.0);
         }
+        // TEST GLUE: `NFS_TOUCH_INSETS=<left>,<right>` (pixels) stands for a phone's cut-out on a desktop
+        if let [l, r] = nfs_game::config::cfg().nfs_touch_insets.list()[..] {
+            (left, right) = (l, r);
+        }
         (w, h, left, right)
+    }
+
+    /// PLATFORM GLUE (GitHub #39): what the camera's cut-out takes at the left and right edges, on a HUD `hud_w` pixels wide. iOS insets
+    /// both edges alike; the camera is at the device's top, and the display's orientation says which edge that is.
+    pub(crate) fn touch_cutout(&self, hud_w: u32) -> (f32, f32) {
+        let (w, _, left, right) = self.touch_geometry();
+        let k = hud_w as f32 / w.max(1.0);
+        let (mut l, mut r) = (left * k, right * k);
+        if cfg!(target_os = "ios") {
+            use nfs_window::sdl3_sys::video;
+            // SAFETY: SDL's video is up (the window exists)
+            match unsafe { video::SDL_GetCurrentDisplayOrientation(video::SDL_GetPrimaryDisplay()) } {
+                video::SDL_ORIENTATION_LANDSCAPE => r = 0.0,
+                video::SDL_ORIENTATION_LANDSCAPE_FLIPPED => l = 0.0,
+                _ => {}
+            }
+        }
+        (l.round(), r.round())
     }
 
     /// Photo mode is up on a touch screen.
@@ -201,54 +256,28 @@ impl App {
         enabled() && self.photo.active && !self.gamepads.real_pad()
     }
 
-    fn touch_spots(&self) -> Vec<Spot> {
-        let (w, h, _, right) = self.touch_geometry();
-        let u = h / 100.0;
-        let edge = w - right;
-        let spot = |c, x: f32, y: f32, r: f32, en, ru| Spot { c, x: edge - x * u, y: y * u, r: r * u, en, ru };
-        if self.touch_photo() {
-            return vec![
-                spot(Control::Shot, 14.0, 80.0, 12.0, "PHOTO", "СНИМОК"),
-                spot(Control::Rise, 10.0, 44.0, 6.0, "UP", "ВВЕРХ"),
-                spot(Control::Sink, 10.0, 60.0, 6.0, "DOWN", "ВНИЗ"),
-                spot(Control::ZoomIn, 25.0, 44.0, 6.0, "ZOOM +", "ЗУМ +"),
-                spot(Control::ZoomOut, 25.0, 60.0, 6.0, "ZOOM -", "ЗУМ -"),
-                spot(Control::Hud, 8.0, 9.0, 5.5, "HUD", "HUD"),
-            ];
-        }
-        let mut v = vec![
-            spot(Control::Gas, 14.0, 80.0, 12.0, "GAS", "ГАЗ"),
-            spot(Control::Brake, 41.0, 84.0, 10.5, "BRAKE", "ТОРМОЗ"),
-            spot(Control::Hand, 41.0, 63.0, 6.5, "HAND", "РУЧНИК"),
-            spot(Control::Camera, 8.0, 9.0, 5.5, "VIEW", "ВИД"),
-            spot(Control::Reset, 23.0, 9.0, 5.5, "RESET", "СБРОС"),
-        ];
-        // an automatic gearbox has no use for them
-        if !self.player_automatic() {
-            v.push(spot(Control::Up, 10.0, 57.0, 6.0, "UP", "ВВЕРХ"));
-            v.push(spot(Control::Down, 25.0, 59.0, 6.0, "DOWN", "ВНИЗ"));
-        }
-        v
+    /// PLATFORM GLUE (GitHub #39): how the touch screen steers (a row of the enhancements' settings, [`enhanced::VRow::TouchSteer`]).
+    pub(crate) fn touch_steer(&self) -> TouchSteer {
+        // the player's stored choice; TEST GLUE: `NFS_TOUCH_STEER=<n>` stands for it (scripted stills)
+        static START: std::sync::OnceLock<TouchSteer> = std::sync::OnceLock::new();
+        self.touch.steer.unwrap_or_else(|| {
+            *START.get_or_init(|| {
+                let glue = nfs_game::config::cfg().nfs_touch_steer.as_str().and_then(|v| v.parse().ok()).and_then(TouchSteer::from_index);
+                glue.unwrap_or_else(enhanced::touch_steer)
+            })
+        })
     }
 
-    /// The pause button sits on the other side, away from the fingers that drive.
-    fn touch_pause_spot(&self) -> Spot {
-        let (_, h, left, _) = self.touch_geometry();
-        let u = h / 100.0;
-        let (c, en, ru) = if self.touch_photo() { (Control::Exit, "EXIT", "ВЫХОД") } else { (Control::Pause, "PAUSE", "ПАУЗА") };
-        Spot { c, x: left + 8.0 * u, y: 9.0 * u, r: 5.5 * u, en, ru }
-    }
-
-    fn touch_hit(&self, x: f32, y: f32) -> Option<Control> {
-        let mut spots = self.touch_spots();
-        spots.push(self.touch_pause_spot());
-        // the nearest whose generous circle holds the finger
-        spots
-            .iter()
-            .map(|s| (s, ((x - s.x).powi(2) + (y - s.y).powi(2)).sqrt() / s.r))
-            .filter(|(s, d)| *d < if s.c.pedal() { REACH_PEDAL } else { REACH_BUTTON })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(s, _)| s.c)
+    /// The settings row's step; the choice is stored at once.
+    pub(crate) fn touch_steer_step(&mut self, delta: i32) {
+        let steer = self.touch_steer().step(delta);
+        self.touch.steer = Some(steer);
+        // the gas stays where it is in every layout, the other fingers' controls move
+        self.touch.fingers.retain(|_, f| matches!(f, Finger::Button(Control::Gas)));
+        self.touch.tilt.value = 0.0;
+        self.touch_pad_changed();
+        enhanced::save_touch_steer(steer);
+        tracing::info!(?steer, "touch pad: the steering chosen");
     }
 
     /// What the fingers on the pad press now, for the bindings.
@@ -257,6 +286,7 @@ impl App {
         let mut p = PadSnapshot::default();
         for f in self.touch.fingers.values() {
             match *f {
+                Finger::Button(c) if c.one_shot() || matches!(c, Control::SteerL | Control::SteerR) => {}
                 Finger::Stick { x0, y0, x, y } => {
                     p.sticks[0] = stick_axis(x - x0, h);
                     // the race steers with x alone; the free camera also moves with y
@@ -268,9 +298,9 @@ impl App {
                     p.sticks[2] = stick_axis(x - x0, h);
                     p.sticks[3] = stick_axis(y - y0, h);
                 }
-                Finger::Button(Control::Gas) => p.triggers[1] = 32767,
-                Finger::Button(Control::Brake | Control::Sink) => p.triggers[0] = 32767,
-                Finger::Button(Control::Rise) => p.triggers[1] = 32767,
+                Finger::Button(Control::Gas) => p.triggers[1] = FULL,
+                Finger::Button(Control::Brake | Control::Sink) => p.triggers[0] = FULL,
+                Finger::Button(Control::Rise) => p.triggers[1] = FULL,
                 Finger::Button(Control::ZoomIn) => p.dpad[0] = true,
                 Finger::Button(Control::ZoomOut) => p.dpad[2] = true,
                 Finger::Button(c) => {
@@ -288,12 +318,39 @@ impl App {
                 }
             }
         }
+        // the tilt steers where no stick does
+        if self.touch_driving() && self.touch_steer() == TouchSteer::Tilt && p.sticks[0] == 0 {
+            p.sticks[0] = (self.touch.tilt.value * f32::from(FULL)) as i16;
+        }
         p
     }
 
     fn touch_pad_changed(&mut self) {
         let p = self.touch_snapshot();
         self.gamepads.set_virtual_pad(p);
+        // the steering buttons hold the steering keys: the keyboard's own steering
+        let held = |c: Control| self.touch.fingers.values().any(|f| matches!(f, Finger::Button(b) if *b == c));
+        let keys = (held(Control::SteerL), held(Control::SteerR));
+        for (was, now, a) in [(self.touch.steer_keys.0, keys.0, Action::SteerLeft), (self.touch.steer_keys.1, keys.1, Action::SteerRight)] {
+            if now && !was {
+                self.input.press(a);
+            } else if was && !now {
+                self.input.release(a);
+            }
+        }
+        self.touch.steer_keys = keys;
+    }
+
+    /// A one-shot control's press: the race panel's.
+    fn touch_one_shot(&mut self, c: Control) {
+        match c {
+            Control::Panel => self.panel_set_open(!self.panel.open),
+            Control::PanelUp => self.panel_move(-1),
+            Control::PanelDown => self.panel_move(1),
+            Control::LvlDown => self.panel_step(-1),
+            Control::LvlUp => self.panel_step(1),
+            _ => {}
+        }
     }
 
     /// A finger's event. The mouse's half goes back through `window_event` as the mouse's own events.
@@ -316,12 +373,23 @@ impl App {
                 if self.touch_driving() {
                     let (w, h, _, _) = self.touch_geometry();
                     if let Some(c) = self.touch_hit(x, y) {
+                        if c.one_shot() && c != Control::Steer {
+                            self.touch_one_shot(c);
+                        }
                         self.touch.fingers.insert(t.id, Finger::Button(c));
                         self.touch_pad_changed();
                         return;
                     }
-                    if x < w * STICK_ZONE && y > h * STICK_TOP && !self.touch.fingers.values().any(|f| matches!(f, Finger::Stick { .. })) {
-                        self.touch.fingers.insert(t.id, Finger::Stick { x0: x, y0: y, x, y });
+                    // a second finger does not steer
+                    let free = !self.touch.fingers.values().any(|f| matches!(f, Finger::Stick { .. }));
+                    let from = match self.touch_steer() {
+                        // a touch near it grabs it, the turn counts from its centre
+                        TouchSteer::Fixed => Some(self.touch_stick_home()).filter(|(cx, cy)| (x - cx).hypot(y - cy) < STICK_REACH * h / 100.0 * STICK_GRAB),
+                        TouchSteer::Floating => (x < w * STICK_ZONE && y > h * STICK_TOP).then_some((x, y)),
+                        TouchSteer::Buttons | TouchSteer::Tilt => None,
+                    };
+                    if let Some((x0, y0)) = from.filter(|_| free) {
+                        self.touch.fingers.insert(t.id, Finger::Stick { x0, y0, x, y });
                         self.touch_pad_changed();
                         return;
                     }
@@ -351,7 +419,7 @@ impl App {
                         }
                         // a thumb rocks from one pedal to the other without lifting
                         Finger::Button(c) if c.pedal() => {
-                            if let Some(n) = self.touch_hit(x, y).filter(|n| n.pedal()) {
+                            if let Some(n) = self.touch_hit(x, y).filter(|n| n.slide() == c.slide()) {
                                 self.touch.fingers.insert(t.id, Finger::Button(n));
                             }
                         }
@@ -363,11 +431,18 @@ impl App {
                 }
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
-                if self.touch.fingers.remove(&t.id).is_some() {
+                if let Some(f) = self.touch.fingers.remove(&t.id) {
+                    if t.phase == TouchPhase::Ended && matches!(f, Finger::Button(Control::Steer)) && self.touch_hit(x, y) == Some(Control::Steer) {
+                        self.touch_steer_step(1);
+                        let ids = enhanced::VROW_LEVELS.iter().find(|(v, _)| *v == enhanced::VRow::TouchSteer);
+                        if let Some([en, ru]) = ids.and_then(|(_, l)| l.get(self.touch_steer() as usize)) {
+                            self.panel.toast = Some((self.panel_str(&format!("steering: {en}"), &format!("руление: {ru}")), Instant::now()));
+                        }
+                    }
                     self.touch_pad_changed();
                 } else if self.touch.pointer == Some(t.id) {
                     self.touch.pointer = None;
-                    self.touch.release_due = Some(self.touch.press_frame + 2);
+                    self.touch.release_due = Some(self.touch.press_frame + TAP_FRAMES);
                     self.touch_flush_due(el, id);
                 }
             }
@@ -411,8 +486,13 @@ impl App {
         }
         self.touch_flush_due(el, id);
         let driving = self.touch_driving();
+        if driving && self.touch_steer() == TouchSteer::Tilt {
+            self.touch_tilt_frame();
+            self.touch_pad_changed();
+        }
         if driving != self.touch.driving {
             self.touch.driving = driving;
+            self.touch.tilt.value = 0.0;
             // fingers left on a pad that went away press nothing; a profile loaded since has the keyboard's rows
             self.touch.fingers.clear();
             self.touch_pad_changed();
@@ -441,194 +521,11 @@ impl App {
             }
         }
     }
-
-    /// A text field has the focus, and its keyboard was not put away.
-    fn touch_text_wanted(&mut self) -> bool {
-        if self.touch_modal_text() {
-            return !self.touch.kb_modal_away;
-        }
-        self.touch.kb_modal_away = false;
-        let Some(l) = self.fe.layout_preview.as_ref() else { return false };
-        let Some(i) = l.focused_input() else {
-            self.touch.kb_away = None;
-            return false;
-        };
-        if self.touch.kb_away == Some(i) && l.input_clicked(i) {
-            self.touch.kb_away = None;
-        }
-        self.touch.kb_away != Some(i)
-    }
-
-    /// A dialog with a text field is up: it has no widget of the screen's to tap, so a tap anywhere switches its keyboard.
-    pub(crate) fn touch_modal_text(&self) -> bool {
-        self.replay_save.up && !self.replay_save.overwrite || self.fe.dialog.as_ref().is_some_and(|(d, _)| d.up && d.field.is_some())
-    }
-
-    /// The screen's text field keeps what was typed and lets the keyboard go.
-    fn touch_keyboard_away(&mut self) {
-        if let Some(l) = self.fe.layout_preview.as_mut()
-            && let Some(i) = l.focused_input()
-        {
-            l.blur_input(i);
-            self.touch.kb_away = Some(i);
-        }
-    }
-
-    /// The on-screen keyboard's Return: it is handled as Return first (the field commits, a dialog takes it: `window_event`), then this.
-    pub(crate) fn touch_keyboard_return(&self, k: &KeyEvent) -> bool {
-        self.touch.keyboard && !self.touch.in_return && k.state == ElementState::Pressed && matches!(k.logical_key, Key::Named(NamedKey::Enter))
-    }
-
-    /// After the on-screen keyboard's Return (`modal`: a dialog's field had it): the keyboard goes, whatever Return did (an untouched
-    /// box has no text to commit), and the field keeps the focus.
-    pub(crate) fn touch_return(&mut self, modal: bool) {
-        if modal {
-            self.touch.kb_modal_away = true;
-        } else {
-            self.touch_keyboard_away();
-        }
-    }
-
-    /// The app leaves the screen. iOS stops a background app's GPU work and may end it at any time, so frames stop here, a race
-    /// pauses, and an end from now on is a normal one, not a crash for the start-up guard.
-    pub(crate) fn touch_suspended(&mut self) {
-        self.touch.fingers.clear();
-        // a finger held down as the mouse may never report its end: let go at the next frame
-        if self.touch.pointer.take().is_some() {
-            self.touch.release_due = Some(self.touch.frame);
-        }
-        self.touch_pad_changed();
-        if self.touch_driving() && self.net.session.is_none() {
-            self.touch.pause_due = PauseDue::Press;
-        }
-        crate::guard::end();
-        // Android: the game's thread stops right after this (SDL blocks its pump until the resume), and the process may be ended
-        // in the background: the sound stops and the pipelines built so far are kept
-        #[cfg(target_os = "android")]
-        {
-            if let Some(a) = &self.snd.audio {
-                a.set_device_paused(true);
-            }
-            nfs_renderer::shader_cache_save();
-        }
-    }
-
-    /// The app comes back: the frames go on.
-    pub(crate) fn touch_resumed(&mut self) {
-        if !enabled() {
-            return;
-        }
-        // Android destroyed the window's native surface in the background (iOS keeps its layer): the renderer drawing now (the
-        // start-up movies have it while they play) makes a new one of SDL's new `ANativeWindow`
-        #[cfg(target_os = "android")]
-        {
-            if let Some(r) = self.intro.as_mut().map(|i| &mut i.renderer).or(self.renderer.as_mut()) {
-                r.recreate_surface();
-            }
-            if let Some(a) = &self.snd.audio {
-                a.set_device_paused(false);
-            }
-        }
-        if let Some(w) = &self.window {
-            w.request_redraw();
-        }
-        if let Some(i) = &self.intro {
-            i.window.request_redraw();
-        }
-    }
-
-    /// The pad on the screen, over everything of the race's.
-    pub(crate) fn touch_overlay(&mut self) {
-        let photo = self.touch_photo();
-        if !photo && !self.touch_driving() {
-            return;
-        }
-        self.panel_font_ready();
-        let mut spots = self.touch_spots();
-        spots.push(self.touch_pause_spot());
-        let (w, h, left, _) = self.touch_geometry();
-        let u = h / 100.0;
-        let (Some(font), Some(white)) = (self.panel.font.as_ref(), self.panel.white) else { return };
-        let pen = Pen { font, white, w, h };
-        let mut out = Vec::new();
-        let held = |c: Control| self.touch.fingers.values().any(|f| matches!(f, Finger::Button(b) if *b == c));
-        for s in &spots {
-            let tint = match s.c {
-                Control::Gas => [0.35, 1.0, 0.45],
-                Control::Brake => [1.0, 0.35, 0.3],
-                _ => [1.0, 1.0, 1.0],
-            };
-            let on = held(s.c);
-            // an outline at rest, so the road shows through
-            if on {
-                disc(&pen, &mut out, s.x, s.y, s.r, [tint[0], tint[1], tint[2], 0.4]);
-            }
-            ring(&pen, &mut out, s.x, s.y, s.r, (s.r * 0.05).max(1.5), [tint[0], tint[1], tint[2], if on { 0.8 } else { 0.4 }]);
-            let t = self.panel_str(s.en, s.ru);
-            let size = (s.r * 0.42).clamp(9.0, 4.0 * u);
-            let tw = pen.width(&t, size);
-            pen.text(&mut out, &t, (s.x - tw / 2.0).round(), (s.y - size / 2.0).round(), size, [1.0, 1.0, 1.0, if on { 0.9 } else { 0.55 }]);
-        }
-        // the sticks: under the thumb, else only a small mark of where the race's is
-        let reach = STICK_REACH * u;
-        let mut any = false;
-        for f in self.touch.fingers.values() {
-            if let Finger::Stick { x0, y0, x, y } | Finger::Look { x0, y0, x, y } = *f {
-                any = true;
-                let ky = if photo { y.clamp(y0 - reach, y0 + reach) } else { y0 };
-                ring(&pen, &mut out, x0, y0, reach, (reach * 0.03).max(1.5), [1.0, 1.0, 1.0, 0.3]);
-                disc(&pen, &mut out, x.clamp(x0 - reach, x0 + reach), ky, reach * 0.3, [1.0, 1.0, 1.0, 0.35]);
-            }
-        }
-        if !any && !photo {
-            ring(&pen, &mut out, left + STICK_HOME.0 * u, h - STICK_HOME.1 * u, STICK_HOME.2 * u, 1.5, [1.0, 1.0, 1.0, 0.25]);
-        }
-        self.scene.sprites.extend(out);
-    }
 }
 
 /// A thumb's offset from where it came down as a pad's axis: finer near the centre, a thumb on glass has no spring to feel.
 fn stick_axis(d: f32, h: f32) -> i16 {
     let v = (d / (STICK_REACH * h / 100.0)).clamp(-1.0, 1.0);
     let m = ((v.abs() - STICK_DEAD) / (1.0 - STICK_DEAD)).max(0.0);
-    (m.powf(1.7) * v.signum() * 32767.0) as i16
-}
-
-const SIDES: usize = 40;
-
-fn tri(pen: &Pen, out: &mut Vec<Sprite>, a: [f32; 2], b: [f32; 2], c: [f32; 2], color: [f32; 4]) {
-    let at = |p: [f32; 2]| [p[0] / pen.w, p[1] / pen.h];
-    out.push(Sprite {
-        texture: pen.white,
-        pos: [0.0, 0.0],
-        size: [0.0, 0.0],
-        uv_min: [0.0, 0.0],
-        uv_max: [1.0, 1.0],
-        color,
-        rotation: 0.0,
-        pivot: [0.0, 0.0],
-        tri: Some(([at(a), at(b), at(c)], [color; 3])),
-        corner_colors: None,
-        depth: None,
-    });
-}
-
-fn on_circle(x: f32, y: f32, r: f32, i: usize) -> [f32; 2] {
-    let t = i as f32 / SIDES as f32 * std::f32::consts::TAU;
-    [x + r * t.cos(), y + r * t.sin()]
-}
-
-fn disc(pen: &Pen, out: &mut Vec<Sprite>, x: f32, y: f32, r: f32, color: [f32; 4]) {
-    for i in 0..SIDES {
-        tri(pen, out, [x, y], on_circle(x, y, r, i), on_circle(x, y, r, i + 1), color);
-    }
-}
-
-fn ring(pen: &Pen, out: &mut Vec<Sprite>, x: f32, y: f32, r: f32, width: f32, color: [f32; 4]) {
-    for i in 0..SIDES {
-        let (a, b) = (on_circle(x, y, r, i), on_circle(x, y, r, i + 1));
-        let (c, d) = (on_circle(x, y, r - width, i), on_circle(x, y, r - width, i + 1));
-        tri(pen, out, a, b, c, color);
-        tri(pen, out, b, d, c, color);
-    }
+    (m.powf(STICK_CURVE) * v.signum() * f32::from(FULL)) as i16
 }

@@ -249,3 +249,55 @@ pub fn enhanced_subdir(root: Option<&std::path::Path>, sub: &str) -> Option<Path
     c.into_iter().find(|d| d.is_dir())
 }
 
+
+/// PLATFORM GLUE (GitHub #39): how a touch screen steers ([`VRow::TouchSteer`]); the order is the row's and the stored number's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TouchSteer {
+    /// a stick that appears under the thumb
+    #[default]
+    Floating,
+    /// a stick with a place of its own
+    Fixed,
+    /// two buttons
+    Buttons,
+    /// the accelerometer
+    Tilt,
+}
+
+impl TouchSteer {
+    pub const ALL: [TouchSteer; 4] = [TouchSteer::Floating, TouchSteer::Fixed, TouchSteer::Buttons, TouchSteer::Tilt];
+
+    pub fn from_index(i: usize) -> Option<Self> {
+        Self::ALL.get(i).copied()
+    }
+
+    /// `delta` ways on in the row's order, round its ends.
+    pub fn step(self, delta: i32) -> Self {
+        Self::ALL[(self as i32 + delta).rem_euclid(Self::ALL.len() as i32) as usize]
+    }
+}
+
+/// The stored steering of the touch screen, `touch.json` beside `enhancements.json` (a file of its own: writing it must not make the
+/// graphics' set look chosen on a first run). None, unreadable or unknown: the floating stick.
+pub fn touch_steer() -> TouchSteer {
+    std::fs::read_to_string(settings_path().with_file_name("touch.json")).map_or_else(|_| TouchSteer::default(), |t| parse_touch_steer(&t))
+}
+
+pub fn parse_touch_steer(text: &str) -> TouchSteer {
+    let v = serde_json::from_str::<serde_json::Value>(text).ok().and_then(|v| v.get("steer").and_then(|s| s.as_u64()));
+    v.and_then(|s| TouchSteer::from_index(s as usize)).unwrap_or_default()
+}
+
+/// The text of `touch.json`.
+pub fn touch_text(steer: TouchSteer) -> String {
+    format!("{{\n  \"version\": 1,\n  \"steer\": {}\n}}\n", steer as u8)
+}
+
+/// Store the player's choice; best effort like [`save`].
+pub fn save_touch_steer(steer: TouchSteer) {
+    let path = settings_path().with_file_name("touch.json");
+    let dir = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+    if let Err(err) = dir.and_then(|()| std::fs::write(&path, touch_text(steer))) {
+        tracing::warn!(path = %path.display(), error = %err, "touch.json not saved");
+    }
+}

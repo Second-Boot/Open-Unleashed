@@ -147,7 +147,7 @@ The private build with `--with-data` takes the HD pack from the folder `NFS_HD_P
 
 `packaging/build_ios.sh [--fast] [--install]` builds `target/ios/OpenUnleashed.app` for a real device (arm64) with the game data inside and signs it with the "Apple Development" certificate in the keychain; `--install` puts it on the connected device. Needs Xcode signed in to a developer account, `xcodegen` and `rustup target add aarch64-apple-ios`. Such a bundle holds the original's assets: for your own device only, never share it. `--no-data` leaves the data out (the app starts on its setup screen); `--ipa` is the public build: no data, not signed, packed as `target/ios/OpenUnleashed-ios.ipa` for the player's own signing tool (it needs no certificate).
 
-On the phone the touch screen is a pad in a race and a mouse elsewhere; a Bluetooth pad works beside it. `NFS_TOUCH_PAD=1` shows the pad on a desktop.
+On the phone the touch screen is a pad in a race and a mouse elsewhere; a Bluetooth pad works beside it. `NFS_TOUCH_PAD=1` shows the pad on a desktop; with it `NFS_TOUCH_STEER=<0..3>` picks the steering (floating stick, fixed stick, buttons, tilt) and `NFS_TOUCH_INSETS=<left>,<right>` stands for a camera cut-out in pixels.
 
 ## Android
 

@@ -128,8 +128,8 @@ impl App {
             return None;
         }
         let c = self.career.as_ref()?;
-        // `CARSETTINGS.CAR` forwards by `Game.GameType` (0x4B88F0, every slot of vtable 0x5B4CE0 a thunk): [`Self::car_settings_delegate`]; its owned car is the Evolution's alone
-        let base = if base == "CARSETTINGS.CAR" { self.car_settings_delegate() } else { base };
+        // (its owned car is the Evolution's alone)
+        let base = self.forwarded(base);
         let car = match base {
             // slot 6 (0x4F6B50) on an empty list: 0x4F6B64 `test eax, 0xFFFFFFFC; je` goes
             // straight to 0x4F6EC2, `xor eax, eax` — every damage bar reads **0**, not nothing

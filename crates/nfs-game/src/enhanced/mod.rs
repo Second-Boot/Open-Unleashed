@@ -356,6 +356,20 @@ mod tests {
         assert_eq!(pages_for(0), 1);
     }
 
+    /// GitHub #39: the touch screen's steering is a row where the device has the pad, and its stored choice survives a bad file.
+    #[test]
+    fn the_touch_steering_is_a_row_of_its_own() {
+        assert_eq!(vrow_ids(VRow::TouchSteer).len(), TouchSteer::ALL.len());
+        for s in TouchSteer::ALL {
+            assert_eq!(parse_touch_steer(&touch_text(s)), s);
+        }
+        assert_eq!([parse_touch_steer("{\"steer\": 9}"), parse_touch_steer("not json"), parse_touch_steer("{}")], [TouchSteer::Floating; 3]);
+        assert_eq!((TouchSteer::Floating.step(-1), TouchSteer::Tilt.step(1)), (TouchSteer::Tilt, TouchSteer::Floating));
+        // the row's place: under the last header (the flag itself is the application's: the other tests run beside this one)
+        assert_eq!(GROUPS.last().unwrap().0[0], "controls");
+        assert_eq!(VRow::from_accessor("Enh.TOUCHSTEER"), Some(VRow::TouchSteer));
+    }
+
     #[test]
     fn the_rows_go_ahead_of_the_backgrounds() {
         let file = "[section.0]\nid=REAL.BLACK_640x480\n\n[section.1]\nid=NFS5.GOURAUDBOX\n";

@@ -275,10 +275,10 @@ impl App {
             return;
         };
         // TEST GLUE (`NFS_TEST_DAMAGE=<all>` or ten zones): only what the car's model shows
-        let damage = match nfs_game::config::cfg().nfs_test_damage.as_str().map(|v| v.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect::<Vec<_>>()) {
-            Some(v) if v.len() == 1 => [v[0]; 10],
-            Some(v) if v.len() == 10 => std::array::from_fn(|z| v[z]),
-            _ => damage,
+        let test_damage = nfs_game::config::cfg().nfs_test_damage.list::<f32>();
+        let damage = match test_damage[..] {
+            [all] => [all; 10],
+            _ => <[f32; 10]>::try_from(test_damage).unwrap_or(damage),
         };
         // `CARDETAIL` `[0x6197C4]`: the crush 0x43E390 needs it above 0
         let detail = self.car_detail();

@@ -115,6 +115,13 @@ pub struct Heard {
     pub pitch_base: i32,
 }
 
+impl Heard {
+    /// A source heard at `pan` with nothing moving.
+    pub fn still(pan: u16) -> Self {
+        Self { pan, pitch_base: PITCH_BASE_STILL }
+    }
+}
+
 /// What [`AiEngines::update`] reads of one car: the engine speed fraction, the distance and the
 /// cosine of the angle to the listener, the road-noise speed.
 #[derive(Clone, Copy, Debug)]

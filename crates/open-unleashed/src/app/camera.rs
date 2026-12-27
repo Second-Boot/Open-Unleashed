@@ -4,6 +4,7 @@ use crate::*;
 
 mod build;
 mod pass;
+mod views;
 
 impl App {
     /// The shadow projector a car at `pos` takes, 0x43A6F1 → 0x456160 (`crp-geometry.md` §8),
@@ -153,7 +154,7 @@ impl App {
     /// one runs out (0x462F58 with `+0x0C` cleared at 0x463244), as the original's slot would if
     /// nothing moved it off 0x0E.
     pub(crate) fn camera_anim_step(&mut self, tick: u64, car_pos: Vec3, car_rot: Quat) -> Option<(Vec3, glam::Mat3)> {
-        let held = nfs_game::config::cfg().nfs_view.as_str().and_then(|v| v.parse::<u16>().ok()) == Some(0x0E);
+        let held = nfs_game::config::cfg().nfs_view.as_str().and_then(|v| v.parse::<u16>().ok()) == Some(nfs_game::camera::view::ANIM);
         if held && self.cam.anim_cam == AnimCamSlot::Off {
             self.cam.anim_cam = AnimCamSlot::Start;
         }

@@ -1616,3 +1616,36 @@ pub(crate) enum MenuKey {
     ScrollUp,
     ScrollDown,
 }
+
+impl MenuKey {
+    /// The pad's menu key as this one. `basic`: only the d-pad, A and B (PORT-DEVIATION D10: the text menu, the pause menu);
+    /// without it also the layout screens' scheme of D54. X (`Aux`) is nobody's.
+    pub(crate) fn from_pad(nav: nfs_input::MenuNav, basic: bool) -> Option<Self> {
+        use nfs_input::MenuNav as N;
+        Some(match nav {
+            N::Up => Self::Up,
+            N::Down => Self::Down,
+            N::Left => Self::Left,
+            N::Right => Self::Right,
+            N::Select => Self::Enter,
+            N::Back => Self::Back,
+            _ if basic => return None,
+            N::Alt => Self::Options,
+            N::Start => Self::Play,
+            N::View => Self::Quit,
+            N::Prev => Self::TabPrev,
+            N::Next => Self::TabNext,
+            // the triggers page a list / an open drop-down, the right stick scrolls it
+            N::PageUp => Self::PageUp,
+            N::PageDown => Self::PageDown,
+            N::ScrollUp => Self::ScrollUp,
+            N::ScrollDown => Self::ScrollDown,
+            N::Aux => return None,
+        })
+    }
+
+    /// The keys a held pad control repeats (PORT-DEVIATION D54): the directions, the tabs, the paging; no button that answers.
+    pub(crate) fn repeats(self) -> bool {
+        !matches!(self, Self::Enter | Self::Back | Self::Options | Self::Play | Self::Quit)
+    }
+}

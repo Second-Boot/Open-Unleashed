@@ -55,6 +55,11 @@ impl Switch {
         self.0.as_deref().is_none_or(|v| v.is_empty() || v == "0")
     }
 
+    /// The comma-separated values; the ones that do not parse are left out, an unset switch has none.
+    pub fn list<T: std::str::FromStr>(&self) -> Vec<T> {
+        self.as_str().map_or_else(Vec::new, |v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+    }
+
     /// What `std::env::var_os(name)` answered at the snapshot, borrowed.
     pub fn as_os_str(&self) -> Option<&std::ffi::OsStr> {
         self.0.as_deref()
@@ -241,6 +246,12 @@ switches! {
     nfs_test_idle = "NFS_TEST_IDLE",
     nfs_test_spc_alpha = "NFS_TEST_SPC_ALPHA",
     nfs_test_spc_uv = "NFS_TEST_SPC_UV",
+    // TEST GLUE (GitHub #39, `app/touch.rs`): the touch pad on a desktop, `left,right` pixels of a cut-out, the steering by its number,
+    // the tilt the other way round
+    nfs_touch_pad = "NFS_TOUCH_PAD",
+    nfs_touch_insets = "NFS_TOUCH_INSETS",
+    nfs_touch_steer = "NFS_TOUCH_STEER",
+    nfs_tilt_invert = "NFS_TILT_INVERT",
     nfs_traffic = "NFS_TRAFFIC",
 }
 
