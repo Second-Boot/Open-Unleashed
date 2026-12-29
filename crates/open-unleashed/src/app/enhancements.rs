@@ -45,6 +45,7 @@ impl App {
             return Some(match v {
                 enhanced::VRow::View => (usize::from(!self.enh.any_on()), ids), // what the screen draws
                 enhanced::VRow::TouchSteer => (self.touch_steer() as usize, ids),
+                enhanced::VRow::TouchHud => (self.touch_hud() as usize, ids),
                 enhanced::VRow::MfxMode => (matches!(nfs_renderer::mfx_mode(p.level(nfs_renderer::E34)), nfs_renderer::MfxMode::Simple) as usize, ids),
                 // the simple mode has no 1:1: its list is the same captions from the second
                 enhanced::VRow::MfxScale => {
@@ -94,6 +95,11 @@ impl App {
                 self.bind_lists();
                 return true;
             }
+            if v == enhanced::VRow::TouchHud {
+                self.touch_hud_step(delta);
+                self.bind_lists();
+                return true;
+            }
             let mut e = p;
             let (e34, e37) = (e.level(nfs_renderer::E34), e.level(nfs_renderer::E37));
             let mode = nfs_renderer::mfx_mode(e34);
@@ -107,7 +113,7 @@ impl App {
                     e.set_level(nfs_renderer::E34, nfs_renderer::mfx_level(mode, (nfs_renderer::mfx_scale_index(e34) as i32 + delta).rem_euclid(n) as usize));
                 }
                 enhanced::VRow::FsrScale => e.set_level(nfs_renderer::E37, (nfs_renderer::fsr_scale_index(e37) as i32 + delta).rem_euclid(4) as u8 + 1),
-                enhanced::VRow::View | enhanced::VRow::TouchSteer => {}
+                enhanced::VRow::View | enhanced::VRow::TouchSteer | enhanced::VRow::TouchHud => {}
             }
             self.enh_apply(e);
             return true;

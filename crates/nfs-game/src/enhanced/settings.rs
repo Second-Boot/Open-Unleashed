@@ -277,27 +277,52 @@ impl TouchSteer {
     }
 }
 
-/// The stored steering of the touch screen, `touch.json` beside `enhancements.json` (a file of its own: writing it must not make the
-/// graphics' set look chosen on a first run). None, unreadable or unknown: the floating stick.
-pub fn touch_steer() -> TouchSteer {
-    std::fs::read_to_string(settings_path().with_file_name("touch.json")).map_or_else(|_| TouchSteer::default(), |t| parse_touch_steer(&t))
+/// PLATFORM GLUE (GitHub #52): where the race display stands beside the touch pad ([`VRow::TouchHud`]); the order is the row's and the
+/// stored number's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TouchHud {
+    /// the dials and the map at the top, clear of the pad
+    #[default]
+    Raised,
+    /// the original's places
+    Original,
 }
 
-pub fn parse_touch_steer(text: &str) -> TouchSteer {
-    let v = serde_json::from_str::<serde_json::Value>(text).ok().and_then(|v| v.get("steer").and_then(|s| s.as_u64()));
-    v.and_then(|s| TouchSteer::from_index(s as usize)).unwrap_or_default()
+impl TouchHud {
+    pub const ALL: [TouchHud; 2] = [TouchHud::Raised, TouchHud::Original];
+
+    pub fn from_index(i: usize) -> Option<Self> {
+        Self::ALL.get(i).copied()
+    }
+
+    /// `delta` ways on in the row's order, round its ends.
+    pub fn step(self, delta: i32) -> Self {
+        Self::ALL[(self as i32 + delta).rem_euclid(Self::ALL.len() as i32) as usize]
+    }
+}
+
+/// The touch screen's stored choices, `touch.json` beside `enhancements.json` (a file of its own: writing it must not make the
+/// graphics' set look chosen on a first run). None, unreadable or unknown: the defaults, each value for itself.
+pub fn touch_choices() -> (TouchSteer, TouchHud) {
+    std::fs::read_to_string(settings_path().with_file_name("touch.json")).map_or_else(|_| Default::default(), |t| parse_touch(&t))
+}
+
+pub fn parse_touch(text: &str) -> (TouchSteer, TouchHud) {
+    let v = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
+    let n = |key: &str| v.get(key).and_then(|s| s.as_u64()).map(|s| s as usize);
+    (n("steer").and_then(TouchSteer::from_index).unwrap_or_default(), n("hud").and_then(TouchHud::from_index).unwrap_or_default())
 }
 
 /// The text of `touch.json`.
-pub fn touch_text(steer: TouchSteer) -> String {
-    format!("{{\n  \"version\": 1,\n  \"steer\": {}\n}}\n", steer as u8)
+pub fn touch_text(steer: TouchSteer, hud: TouchHud) -> String {
+    format!("{{\n  \"version\": 1,\n  \"steer\": {},\n  \"hud\": {}\n}}\n", steer as u8, hud as u8)
 }
 
-/// Store the player's choice; best effort like [`save`].
-pub fn save_touch_steer(steer: TouchSteer) {
+/// Store the player's choices; best effort like [`save`].
+pub fn save_touch(steer: TouchSteer, hud: TouchHud) {
     let path = settings_path().with_file_name("touch.json");
     let dir = path.parent().map_or(Ok(()), std::fs::create_dir_all);
-    if let Err(err) = dir.and_then(|()| std::fs::write(&path, touch_text(steer))) {
+    if let Err(err) = dir.and_then(|()| std::fs::write(&path, touch_text(steer, hud))) {
         tracing::warn!(path = %path.display(), error = %err, "touch.json not saved");
     }
 }

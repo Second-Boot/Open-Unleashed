@@ -18,12 +18,13 @@
 //! `NFS_TOUCH_PAD=1` turns the pad on elsewhere, to look at it on a desktop (**TEST GLUE**).
 
 use crate::*;
-use nfs_game::enhanced::{self, TouchSteer};
+use nfs_game::enhanced::{self, TouchHud, TouchSteer};
 use nfs_input::gamepad::{BUTTON_ORDER, Button, PadSnapshot};
 use std::collections::HashMap;
 use nfs_window::event::{Touch, TouchPhase};
 
 mod draw;
+pub(crate) mod duo;
 mod keyboard;
 mod life;
 mod spots;
@@ -34,7 +35,7 @@ pub(crate) use spots::PANEL_BOTTOM;
 use spots::{STICK_TOP, STICK_ZONE};
 use tilt::Tilt;
 
-/// The stick's reach, in hundredths of the screen's height: this far from where the thumb came down is a full turn.
+/// The stick's reach, in the layout's units ([`duo::unit`], hundredths of the screen's height): this far from where the thumb came down is a full turn.
 const STICK_REACH: f32 = 18.0;
 /// The part of the reach around the centre that steers nothing.
 const STICK_DEAD: f32 = 0.06;
@@ -167,6 +168,8 @@ pub(crate) struct TouchPad {
     tilt: Tilt,
     /// the steering chosen in this run ([`App::touch_steer`])
     steer: Option<TouchSteer>,
+    /// the race display's places chosen in this run ([`App::touch_hud`])
+    hud: Option<TouchHud>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -239,6 +242,10 @@ impl App {
         let (w, _, left, right) = self.touch_geometry();
         let k = hud_w as f32 / w.max(1.0);
         let (mut l, mut r) = (left * k, right * k);
+        // the iPhone Duo's is at the top left or at the bottom right, where nothing of the raised display is
+        if duo::here() {
+            return (l.round(), 0.0);
+        }
         if cfg!(target_os = "ios") {
             use nfs_window::sdl3_sys::video;
             // SAFETY: SDL's video is up (the window exists)
@@ -263,7 +270,7 @@ impl App {
         self.touch.steer.unwrap_or_else(|| {
             *START.get_or_init(|| {
                 let glue = nfs_game::config::cfg().nfs_touch_steer.as_str().and_then(|v| v.parse().ok()).and_then(TouchSteer::from_index);
-                glue.unwrap_or_else(enhanced::touch_steer)
+                glue.unwrap_or_else(|| enhanced::touch_choices().0)
             })
         })
     }
@@ -276,27 +283,52 @@ impl App {
         self.touch.fingers.retain(|_, f| matches!(f, Finger::Button(Control::Gas)));
         self.touch.tilt.value = 0.0;
         self.touch_pad_changed();
-        enhanced::save_touch_steer(steer);
+        enhanced::save_touch(steer, self.touch_hud());
         tracing::info!(?steer, "touch pad: the steering chosen");
+    }
+
+    /// PLATFORM GLUE (GitHub #52): where the race display stands beside the pad (a row like the steering's, [`enhanced::VRow::TouchHud`]).
+    pub(crate) fn touch_hud(&self) -> TouchHud {
+        // the player's stored choice; TEST GLUE: `NFS_TOUCH_HUD=<n>` stands for it (scripted stills)
+        static START: std::sync::OnceLock<TouchHud> = std::sync::OnceLock::new();
+        self.touch.hud.unwrap_or_else(|| {
+            *START.get_or_init(|| {
+                let glue = nfs_game::config::cfg().nfs_touch_hud.as_str().and_then(|v| v.parse().ok()).and_then(TouchHud::from_index);
+                glue.unwrap_or_else(|| enhanced::touch_choices().1)
+            })
+        })
+    }
+
+    /// The settings row's step; the choice is stored at once.
+    pub(crate) fn touch_hud_step(&mut self, delta: i32) {
+        let hud = self.touch_hud().step(delta);
+        self.touch.hud = Some(hud);
+        enhanced::save_touch(self.touch_steer(), hud);
+        tracing::info!(?hud, "touch pad: the race display's places chosen");
+    }
+
+    /// The touch pad may be up (a touch screen, no real pad in use).
+    pub(crate) fn touch_pad_in_use(&self) -> bool {
+        enabled() && !self.gamepads.real_pad()
     }
 
     /// What the fingers on the pad press now, for the bindings.
     fn touch_snapshot(&self) -> PadSnapshot {
-        let (_, h, _, _) = self.touch_geometry();
+        let u = duo::unit(self.touch_geometry().1);
         let mut p = PadSnapshot::default();
         for f in self.touch.fingers.values() {
             match *f {
                 Finger::Button(c) if c.one_shot() || matches!(c, Control::SteerL | Control::SteerR) => {}
                 Finger::Stick { x0, y0, x, y } => {
-                    p.sticks[0] = stick_axis(x - x0, h);
+                    p.sticks[0] = stick_axis(x - x0, u);
                     // the race steers with x alone; the free camera also moves with y
                     if self.photo.active {
-                        p.sticks[1] = stick_axis(y - y0, h);
+                        p.sticks[1] = stick_axis(y - y0, u);
                     }
                 }
                 Finger::Look { x0, y0, x, y } => {
-                    p.sticks[2] = stick_axis(x - x0, h);
-                    p.sticks[3] = stick_axis(y - y0, h);
+                    p.sticks[2] = stick_axis(x - x0, u);
+                    p.sticks[3] = stick_axis(y - y0, u);
                 }
                 Finger::Button(Control::Gas) => p.triggers[1] = FULL,
                 Finger::Button(Control::Brake | Control::Sink) => p.triggers[0] = FULL,
@@ -384,7 +416,7 @@ impl App {
                     let free = !self.touch.fingers.values().any(|f| matches!(f, Finger::Stick { .. }));
                     let from = match self.touch_steer() {
                         // a touch near it grabs it, the turn counts from its centre
-                        TouchSteer::Fixed => Some(self.touch_stick_home()).filter(|(cx, cy)| (x - cx).hypot(y - cy) < STICK_REACH * h / 100.0 * STICK_GRAB),
+                        TouchSteer::Fixed => Some(self.touch_stick_home()).filter(|(cx, cy)| (x - cx).hypot(y - cy) < STICK_REACH * duo::unit(h) * STICK_GRAB),
                         TouchSteer::Floating => (x < w * STICK_ZONE && y > h * STICK_TOP).then_some((x, y)),
                         TouchSteer::Buttons | TouchSteer::Tilt => None,
                     };
@@ -524,8 +556,8 @@ impl App {
 }
 
 /// A thumb's offset from where it came down as a pad's axis: finer near the centre, a thumb on glass has no spring to feel.
-fn stick_axis(d: f32, h: f32) -> i16 {
-    let v = (d / (STICK_REACH * h / 100.0)).clamp(-1.0, 1.0);
+fn stick_axis(d: f32, u: f32) -> i16 {
+    let v = (d / (STICK_REACH * u)).clamp(-1.0, 1.0);
     let m = ((v.abs() - STICK_DEAD) / (1.0 - STICK_DEAD)).max(0.0);
     (m.powf(STICK_CURVE) * v.signum() * f32::from(FULL)) as i16
 }

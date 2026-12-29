@@ -27,7 +27,10 @@ fn log_path() -> Option<PathBuf> {
     // `NFS5_SAVE_DIR` replaces `SaveData`; the log then sits beside it, never in the real data dir
     let dir = nfs_game::config::save_root_override()
         .and_then(|d| d.parent().map(|p| p.to_path_buf()))
-        .unwrap_or_else(nfs_assets::platform::data_dir);
+        .unwrap_or_else(|| {
+            // PLATFORM GLUE (GitHub #52): iOS shows the player only the app's `Documents` (the Files app), where the photo mode's stills are
+            if cfg!(target_os = "ios") { nfs_assets::platform::photo_dir() } else { nfs_assets::platform::data_dir() }
+        });
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join("open-unleashed.log");
     let _ = std::fs::rename(&path, dir.join("open-unleashed.prev.log"));

@@ -90,6 +90,8 @@ else
 fi
 stage_legal "$APP" aarch64-apple-ios
 VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+# (a test build's 0.4.1-52 is 0.4.1.52 there: the property list takes numbers and dots only)
+VERSION=$(printf '%s' "$VERSION" | tr - .)
 cat > "$APP/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -114,6 +116,8 @@ cat > "$APP/Info.plist" <<PLIST
   <key>UIRequiresFullScreen</key><true/>
   <!-- a Bluetooth mouse is SDL's mouse, not a finger -->
   <key>UIApplicationSupportsIndirectInputEvents</key><true/>
+  <!-- without it iOS holds the display link, and so the game's frames, at 60 Hz on a 120 Hz iPhone (iPads need no key) -->
+  <key>CADisableMinimumFrameDurationOnPhone</key><true/>
   <key>UIStatusBarHidden</key><true/>
   <key>UISupportedInterfaceOrientations</key><array>
     <string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>

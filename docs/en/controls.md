@@ -90,6 +90,10 @@ The ways of steering, chosen with STEER or in **Options → Graphics → Enhance
 | buttons | LEFT and RIGHT; the thumb can slide from one to the other |
 | tilt | the device is the steering wheel; BRAKE and HAND move under the left thumb |
 
+The next row there, **gauges on the touch screen**, chooses where the dials and the map stand: raised (the default), clear of the pedals and the steering, or as in the original, in the lower corners, partly under them. With a gamepad they always stand as in the original.
+
+An iPhone Duo has its own places for the buttons on each of its two screens, and folding or opening it switches them at once. PAUSE, PANEL, VIEW, RESET and STEER stand together at the top left, the pedals at the right edge: above the front camera when the phone is turned so that the camera is there, and above the dials when those stand as in the original.
+
 There are no buttons for the headlights, the turn signals, the horn and looking back: use a gamepad for those. On Android the system's back
 (the button or the gesture) is also the pause in a race and the way back in the menus. Leaving the app pauses the race, except a network race.
 

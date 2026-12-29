@@ -135,7 +135,7 @@
 | Windows | `%APPDATA%\PorscheUnleashed` |
 | Linux | `$XDG_DATA_HOME/PorscheUnleashed`, иначе `~/.local/share/PorscheUnleashed` |
 | Android | закрытое хранилище приложения (сохранения); журнал — в `Android/data/com.fussraider.openunleashed/files` |
-| iPhone / iPad | собственное хранилище приложения (в «Файлах» видны снимки фоторежима) |
+| iPhone / iPad | собственное хранилище приложения; журнал и снимки фоторежима видны в «Файлах»: На iPhone → OpenUnleashed → PorscheUnleashed |
 
 Сохранения карьеры пишутся так же, как в оригинале (`SaveData/…sav`). В той же папке лежит `open-unleashed.log` — журнал
 каждого запуска; приложите его, если сообщаете о проблеме. Там же `enhancements.json` — выбор из Опции > графика > улучшения (удалите его, чтобы вернуть значения по умолчанию; при запуске в безопасном режиме этот выбор один раз не читается). Переменная `NFS5_SAVE_DIR=<папка>` переносит сохранения

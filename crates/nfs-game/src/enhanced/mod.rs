@@ -361,13 +361,19 @@ mod tests {
     fn the_touch_steering_is_a_row_of_its_own() {
         assert_eq!(vrow_ids(VRow::TouchSteer).len(), TouchSteer::ALL.len());
         for s in TouchSteer::ALL {
-            assert_eq!(parse_touch_steer(&touch_text(s)), s);
+            for h in TouchHud::ALL {
+                assert_eq!(parse_touch(&touch_text(s, h)), (s, h));
+            }
         }
-        assert_eq!([parse_touch_steer("{\"steer\": 9}"), parse_touch_steer("not json"), parse_touch_steer("{}")], [TouchSteer::Floating; 3]);
+        assert_eq!(["{\"steer\": 9, \"hud\": 9}", "not json", "{}"].map(parse_touch), [(TouchSteer::Floating, TouchHud::Raised); 3]);
+        // 0.4.1's file has no display's place
+        assert_eq!(parse_touch("{\"version\": 1, \"steer\": 3}"), (TouchSteer::Tilt, TouchHud::Raised));
+        assert_eq!((vrow_ids(VRow::TouchHud).len(), TouchHud::Raised.step(-1)), (TouchHud::ALL.len(), TouchHud::Original));
         assert_eq!((TouchSteer::Floating.step(-1), TouchSteer::Tilt.step(1)), (TouchSteer::Tilt, TouchSteer::Floating));
         // the row's place: under the last header (the flag itself is the application's: the other tests run beside this one)
         assert_eq!(GROUPS.last().unwrap().0[0], "controls");
         assert_eq!(VRow::from_accessor("Enh.TOUCHSTEER"), Some(VRow::TouchSteer));
+        assert_eq!(VRow::from_accessor("Enh.TOUCHHUD"), Some(VRow::TouchHud));
     }
 
     #[test]

@@ -59,17 +59,19 @@ pub enum VRow {
     /// PLATFORM GLUE (GitHub #39): how a touch screen steers ([`touch_steer`]); a row of phones and tablets only ([`set_touch_row`]),
     /// kept apart from the levels, so no preset and no view changes it
     TouchSteer,
+    /// PLATFORM GLUE (GitHub #52): where the race display stands beside the touch pad ([`TouchHud`]); a row like [`VRow::TouchSteer`]
+    TouchHud,
 }
 
 static TOUCH_ROW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The device has a touch pad: the panel lists [`VRow::TouchSteer`].
+/// The device has a touch pad: the panel lists [`VRow::TouchSteer`] and [`VRow::TouchHud`].
 pub fn set_touch_row(on: bool) {
     TOUCH_ROW.store(on, Ordering::Relaxed);
 }
 
 impl VRow {
-    pub const ALL: [VRow; 5] = [VRow::MfxMode, VRow::MfxScale, VRow::FsrScale, VRow::View, VRow::TouchSteer];
+    pub const ALL: [VRow; 6] = [VRow::MfxMode, VRow::MfxScale, VRow::FsrScale, VRow::View, VRow::TouchSteer, VRow::TouchHud];
 
     /// The accessor the row's combo binds (after [`ACCESSOR_PREFIX`]).
     pub fn accessor(self) -> &'static str {
@@ -79,6 +81,7 @@ impl VRow {
             VRow::FsrScale => "Enh.FSRSCALE",
             VRow::View => "Enh.VIEW",
             VRow::TouchSteer => "Enh.TOUCHSTEER",
+            VRow::TouchHud => "Enh.TOUCHHUD",
         }
     }
 
@@ -104,16 +107,17 @@ impl VRow {
 
 /// The captions of the virtual rows' levels `[English, Russian]`; MfxScale's first entry (1:1) is temporal only, so the simple mode
 /// shows the slice from the second.
-pub const VROW_LEVELS: [(VRow, &[[&str; 2]]); 5] = [
+pub const VROW_LEVELS: [(VRow, &[[&str; 2]]); 6] = [
     (VRow::MfxMode, &[["temporal", "временной"], ["simple", "простой"]]),
     (VRow::MfxScale, &[["1:1 (anti-aliasing only)", "1:1 (только сглаживание)"], ["67 % (quality)", "67 % (качество)"], ["59 % (balanced)", "59 % (баланс)"], ["50 % (performance)", "50 % (производительность)"]]),
     (VRow::FsrScale, &[["1:1 (anti-aliasing only)", "1:1 (только сглаживание)"], ["1.5x (quality)", "1.5x (качество)"], ["1.7x (balanced)", "1.7x (баланс)"], ["2x (performance)", "2x (производительность)"]]),
     (VRow::View, &[["enhanced", "улучшенная"], ["as in the original", "как в оригинале"]]),
     (VRow::TouchSteer, &[["floating stick", "плавающий стик"], ["fixed stick", "фиксированный стик"], ["buttons", "кнопки"], ["tilt", "наклон"]]),
+    (VRow::TouchHud, &[["raised", "подняты"], ["as in the original", "как в оригинале"]]),
 ];
 
 /// The captions and helps of the virtual rows `[English, Russian]`.
-pub const VROW_TEXTS: [(VRow, [&str; 2], [&str; 2]); 5] = [
+pub const VROW_TEXTS: [(VRow, [&str; 2], [&str; 2]); 6] = [
     (
         VRow::MfxMode,
         ["mode", "режим"],
@@ -154,6 +158,14 @@ pub const VROW_TEXTS: [(VRow, [&str; 2], [&str; 2]); 5] = [
             "плавающий стик: появляется там, где палец коснулся левой половины экрана; фиксированный стик: всегда в левом нижнем углу; кнопки: влево и вправо; наклон: устройство само служит рулём, тормоз и ручник переходят под левую руку. Настройки графики и их кнопки этот выбор не меняют",
         ],
     ),
+    (
+        VRow::TouchHud,
+        ["gauges on the touch screen", "приборы на сенсорном экране"],
+        [
+            "raised: the dials and the map stand at the top, clear of the pedals and the steering; as in the original: they stand in the lower corners, where the pedals and the steering partly cover them. With a gamepad they always stand as in the original",
+            "подняты: приборы и карта стоят вверху, педали и руль их не закрывают; как в оригинале: они стоят в нижних углах, и педали с рулем частично их закрывают. С геймпадом они всегда стоят как в оригинале",
+        ],
+    ),
 ];
 
 /// One line of the panel.
@@ -177,7 +189,7 @@ pub fn group_items(state: &Enhancements) -> Vec<Vec<Item>> {
         .map(|(g, (_, switches))| {
             let mut v = vec![Item::Header(g)];
             if g == GROUPS.len() - 1 && TOUCH_ROW.load(Ordering::Relaxed) {
-                v.push(Item::Virtual(VRow::TouchSteer));
+                v.extend([Item::Virtual(VRow::TouchSteer), Item::Virtual(VRow::TouchHud)]);
             }
             for sw in *switches {
                 let i = sw.0 as usize;

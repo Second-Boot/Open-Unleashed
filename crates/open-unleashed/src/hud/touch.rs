@@ -3,6 +3,7 @@
 
 use crate::hud_cfg::tray::*;
 use super::*;
+use nfs_game::enhanced::TouchHud;
 
 /// PLATFORM GLUE (GitHub #39): what the damage tray takes of the top left corner in either of its forms (the picture 127 x 105, the text
 /// 124 x 100).
@@ -22,17 +23,15 @@ const DIALS_TOP_MAX: f32 = 150.0;
 const LIST_AT_TOP: i32 = 50;
 /// Half of the mirror, and a gap.
 const MIRROR_HALF: f32 = 122.0;
-/// The map under the damage (a narrow screen): its top, and how much of the camera's cut-out it steps out of (its corner is empty).
+/// The map under the damage (a narrow screen, whose camera is in a corner: the map stays at the edge, the pad's buttons stand beside it).
 const MAP_UNDER_DAMAGE: f32 = 110.0;
-const MAP_CUTOUT_SHARE: f32 = 0.75;
 
 /// PLATFORM GLUE (GitHub #39): the touch screen's «gauges raised» layout: the `Display.ScreenLayout` it is up for, the gauges'
-/// scale, and what the camera's cut-out takes at the left and right edges (HUD pixels).
+/// scale, and what the camera's cut-out takes at the right edge (HUD pixels).
 #[derive(Clone, Copy)]
 pub(super) struct TouchTop {
     pub(super) layout: usize,
     pub(super) scale: f32,
-    pub(super) left: f32,
     pub(super) right: f32,
     /// the tachometer's top ([`Hud::touch_dials_top`])
     pub(super) top: f32,
@@ -84,19 +83,14 @@ impl Hud {
 
     /// Whether a HUD `w` pixels wide holds the map between the damage and the mirror.
     pub(crate) fn touch_map_top(w: f32) -> bool {
-        TOUCH_DAMAGE.0 + MAP_PX as f32 <= w / 2.0 - MIRROR_HALF
-    }
-
-    /// Whether the «gauges raised» layout is up.
-    pub(crate) fn touch_top() -> bool {
-        HUD_TOUCH_TOP.with(|c| c.get()).is_some()
+        TOUCH_DAMAGE.0 + MAP_PX as f32 + crate::app::touch::duo::block(w) <= w / 2.0 - MIRROR_HALF
     }
 
     /// PLATFORM GLUE (GitHub #39): where the «gauges raised» layout puts the element whose design rectangle is `(x, y, w)`
     /// (render-target pixels): the gauges and the digital readouts lifted together and scaled
     /// toward the tachometer's top right corner, the map beside the damage (under it on a narrow screen). Every other element stays where its layout has it.
     pub(super) fn touch_raised(x: f32, y: f32, w: f32) -> Option<(f32, f32)> {
-        let TouchTop { layout, scale, left, right, .. } = HUD_TOUCH_TOP.with(|c| c.get())?;
+        let TouchTop { layout, scale, right, .. } = HUD_TOUCH_TOP.with(|c| c.get())?;
         let rects = Self::element_rects(layout);
         let k = rects.iter().position(|e| e.0 == x && e.1 == y && e.2 == w)?;
         let beside = Self::touch_map_top(Self::screen().0);
@@ -104,8 +98,7 @@ impl Hud {
             // beside the damage, and the leader's picture (whose place that is) beside the map
             TRACK_MAP if beside => Some((TOUCH_DAMAGE.0, 0.0)),
             LEADER if beside => Some((TOUCH_DAMAGE.0 + MAP_PX as f32 + 1.0, 0.0)),
-            // under the damage: close to the camera, its empty edge a little under it
-            TRACK_MAP => Some(((left * MAP_CUTOUT_SHARE).round(), MAP_UNDER_DAMAGE)),
+            TRACK_MAP => Some((0.0, MAP_UNDER_DAMAGE)),
             // the gear stands over the speedometer, beside the tachometer: clear of both and of the camera
             GEAR => {
                 let (_, (rx, ty)) = Self::touch_dials()?;
@@ -127,12 +120,13 @@ impl Hud {
 }
 
 impl App {
-    /// The layout beside the pad for a HUD `w` pixels wide, or none (no touch screen, a real pad in use).
+    /// The layout beside the pad for a HUD `w` pixels wide, or none (no touch screen, a real pad in use, the original's places
+    /// chosen).
     pub(super) fn touch_top_sync(&self, layout: usize, w: u32) {
-        let up = crate::app::touch::enabled() && !self.gamepads.real_pad();
+        let up = self.touch_pad_in_use() && self.touch_hud() == TouchHud::Raised;
         Hud::set_touch_top(up.then(|| {
-            let (left, right) = self.touch_cutout(w);
-            TouchTop { layout, scale: DIAL_SCALE, left, right, top: Hud::touch_dials_top(layout) }
+            let (_, right) = self.touch_cutout(w);
+            TouchTop { layout, scale: DIAL_SCALE, right, top: Hud::touch_dials_top(layout) }
         }));
     }
 }
@@ -154,24 +148,23 @@ mod tests {
             (ax + ox, ay + oy)
         };
         Hud::set_stored(0, None);
-        let top = |left, right| Hud::set_touch_top(Some(TouchTop { layout: 0, scale: DIAL_SCALE, left, right, top: DIALS_TOP }));
-        top(0.0, 0.0);
+        let top = |right| Hud::set_touch_top(Some(TouchTop { layout: 0, scale: DIAL_SCALE, right, top: DIALS_TOP }));
+        top(0.0);
         let want: Vec<_> = GAUGES.map(place).to_vec();
         for (x, y) in &want {
             assert!(*x > 520.0 && *x < 1041.0 && *y >= 90.0 && *y < 330.0, "{x} {y}");
         }
         Hud::set_stored(0, Some([(0.8, -0.225); 13]));
         assert_eq!(GAUGES.map(place).to_vec(), want);
-        // the camera's cut-out leaves the gear and the dials where they are
-        top(72.0, 0.0);
         assert_eq!(place(TRACK_MAP), (128.0, 0.0));
         assert_eq!(place(LEADER), (249.0, 0.0));
         assert_eq!(place(TACH), want[2]);
         // a narrow screen keeps the map under the damage
         HUD_PX.with(|c| c.set((640, 480)));
-        assert_eq!(place(TRACK_MAP), (54.0, 110.0));
+        assert_eq!(place(TRACK_MAP), (0.0, 110.0));
         HUD_PX.with(|c| c.set((1041, 480)));
-        top(0.0, 72.0);
+        // the camera's cut-out leaves the gear and the dials where they are
+        top(72.0);
         assert_eq!(place(TACH), want[2]);
         assert_eq!(place(GEAR), want[0]);
         // the gear's tray ends over the speedometer's scaled top and left of the tachometer
@@ -179,7 +172,7 @@ mod tests {
         assert!(want[0].1 + 35.0 <= speedo_top && want[0].0 + 85.0 <= 1041.0 - DIAL * DIAL_SCALE);
         // Config 4's dials, on the left without the pad, stand on the right as well
         let dial = Hud::element_rects(3)[TACH];
-        Hud::set_touch_top(Some(TouchTop { layout: 3, scale: DIAL_SCALE, left: 0.0, right: 0.0, top: DIALS_TOP }));
+        Hud::set_touch_top(Some(TouchTop { layout: 3, scale: DIAL_SCALE, right: 0.0, top: DIALS_TOP }));
         let at = Hud::anchor_passes(dial.0, dial.1, dial.2, dial.3, 1);
         let (ox, oy) = Hud::origin();
         assert_eq!((at.0 + ox, at.1 + oy), want[2]);

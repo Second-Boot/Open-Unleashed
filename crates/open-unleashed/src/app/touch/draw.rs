@@ -95,7 +95,7 @@ impl App {
     /// What steers: the sticks under the thumbs, else a mark of where the race's is; the tilt's own mark.
     fn touch_draw_steering(&self, pen: &Pen, out: &mut Vec<Sprite>, left: f32, photo: bool) {
         let (w, h) = (pen.w, pen.h);
-        let u = h / 100.0;
+        let u = duo::unit(h);
         let reach = STICK_REACH * u;
         let line = (reach * STICK_RING).max(LINE_MIN);
         let mut any = false;
@@ -113,6 +113,10 @@ impl App {
             return;
         }
         match self.touch_steer() {
+            TouchSteer::Floating if !any && duo::here() => {
+                let (cx, cy) = self.touch_duo_stick();
+                ring(pen, out, cx, cy, STICK_HOME.2 * u, LINE_MIN, white(0.25));
+            }
             TouchSteer::Floating if !any => ring(pen, out, left + STICK_HOME.0 * u, h - STICK_HOME.1 * u, STICK_HOME.2 * u, LINE_MIN, white(0.25)),
             TouchSteer::Fixed if !any => {
                 let (cx, cy) = self.touch_stick_home();

@@ -251,6 +251,8 @@ switches! {
     nfs_touch_pad = "NFS_TOUCH_PAD",
     nfs_touch_insets = "NFS_TOUCH_INSETS",
     nfs_touch_steer = "NFS_TOUCH_STEER",
+    nfs_touch_hud = "NFS_TOUCH_HUD",
+    nfs_touch_duo = "NFS_TOUCH_DUO",
     nfs_tilt_invert = "NFS_TILT_INVERT",
     nfs_traffic = "NFS_TRAFFIC",
 }

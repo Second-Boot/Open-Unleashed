@@ -130,7 +130,7 @@ that does not allow an unprivileged ping, every listed server shows the time of 
 | Windows | `%APPDATA%\PorscheUnleashed` |
 | Linux | `$XDG_DATA_HOME/PorscheUnleashed`, else `~/.local/share/PorscheUnleashed` |
 | Android | the app's private storage (saves); the log is in `Android/data/com.fussraider.openunleashed/files` |
-| iPhone / iPad | the app's own storage (the Files app shows the photo-mode stills) |
+| iPhone / iPad | the app's own storage; the log and the photo-mode stills are in the Files app: On My iPhone → OpenUnleashed → PorscheUnleashed |
 
 Career saves are written as the original writes them (`SaveData/…sav`). `open-unleashed.log` in the same folder records
 each start — attach it when you report a problem. `enhancements.json` there holds the choices of Options > graphics > enhancements (delete it to get the defaults back; in a safe-mode start those choices are ignored once). `NFS5_SAVE_DIR=<folder>` points the saves elsewhere.
