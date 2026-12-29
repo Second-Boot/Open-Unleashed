@@ -1879,9 +1879,6 @@ fn env_brdf(rough: f32, nv: f32) -> vec2<f32> {
     return ENV_BRDF_AB * a004 + r.zw;
 }
 
-// ENHANCEMENT ENH-COAT: blending in linear light (the game's values are display values, gamma about 2.2): a 4 % reflection
-// of the sky over a dark paint is a few percent of the sky's *light*, which is as much as the paint's own
-const COAT_GAMMA: f32 = 2.2;
 // ENHANCEMENT ENH-COAT (APPROXIMATION, enhancement content by eye unless named): the least `n.v`; the glass's lobe (GGX alpha,
 // mip 1's) and its most coverage; the coat's F0 (a dielectric of IOR 1.5); ENH-GRILLE's ramp of the texel's max(rgb) (a black
 // texel is no paint); the horizon fade's factor (Filament's 1.3); the specular occlusion's ramps (the normal's down-facing end,
@@ -1901,29 +1898,24 @@ const COAT_ENV_MAX: f32 = 64.0;
 const COAT_BEND_NV: f32 = 0.2;
 // ISS46-COAT-ROUGH: from / to what 1 - cos(smooth normal, facet normal) the coat turns rough, and how rough (GGX alpha; by eye)
 const COAT_COARSE: vec2<f32> = vec2<f32>(0.01, 0.08);
-const COAT_COARSE_ALPHA: f32 = 0.3;
+const COAT_COARSE_ALPHA: f32 = 0.15;
+// ISS46-COAT-SHEEN: the paint's coat is ADDED to the paint on the display values (the Underground games' car shader, `car.fx`:
+// `out = base + cube(R) (EnvmapMin + n.v EnvmapRange)`, strongest at a grazing angle): its share facing the eye and at a grazing
+// angle; from / to what distance from the eye (m) a car's coat turns soft, how soft (GGX alpha) and how much of the share is
+// left there (a far car is a coarse LOD read from the player's cube: a sharp reflection on it is only noise); the most
+// radiance the paint takes from the reflection (a sun above 1 is a glint, not a white panel). APPROXIMATION: enhancement
+// content, by eye.
+const COAT_ADD: vec2<f32> = vec2<f32>(0.12, 0.38);
+const COAT_FAR: vec2<f32> = vec2<f32>(8.0, 30.0);
+const COAT_FAR_ALPHA: f32 = 0.3;
+const COAT_FAR_SHARE: f32 = 0.32;
+const COAT_ADD_ENV_MAX: f32 = 2.0;
 
 // ENHANCEMENT E49 (NEAR-REFL2): the cube's mip the sphere-map overlay reads (GGX alpha 0.03: soft like the 256 px `SPC2` / `SPC3`
 // spread over every direction, sharp enough for the tunnel's lamps; mip 2 was compared and read flat), and the mip of the up face
 // whose centre stands for "how covered is the sky over the car" (alpha 0.45, a wide cone). APPROXIMATION: both by eye.
 const NEAR_OVER_LOD: f32 = 1.0;
 const NEAR_OVER_UP_MIP: i32 = 4;
-// ENHANCEMENT E49 (G3, ISS9-SMUDGE): the strength of the reflected geometry's layer on the player's car: the clear coat's own
-// reflectance at this `n.v`, E8's coat exactly (`shade_coat`'s `fc`: F0 0.04 through the split-sum fit at E8's lobe, glass at its own
-// lobe, times E8's strength `globals.refl.x`), so weak facing the eye and strong on grazing slopes. Not the `carcmn.fsh` texel's alpha
-// (the retail maps' is ~0 but for their light spots, a repack's a flat ~0.29), so the look is the same with either file. 0 on a
-// material outside the coat's classes (the coat does not lie there either).
-fn near_geo_k(nv: f32) -> f32 {
-    if object.refl.x < REFL_PAINT - 0.5 || object.refl.x > REFL_GLASS + 0.5 {
-        return 0.0;
-    }
-    var alpha_g = globals.refl.w;
-    if object.refl.x > REFL_GLASS - 0.5 {
-        alpha_g = COAT_GLASS_ALPHA;
-    }
-    let ab = env_brdf(sqrt(alpha_g), max(nv, COAT_MIN_NV));
-    return clamp((COAT_F0 * ab.x + ab.y) * globals.refl.x, 0.0, 1.0);
-}
 // ENHANCEMENT E49 (NEAR-REFL4): the painted sky's hue, the unit opponent-colour vector (r - (g + b) / 2, sqrt(3) / 2 (g - b)) of
 // `SPC2`'s alpha-weighted mean 55/68/77 (`carcmn.fsh`, measured in NEAR-REFL3): (-17.5, -7.79) / 19.16, 204 degrees
 const NEAR_SPC_HUE: vec2<f32> = vec2<f32>(-0.9135, -0.4069);
@@ -2133,6 +2125,7 @@ fn shade_coat(in: VsOut, layered: bool, n: vec3<f32>, tex: vec4<f32>, dwx: vec3<
             ng = -ng;
         }
         let glass = object.refl.x > REFL_GLASS - 0.5;
+        let far = smoothstep(COAT_FAR.x, COAT_FAR.y, distance(globals.cam_pos.xyz, in.world));
         // ISS46-COAT-STREAK: on a low-poly wing the smooth normal can turn away from the eye on a pixel the eye sees, so the coat was
         // read at a grazing angle (Fresnel near 1: a white streak of sky behind the front wheel). The coat's normal is bent toward the
         // eye until it faces it by COAT_BEND_NV (the usual "no back-facing shading normal" fix): it depends on the smooth normal alone,
@@ -2152,9 +2145,15 @@ fn shade_coat(in: VsOut, layered: bool, n: vec3<f32>, tex: vec4<f32>, dwx: vec3<
             // the body, and a sharp reflection drew the sky / road line across it as blots; there the coat reads rougher (a softer,
             // wider reflection of the same light), up to COAT_COARSE_ALPHA. A real panel, whose normals follow its facets, keeps its own
             alpha_g = mix(alpha_g, max(alpha_g, COAT_COARSE_ALPHA), smoothstep(COAT_COARSE.x, COAT_COARSE.y, 1.0 - dot(n, ng)));
+            // ISS46-COAT-SHEEN: a far car's coat is soft
+            alpha_g = mix(alpha_g, max(alpha_g, COAT_FAR_ALPHA), far);
         }
         let ab = env_brdf(sqrt(alpha_g), nv);
         var fc = (COAT_F0 * ab.x + ab.y) * globals.refl.x;
+        if !glass {
+            // ISS46-COAT-SHEEN: the paint's share, by the angle to the eye and the distance
+            fc = mix(COAT_ADD.y, COAT_ADD.x, nv) * mix(1.0, COAT_FAR_SHARE, far) * globals.refl.x;
+        }
         // ENHANCEMENT ENH-GRILLE: the coat lies on PAINT. A texel of the page that is (near) black is not paint but an opening or
         // black plastic (the rear engine grille's slats, 0x00 between grey bars): a 4 % sky over a black texel is ~40 / 255 after the
         // display gamma, and the dark slats turned into a flat grey plate. The weight rises from 0 at max(rgb) 0.03 to 1 at 0.15
@@ -2201,11 +2200,13 @@ fn shade_coat(in: VsOut, layered: bool, n: vec3<f32>, tex: vec4<f32>, dwx: vec3<
             if layered {
                 straight = lit / max(alpha, MIN_DIV);
             }
-            // ISS46-COAT-STREAK: a reflected ray under the facet's horizon meets the car's own body: the coat shows the paint there
-            // (it was black: the wing's front went darker than without a coat)
-            env = mix(max(straight, vec3<f32>(0.0)), env, horizon);
-            let lin = pow(max(straight, vec3<f32>(0.0)), vec3<f32>(COAT_GAMMA)) * (1.0 - fc) + pow(env, vec3<f32>(COAT_GAMMA)) * fc;
-            lit = pow(lin, vec3<f32>(1.0 / COAT_GAMMA));
+            // ISS46-COAT-SHEEN: the reflection is added to the paint, on the display values. `paint (1 - Fc) + env Fc` in linear
+            // light darkened the paint wherever the reflection was darker than it (a rock wall, a shaded stretch) and laid a grey
+            // film over a dark paint under a bright sky (a few percent of the sky's light is as much as a dark paint's own); through
+            // a low-poly body's coarse normals both showed as blots and bands. Added on the display values a dark reflection adds
+            // nothing, a bright one a soft sheen in proportion to what is seen, and the paint keeps its depth (the Underground
+            // games' recipe). Under the facet's horizon the ray meets the car's own body: nothing is added (ISS46-COAT-STREAK).
+            lit = max(straight, vec3<f32>(0.0)) + fc * min(env, vec3<f32>(COAT_ADD_ENV_MAX)) * horizon;
             if layered {
                 lit = lit * alpha;
             }
@@ -2521,11 +2522,6 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
     // `globals.ambient.z` is `[0x6115CC]+0x190`, set in the rear-view mirror's view: the layer
     // binds no texture there and skips its pass (0x445578 → 0x4455AE)
     var env_over = vec4<f32>(0.0);
-    //@if NEAR
-    // ENHANCEMENT E49 (G3): the reflected geometry's own layer over the player's paint, laid after the specular one: rgb the live colour, a its
-    // strength
-    var near_geo = vec4<f32>(0.0);
-    //@endif
     if object.env_mix.x > 0.0 && globals.ambient.z < 0.5 && !layer_back {
         // `R3DSpecularTextureLayer` 0x445520 (the layer class code 0x8100): the normal goes into
         // eye space through a matrix whose translation rows are zeroed (0x4456E6…0x445714), and
@@ -2544,39 +2540,35 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
             env_over = env;
         }
         //@if NEAR
-        // ENHANCEMENT E49 (NEAR-REFL2): on the player's own car (`refl.w`) the sphere map's sky gives way to what the live faces
-        // see where that is not sky: the cube along the reflected view vector (box-projected, the faces with the near cars) at a
-        // soft mip, its geometry share `a` (the faces' mask: 1 track / objects / cars, 0 sky) the weight (G3 below: as a layer of its
-        // own, at the coat's reflectance). The `x light` below stays the original's; where the faces see sky the overlay is the original's
-        // exactly. Rays below the horizon (lower panels, which see the road) take the share of the sky that is covered over the
-        // car instead (the up face's coarsest mip): in the open they keep the original's sky, under a roof they show the road.
-        //
-        // ISS9-SMUDGE (G3): the geometry share is a layer of its own, not the texel's. The retail `carcmn.fsh` (both discs:
-        // six 64 x 64 maps, `SPC2` a light-grey studio map whose alpha is ~0 except a few bright light spots, up to 0.93) and a
-        // repacked one (256 x 256 cloudy skies, alpha a flat ~0.29) give the texel's alpha very different meanings; laid at the
-        // texel's alpha, the reflected roadside showed only inside the retail map's light spots and at their full strength, so a
-        // white glint on the rear wings became a dark rock blotch. Now the texel keeps only its sky share, `a (1 - cover)` (what
-        // the faces see in front of the map's sky or light hides it), and the geometry is laid over it at the clear coat's own
-        // reflectance, `cover x near_geo_k(n.v)` (weak facing the eye, strong on grazing slopes), the same with either file and also
-        // where the texel fails its alpha test.
+        // ENHANCEMENT E49 (NEAR-REFL2): on the player's own car (`refl.w`) the sphere map's sky gives way where the live faces show
+        // that the sky is covered. ISS46-COAT-SHEEN: by day and at dusk that is the share of the sky covered over the car (`up`: the
+        // up face's coarsest mip, one value for the whole body): in the open the overlay is the original's, under a roof (a tunnel,
+        // a gallery) it goes. It was the reflected ray's own geometry share (the faces' mask at a sharp mip) for every ray above the
+        // horizon, with the geometry laid over at the coat's reflectance (G3, ISS9-SMUDGE): beside a rock wall the veil of the sky
+        // (a repacked `carcmn.fsh` holds a flat alpha of ~0.29: a third of the paint's light) left the body ray by ray, and through
+        // a low-poly body's coarse normals that drew the wall's outline over the doors and wings as dark blots (GitHub #46). The
+        // geometry itself is the clear coat's to reflect (`shade_coat`, the same faces). On a night track (NEAR-REFL3 below) the
+        // sky parts are the live sky's, nearly black, so there the ray's own share stays.
         if globals.near.x > 0.0 && object.refl.w > 0.5 {
             let vd = normalize(in.world - globals.cam_pos.xyz);
             let rv = reflect(vd, n);
             let seen = near_env4(in.world, rv, NEAR_OVER_LOD, true);
             let up = textureSampleLevel(t_refl, s_proj, vec2<f32>(0.5, 0.5), select(NEAR_UP_FACE, NEAR_UP_FACE + i32(NEAR_OWN_LAYER), globals.near.y > 0.5), f32(NEAR_OVER_UP_MIP)).a;
-            let cover = clamp(mix(up, seen.a, smoothstep(-0.25, 0.0, rv.y)), 0.0, 1.0);
+            var cover = clamp(up, 0.0, 1.0);
+            if globals.near.x > NEAR_SKY_NIGHT - 0.5 && globals.near.x < NEAR_SKY_NIGHT + 0.5 {
+                cover = clamp(mix(up, seen.a, smoothstep(-0.25, 0.0, rv.y)), 0.0, 1.0);
+            }
             let live = clamp(seen.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-            near_geo = vec4<f32>(live, cover * near_geo_k(clamp(-dot(vd, n), 0.0, 1.0)));
             if env_over.a <= 0.0 {
-                // no sky part (the texel failed its alpha test): the geometry alone
+                // no sky part (the texel failed its alpha test)
             } else if globals.near.x > NEAR_SKY_NIGHT - 0.5 && globals.near.x < NEAR_SKY_NIGHT + 0.5 {
                 // NEAR-REFL3: on a night track (`Scene::near_sky` = `NearSky::Night`) the sphere map's day sky (`SPC2` / `SPC3` are the same
                 // maps on every track, a studio light map in the retail file, a cloudy day sky in a repacked one, `carcmn.fsh` from `gamedata\carmodel\`, 0x4437BB…0x4437CC / 0x441AB2…0x441AEF) is
                 // wrong in the sky parts too: they show the faces' own sky (the sky pass is in them) as well. Its colour is the
                 // live one; its strength is the texel's alpha scaled by how bright the live sky is against the painted texel
                 // (`lum(live) / lum(spc)`, at most 1): a black night sky lays no veil over the paint (it reflects nothing), a lit
-                // window, a lamp or the glowing sky of an industrial night as strongly as the original's sky. The geometry
-                // (`cover`) is G3's own layer (`near_geo`). APPROXIMATION: the luminance ratio as the strength (by eye).
+                // window, a lamp or the glowing sky of an industrial night as strongly as the original's sky. Where the ray meets
+                // geometry (`cover`) the sky part goes. APPROXIMATION: the luminance ratio as the strength (by eye).
                 let s = clamp(dot(live, LUMA) / max(dot(env_over.rgb, LUMA), NEAR_MIN_LUM), 0.0, 1.0);
                 env_over = vec4<f32>(live, env_over.a * s * (1.0 - cover));
             } else if globals.near.x > NEAR_SKY_HUE - 0.5 {
@@ -2587,8 +2579,8 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
                 // blue / grey-blue / grey day skies (forest, canyon, autobahn) keep the original's overlay, a pink / orange /
                 // peach / lavender dusk tints it. The colour is the live chroma `live / lum(live)` at the texel's own
                 // luminance and the texel's alpha stays the strength: the paint is veiled exactly as much as by the original's
-                // sky, never brighter (the sun disc, white in the faces, has no hue and gives the texel). The geometry (`cover`)
-                // is G3's own layer. APPROXIMATION: the 20..45 degree fade, the 0.05..0.15 saturation gate and the
+                // sky, never brighter (the sun disc, white in the faces, has no hue and gives the texel).
+                // APPROXIMATION: the 20..45 degree fade, the 0.05..0.15 saturation gate and the
                 // 0.004..0.02 luminance fade (by eye).
                 let k = LUMA;
                 let ll = dot(live, k);
@@ -2604,7 +2596,6 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
             // TEST GLUE (`NFS_NEAR_DEBUG=5`): the overlay alone, red the weight, green the ray's own geometry share, blue the up face's
             if globals.near.w > NEAR_DEBUG_OVERLAY - 0.5 {
                 env_over = vec4<f32>(cover, seen.a, up, 1.0);
-                near_geo = vec4<f32>(0.0);
             }
         }
         //@endif
@@ -2626,16 +2617,6 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
     } else {
         lit = mix(lit, env_over.rgb * light, env_over.a);
     }
-    //@if NEAR
-    if near_geo.a > 0.0 {
-        if layered {
-            lit = lit * (1.0 - near_geo.a) + near_geo.rgb * light * near_geo.a;
-            cov = cov * (1.0 - near_geo.a) + near_geo.a;
-        } else {
-            lit = mix(lit, near_geo.rgb * light, near_geo.a);
-        }
-    }
-    //@endif
     // `R3DSkyMapTextureLayer`, pass 2 (option mask 2 on `CarExtEnv` / `CarExtEnvNS`, mask 0 on
     // `CarWindow`): the same three-op pass as the specular one — the `Rs` block `{1, 2, 0, 1, 0,
     // −1}` (`rmthpasses`: key 0x52730006), the layer and the draw — so the section map × the light
@@ -2792,18 +2773,20 @@ fn shade(in: VsOut, layered: bool) -> vec4<f32> {
     }
     //@endif
     //@endif
-    // ENHANCEMENT E8 / ENH-COAT: the car paint's clear coat (a physically based one, Filament / Unreal style) and the glass.
+    // ENHANCEMENT E8 / ENH-COAT: the car paint's clear coat and the glass.
     // Paint (class 1: a `CarExtEnv` material with a reflection strength) is two layers: the base paint (`lit`: the original's
-    // lit colour with its sphere-map / sky-map highlights) under a dielectric coat of F0 0.04 (IOR 1.5). The coat takes
-    // `Fc` of the light — the split-sum directional albedo `F0 * A + B` (`env_brdf`, Karis' fit) for the coat's roughness — and
-    // gives it back as the prefiltered environment at the reflected view vector: `lit = lit (1 - Fc) + Fc env`, in linear
-    // light, so the paint keeps its colour (it is attenuated, never filled with the environment's). The coat's roughness is
+    // lit colour with its sphere-map / sky-map highlights) and the coat's reflection, the prefiltered environment at the
+    // reflected view vector. ISS46-COAT-SHEEN: the reflection is ADDED to the paint on the display values,
+    // `lit = lit + k env`, `k` from COAT_ADD.x facing the eye to COAT_ADD.y at a grazing angle (the Underground games' car
+    // shader; the physically based mix in linear light, `lit (1 - Fc) + Fc env`, drew dark blots and a grey film through a
+    // low-poly body's coarse normals), so the paint is never darkened. The coat's roughness is
     // the level's GGX alpha (`globals.refl.w`: 0.03 / 0.08 / 0.2), the lobe's width = a mip of the cube. The reflection
     // fades under the facet's own horizon (Filament: `1 + 1.3 r.n_geom`, squared: a smooth normal of a flat low-poly panel
     // must not reflect what is behind the panel) and where the normal faces the ground (specular occlusion: sills do not glow
-    // with the road). Glass (class 2, `CarWindow`) is blended: its coverage grows by `Fc` (F0 0.04, a smooth lobe) and the
-    // colour carries the reflection. Radiance is not clamped here (the sun above 1: a glint; `held` clamps an 8-bit target at
-    // the end). Not in the rear-view mirror's pass (`ambient.z`), not on an alpha-tested-out texel.
+    // with the road). Glass (class 2, `CarWindow`) is blended: its coverage grows by `Fc` (a dielectric of F0 0.04, the
+    // split-sum albedo `F0 * A + B` of `env_brdf`, a smooth lobe) and the colour carries the reflection. The glass's radiance
+    // is not clamped here (the sun above 1: a glint; `held` clamps an 8-bit target at the end); the paint takes at most
+    // COAT_ADD_ENV_MAX. Not in the rear-view mirror's pass (`ambient.z`), not on an alpha-tested-out texel.
     //@if COAT
     {
         let sc = shade_coat(in, layered, n, tex, dwx, dwy, lit, alpha);
